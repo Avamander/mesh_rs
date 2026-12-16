@@ -1041,14 +1041,12 @@ fn encodes_device_info() {
 #[test]
 fn decodes_device_admin_commands() {
     let opcode_only: &[(u8, CompanionCommand)] = &[
-        (CMD_SET_TUNING_PARAMS, CompanionCommand::SetTuningParams),
         (CMD_REBOOT, CompanionCommand::Reboot),
         (CMD_FACTORY_RESET, CompanionCommand::FactoryReset),
         (CMD_EXPORT_PRIVATE_KEY, CompanionCommand::ExportPrivateKey),
         (CMD_SIGN_START, CompanionCommand::SignStart),
         (CMD_SIGN_FINISH, CompanionCommand::SignFinish),
         (CMD_GET_CUSTOM_VARS, CompanionCommand::GetCustomVars),
-        (CMD_SET_CUSTOM_VAR, CompanionCommand::SetCustomVar),
         (CMD_GET_TUNING_PARAMS, CompanionCommand::GetTuningParams),
     ];
     for (opcode, expect) in opcode_only {
@@ -1056,6 +1054,24 @@ fn decodes_device_admin_commands() {
         // payload bytes (a name, radio values, a "reboot" magic) don't change the decode
         assert_eq!(decode_command(&[*opcode, 0xAA, 0xBB]).unwrap(), *expect);
     }
+
+    assert_eq!(
+        decode_command(&encode_set_tuning_params(10_000, 1_500)).unwrap(),
+        CompanionCommand::SetTuningParams {
+            rx_delay_base_milli: 10_000,
+            airtime_factor_milli: 1_500,
+        }
+    );
+    assert!(decode_command(&[CMD_SET_TUNING_PARAMS]).is_err());
+
+    assert_eq!(
+        decode_command(&encode_set_custom_var(b"gps", b"1:2")).unwrap(),
+        CompanionCommand::SetCustomVar {
+            name: b"gps".to_vec(),
+            value: b"1:2".to_vec(),
+        }
+    );
+    assert!(decode_command(&[CMD_SET_CUSTOM_VAR, b'a', b'b']).is_err());
 
     let mut has = vec![CMD_HAS_CONNECTION];
     has.extend_from_slice(&[0xAB; 32]);
