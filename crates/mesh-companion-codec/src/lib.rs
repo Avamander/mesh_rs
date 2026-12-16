@@ -298,10 +298,13 @@ pub enum CompanionEvent {
         node_name: Vec<u8>,
     },
     /// A text message received by the firmware and delivered to us after `CMD_SYNC_NEXT_MESSAGE`.
+    /// `path_len` is the wire route byte (`0xFF` for direct, packed hop count and hash size for
+    /// flood).
     /// `snr` is the receive SNR in quarter-dB from the v3 frame.
     /// It is `None` for the pre-v3 frame, which has no SNR header.
     ContactMessage {
         from_prefix: [u8; 6],
+        path_len: u8,
         txt_type: u8,
         /// A room post (`TXT_TYPE_SIGNED_PLAIN`) has the author's 4-byte pubkey prefix ahead of
         /// the text, split off here so `text` is clean. `None` for every other message kind.
@@ -311,19 +314,24 @@ pub enum CompanionEvent {
         text: Vec<u8>,
     },
     /// A group text the firmware received on a channel (after `CMD_SYNC_NEXT_MESSAGE`), keeping the
-    /// sender's `"name: message"` folding. `snr` is quarter-dB from the v3 frame, `None` from pre-v3.
+    /// sender's `"name: message"` folding.
+    /// `path_len` is the wire route byte, and `snr` is quarter-dB from the v3 frame (`None` from
+    /// pre-v3).
     ChannelMessage {
         channel: u8,
+        path_len: u8,
         txt_type: u8,
         timestamp: u32,
         snr: Option<i8>,
         text: Vec<u8>,
     },
     /// A structured group datagram (GRP_DATA) received by the firmware on a channel.
-    /// `data_type` is the app kind, `data` the raw blob, and `snr` the receive SNR in quarter-dB.
+    /// `path_len` is the wire route byte, `data_type` is the app kind, `data` the raw blob, and
+    /// `snr` the receive SNR in quarter-dB.
     /// This frame always has the SNR header.
     ChannelData {
         channel: u8,
+        path_len: u8,
         data_type: u16,
         snr: i8,
         data: Vec<u8>,
@@ -960,12 +968,13 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
         RESP_CODE_CONTACT_MSG_RECV => {
             // prefix(6) | path_len(1) | txt_type(1) | timestamp(4 LE) | [author(4) when signed] | text
             let from_prefix = r.array::<6>()?;
-            let _path_len = r.u8()?;
+            let path_len = r.u8()?;
             let txt_type = r.u8()?;
             let timestamp = r.u32_le()?;
             let (author_prefix, text) = split_author_prefix(txt_type, r.rest());
             CompanionEvent::ContactMessage {
                 from_prefix,
+                path_len,
                 txt_type,
                 author_prefix,
                 timestamp,
@@ -979,12 +988,13 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
             let snr = r.i8()?;
             let _reserved = r.array::<2>()?;
             let from_prefix = r.array::<6>()?;
-            let _path_len = r.u8()?;
+            let path_len = r.u8()?;
             let txt_type = r.u8()?;
             let timestamp = r.u32_le()?;
             let (author_prefix, text) = split_author_prefix(txt_type, r.rest());
             CompanionEvent::ContactMessage {
                 from_prefix,
+                path_len,
                 txt_type,
                 author_prefix,
                 timestamp,
@@ -995,11 +1005,12 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
         RESP_CODE_CHANNEL_MSG_RECV => {
             // channel(1) | path_len(1) | txt_type(1) | timestamp(4 LE) | text
             let channel = r.u8()?;
-            let _path_len = r.u8()?;
+            let path_len = r.u8()?;
             let txt_type = r.u8()?;
             let timestamp = r.u32_le()?;
             CompanionEvent::ChannelMessage {
                 channel,
+                path_len,
                 txt_type,
                 timestamp,
                 snr: None,
@@ -1011,11 +1022,12 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
             let snr = r.i8()?;
             let _reserved = r.array::<2>()?;
             let channel = r.u8()?;
-            let _path_len = r.u8()?;
+            let path_len = r.u8()?;
             let txt_type = r.u8()?;
             let timestamp = r.u32_le()?;
             CompanionEvent::ChannelMessage {
                 channel,
+                path_len,
                 txt_type,
                 timestamp,
                 snr: Some(snr),
@@ -1027,11 +1039,12 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
             let snr = r.i8()?;
             let _reserved = r.array::<2>()?;
             let channel = r.u8()?;
-            let _path_len = r.u8()?;
+            let path_len = r.u8()?;
             let data_type = r.u16_le()?;
             let data_len = usize::from(r.u8()?);
             CompanionEvent::ChannelData {
                 channel,
+                path_len,
                 data_type,
                 snr,
                 data: r.take(data_len)?.to_vec(),
