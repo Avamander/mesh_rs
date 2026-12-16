@@ -1,0 +1,1784 @@
+//! Firmware power settings and the loop that applies power-mode changes.
+//! Tasks read the current mode from an atomic value and use signals to wait for changes.
+//! [`mesh_core::power`] selects the mode, sharing that logic with the UI and the configuration
+//! overlay.
+
+use core::cell::Cell;
+use core::marker::PhantomData;
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+
+use embassy_futures::select::select;
+use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_sync::watch::{DynReceiver, Watch};
+use embassy_time::{Duration, Instant, Timer};
+
+pub use mesh_core::power::{
+    Cadence, DEFAULT_GNSS_FIX_INTERVAL_SECS, DEFAULT_SLEEP_LISTEN_SECS, FixedSupply, Idle, PowerMode, PowerPolicy,
+    PowerSource, SocFloor, SupplySense, effective_mode, idle_countdown_secs, powersaving_policy,
+};
+pub use mesh_core::reset::ResetCause;
+
+use mesh_core::proto::meshcore::NodeSetting;
+
+/// The byte [`RESET_CAUSE`] holds until a chip crate decodes into it.
+/// Outside the set, so it reads back as `None`.
+const RESET_UNKNOWN: u8 = u8::MAX;
+
+/// Current power mode read by other tasks
+static MODE: AtomicU8 = AtomicU8::new(PowerMode::Full.as_u8());
+/// The persisted policy behind it
+static POLICY: AtomicU8 = AtomicU8::new(PowerPolicy::Auto.as_u8());
+/// Power source reported by the board
+static SOURCE: AtomicU8 = AtomicU8::new(PowerSource::Unknown.as_u8());
+/// Set at boot by a board whose only supply sense is a USB host, so an idle handheld on its cell is not stuck reading
+/// `Unknown` and running at full.
+/// Off where a real `Battery` is sensed, and off on a repeater whose unsensed supply must read `Full`.
+static INFER_CELL: AtomicBool = AtomicBool::new(false);
+/// Whether the gauge has detected the pack running on its cell, fed by the battery task.
+/// Acted on only where [`INFER_CELL`] is set.
+static ON_CELL: AtomicBool = AtomicBool::new(false);
+/// Idle seconds before `Auto` sleep-listens, as configured, `0` never and read through
+/// [`sleep_listen_secs`].
+static SLEEP_LISTEN_SECS: AtomicU32 = AtomicU32::new(DEFAULT_SLEEP_LISTEN_SECS.get());
+/// Seconds between the fixes a sleep-listening node wakes its stopped receiver for, `0` never and
+/// read through [`gnss_fix_interval_secs`].
+static GNSS_FIX_INTERVAL_SECS: AtomicU32 = AtomicU32::new(DEFAULT_GNSS_FIX_INTERVAL_SECS.get());
+/// Set while a cadence wake holds the receiver up for a fix, which holds the MCU awake with it
+static GNSS_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Set while an operator request runs the receiver periodically in every mode, on the fix interval
+static GNSS_PERIODIC: AtomicBool = AtomicBool::new(false);
+/// Longest a periodic acquisition searches before the first fix since boot, `0` no limit
+static GNSS_FIRST_FIX_SECS: AtomicU32 = AtomicU32::new(DEFAULT_GNSS_FIRST_FIX_SECS);
+/// Raised by a one-off acquisition request and taken by the loop's next pass
+static GNSS_ONCE: AtomicBool = AtomicBool::new(false);
+/// Set while a one-off acquisition holds up a receiver the operator holds off
+static GNSS_ONCE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Set while this loop holds the receiver stopped between periodic acquisitions
+static GNSS_LOOP_STOPPED: AtomicBool = AtomicBool::new(false);
+/// Set while a switch on the case cuts the receiver's supply
+static GNSS_HW_OFF: AtomicBool = AtomicBool::new(false);
+/// The receiver's last solution, its fix dimensions (0, 2 or 3) above its satellites used
+static GNSS_SOLUTION: AtomicU32 = AtomicU32::new(0);
+/// Set while external power keeps the receiver running through SleepListen, which holds the MCU
+/// awake with it so the receiver's stream is still read.
+static GNSS_SUPPLY_HOLD: AtomicBool = AtomicBool::new(false);
+/// The low-battery floor, as the last state-of-charge reading left it
+static SOC_FLOOR: AtomicU8 = AtomicU8::new(SocFloor::Clear.as_u8());
+/// Uptime seconds at the last input activity
+static LAST_ACTIVITY_SECS: AtomicU32 = AtomicU32::new(0);
+/// Uptime of the last received console byte.
+/// Starting at zero keeps the console available for [`CONSOLE_IDLE_SECS`] after boot.
+static LAST_CONSOLE_SECS: AtomicU32 = AtomicU32::new(0);
+/// Supply sensing method of the board, as declared at boot
+static SUPPLY_SENSE: AtomicU8 = AtomicU8::new(SupplySense::Sensed.as_u8());
+/// USB host presence reported by the frame sampler
+static USB_HOST: AtomicBool = AtomicBool::new(false);
+/// Whether the console driver is suspended
+static CONSOLE_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Cause of the last board reset, as the chip crate decoded it at boot
+static RESET_CAUSE: AtomicU8 = AtomicU8::new(RESET_UNKNOWN);
+
+/// Minimum console idle time before MCU sleep is allowed
+pub const CONSOLE_IDLE_SECS: u32 = 120;
+
+/// Wakes [`power_loop`] when one of the reducer's inputs moves
+static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Raised when the mode itself moves, one per radio loop since a `Signal` wakes a single waiter
+static CHANGED: [Signal<CriticalSectionRawMutex, ()>; crate::transport::TRANSPORTS] =
+    [const { Signal::new() }; crate::transport::TRANSPORTS];
+/// Raised beside `CHANGED` for the advertiser, which cannot share a single-waiter signal with the
+/// radio loop.
+static ADV_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Raised when the Wi-Fi hold or power-save decision moves, for the one Wi-Fi link task that follows them.
+/// Its own signal for the same reason: a single-waiter signal cannot be shared.
+static NET_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Notify the status display or status light when the power source or power mode changes, so one
+/// with a long refresh interval follows the change at once. Only one task may wait on this signal.
+static UI_POWER_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Raised by a power-off request from a UI or a console command, drained by the board's power-off
+/// path.
+static POWER_OFF: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Set once a board task waits on the power-off signal, so a board that spawns none declines the
+/// request.
+static POWER_OFF_SERVED: AtomicBool = AtomicBool::new(false);
+/// Set by a board whose power off is a standby the MCU sleeps through, regardless of the mode
+static STANDBY: AtomicBool = AtomicBool::new(false);
+
+/// Raised on a VBUS edge for a board that refines the cable reading with charger pins, so its
+/// sampler re-reads at once rather than waiting a beat.
+static SUPPLY_RECHECK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Wait before the loop resends a power request that the receiver's full queue rejected.
+/// The wait is short because a rejected request leaves the receiver powered.
+const GNSS_RETRY: Duration = Duration::from_secs(2);
+/// Time a cadence wake keeps the receiver up without a fix.
+/// An assisted cold start on the slowest fitted receiver finishes inside it.
+const GNSS_FIX_WINDOW: Duration = Duration::from_secs(120);
+/// Search time of an operator-requested acquisition once this boot has had a fix
+const GNSS_ACQUISITION_TIMEOUT: Duration = Duration::from_secs(300);
+/// Default limit of a periodic acquisition before the first fix since boot, since a cold start
+/// under a weak sky can take half an hour.
+pub const DEFAULT_GNSS_FIRST_FIX_SECS: u32 = 60 * 60;
+/// Longest first-fix limit an operator can set
+pub const GNSS_FIRST_FIX_MAX_SECS: u32 = 24 * 60 * 60;
+/// Minimum satellite count for a 3D fix to end acquisition immediately instead of waiting for settle
+const GNSS_SETTLE_SATS: u8 = 5;
+/// Time a 3D fix with fewer satellites keeps the receiver up to improve
+const GNSS_FIX_SETTLE: Duration = Duration::from_secs(10);
+
+/// Maximum number of tasks that can subscribe to [`MAY_SLEEP`].
+/// If capacity is exceeded, the affected task logs an error and continues without suspending.
+const SLEEP_WATCHERS: usize = 14;
+/// Whether the MCU may stop between events.
+/// A `Watch`, not a `Signal`, since several tasks follow it and a signal holds one waiter.
+static MAY_SLEEP: Watch<CriticalSectionRawMutex, bool, SLEEP_WATCHERS> = Watch::new();
+
+/// Panel hooks used by the power loop.
+/// Install once at boot with [`install`]. Every method defaults to a node with no panel.
+pub trait PowerHooks: Sync {
+    /// Whether the panel is lit, which keeps the clocks a deeper idle would stop
+    fn screen_lit(&self) -> bool {
+        false
+    }
+
+    /// Called for each operator power setting change.
+    /// Returns `true` when the panel settings store persists it, so no separate config record is written.
+    fn route_setting(&self, _setting: &NodeSetting) -> bool {
+        false
+    }
+
+    /// The power loop turns the panel off when entering SleepListen and wakes it on exit
+    fn note_screen(&self, _on: bool) {}
+}
+
+/// A node with no panel
+impl PowerHooks for () {}
+
+const NO_HOOKS: &dyn PowerHooks = &();
+
+static HOOKS: BlockingMutex<CriticalSectionRawMutex, Cell<&'static dyn PowerHooks>> =
+    BlockingMutex::new(Cell::new(NO_HOOKS));
+
+/// Install the build's hooks, once at boot before the power loop or the console runs
+pub fn install(hooks: &'static dyn PowerHooks) {
+    HOOKS.lock(|slot| slot.set(hooks));
+}
+
+/// The hooks in force, copied out so no lock is held while they run
+pub(crate) fn hooks() -> &'static dyn PowerHooks {
+    HOOKS.lock(Cell::get)
+}
+
+/// Active power mode of the node
+#[must_use]
+pub fn mode() -> PowerMode {
+    PowerMode::from_u8(MODE.load(Ordering::Relaxed))
+}
+
+/// Wait until the mode moves, on the signal of the radio loop for `transport`.
+/// Loops that read [`mode`] each pass need none of it.
+pub fn wait_power_change(transport: usize) -> impl Future<Output = ()> {
+    CHANGED[transport].wait()
+}
+
+/// Wait until the mode moves, for the one BLE host.
+/// Its own signal since [`wait_power_change`]'s single waiter is the radio loop.
+pub fn wait_advertising_change() -> impl Future<Output = ()> {
+    ADV_CHANGED.wait()
+}
+
+/// Wait until [`wifi_link_held`] or [`wifi_power_save`] changes, for the board's link task.
+/// Its own signal for the same reason [`wait_advertising_change`] has one.
+pub fn wait_network_change() -> impl Future<Output = ()> {
+    NET_CHANGED.wait()
+}
+
+/// Wait for a power-source or power-mode change so the status display or light can follow it before
+/// its next periodic update.
+pub fn wait_power_ui_change() -> impl Future<Output = ()> {
+    UI_POWER_CHANGED.wait()
+}
+
+/// Whether the power mode, console, receiver and display allow MCU sleep.
+/// Requires SleepListen mode, no console input for [`CONSOLE_IDLE_SECS`], no fix window or external power keeping the
+/// receiver on, and an unlit panel.
+/// A lit panel needs clocks that would stop during deeper idle.
+/// Standby mode always permits MCU sleep.
+#[must_use]
+pub fn may_sleep() -> bool {
+    if STANDBY.load(Ordering::Relaxed) {
+        return true;
+    }
+    mode() == PowerMode::SleepListen
+        && console_idle()
+        && !GNSS_WINDOW.load(Ordering::Relaxed)
+        && !GNSS_SUPPLY_HOLD.load(Ordering::Relaxed)
+        && !hooks().screen_lit()
+}
+
+/// Publish the current sleep eligibility to waiting tasks whenever an input changes
+#[doc(hidden)]
+pub fn publish_may_sleep() {
+    let may = may_sleep();
+    if MAY_SLEEP.try_get() != Some(may) {
+        MAY_SLEEP.sender().send(may);
+    }
+}
+
+/// Receiver for [`may_sleep`] changes, for tasks that wait on sleep eligibility rather than
+/// polling it each pass.
+pub struct SleepGate(Option<DynReceiver<'static, bool>>);
+
+impl SleepGate {
+    /// The gate for one task.
+    /// Past [`SLEEP_WATCHERS`] the task continues without waiting rather than blocking,
+    /// which only draws power.
+    #[must_use]
+    pub fn new() -> SleepGate {
+        publish_may_sleep();
+        let receiver = MAY_SLEEP.dyn_receiver();
+        if receiver.is_none() {
+            defmt::error!("power: no sleep-gate slot left, this task will not wait");
+        }
+        SleepGate(receiver)
+    }
+
+    /// Wait while the MCU may sleep, returning as soon as it may not
+    pub async fn wait_awake(&mut self) {
+        if let Some(receiver) = &mut self.0 {
+            receiver.get_and(|may| !*may).await;
+        }
+    }
+
+    /// Wait until the MCU may sleep.
+    /// Never returns without a slot, since a task with no sleep signal would otherwise block the node's inputs
+    /// indefinitely.
+    pub async fn wait_may_sleep(&mut self) {
+        match &mut self.0 {
+            Some(receiver) => {
+                receiver.get_and(|may| *may).await;
+            }
+            None => core::future::pending().await,
+        }
+    }
+}
+
+impl Default for SleepGate {
+    fn default() -> SleepGate {
+        SleepGate::new()
+    }
+}
+
+/// A board's clock-keeping pair, registered by the chip crate that owns the platform's idle: acquire raises the hold,
+/// release clears it.
+/// A platform whose deepest idle is a plain wait-for-interrupt registers none, and every guard below then has no
+/// effect.
+type AwakeHooks = (fn(), fn());
+
+static AWAKE_HOOKS: BlockingMutex<CriticalSectionRawMutex, Cell<Option<AwakeHooks>>> =
+    BlockingMutex::new(Cell::new(None));
+
+/// Register the wake-lock callbacks.
+/// Calls are reference-counted so multiple guards nest and [`Awake::sleepable`] can temporarily release one while
+/// waiting.
+pub fn register_awake_hooks(acquire: fn(), release: fn()) {
+    AWAKE_HOOKS.lock(|hooks| hooks.set(Some((acquire, release))));
+}
+
+fn awake_hooks() -> Option<AwakeHooks> {
+    AWAKE_HOOKS.lock(Cell::get)
+}
+
+/// Count active wake guards even on platforms without registered wake-lock hooks
+static AWAKE_HOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// Number of active wake guards, excluding guards temporarily released by `sleepable`
+#[must_use]
+pub fn awake_holders() -> u32 {
+    AWAKE_HOLDERS.load(Ordering::Relaxed)
+}
+
+fn take_hold() {
+    AWAKE_HOLDERS.fetch_add(1, Ordering::Relaxed);
+    if let Some((acquire, _)) = awake_hooks() {
+        acquire();
+    }
+}
+
+fn give_hold() {
+    AWAKE_HOLDERS.fetch_sub(1, Ordering::Relaxed);
+    if let Some((_, release)) = awake_hooks() {
+        release();
+    }
+}
+
+/// Guard that keeps MCU clocks active until dropped, held across operations that require running clocks: a bus transfer
+/// waiting on a peripheral interrupt will not complete if clocks stop.
+/// Reads the hooks on each acquire and release, so a guard created before [`register_awake_hooks`] still works once
+/// registered.
+#[must_use = "clocks are only held until the guard is dropped"]
+pub struct Awake(());
+
+impl Awake {
+    /// Temporarily release the clock hold until the returned guard is dropped, then re-acquire it
+    #[must_use = "clocks are only released until the guard is dropped"]
+    pub fn sleepable(&self) -> Sleepable<'_> {
+        give_hold();
+        Sleepable(PhantomData)
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        give_hold();
+    }
+}
+
+/// The clocks are free to stop until this is dropped, at which point its [`Awake`] holds them again
+pub struct Sleepable<'a>(PhantomData<&'a Awake>);
+
+impl Drop for Sleepable<'_> {
+    fn drop(&mut self) {
+        take_hold();
+    }
+}
+
+/// Hold the MCU's clocks up until the guard is dropped
+#[must_use = "clocks are only held until the guard is dropped"]
+pub fn hold_awake() -> Awake {
+    take_hold();
+    Awake(())
+}
+
+/// Number of active [`LinkHold`] guards
+static LINK_HOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether any [`LinkHold`] guard is active
+fn link_hold_taken() -> bool {
+    LINK_HOLDERS.load(Ordering::Relaxed) > 0
+}
+
+/// Guard that keeps a battery-powered node's Wi-Fi link associated past [`WIFI_IDLE_HOLD_SECS`]
+/// until dropped, preventing an idle disconnect during an active transfer.
+#[must_use = "the link is only held until the guard is dropped"]
+pub struct LinkHold(());
+
+impl Drop for LinkHold {
+    fn drop(&mut self) {
+        // Wake the power loop on the last release to re-run the hold and power-save decisions
+        if LINK_HOLDERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            WAKE.signal(());
+        }
+    }
+}
+
+/// Hold the Wi-Fi link up until the guard is dropped. Counted, so several holders nest
+#[must_use = "the link is only held until the guard is dropped"]
+pub fn hold_link() -> LinkHold {
+    if LINK_HOLDERS.fetch_add(1, Ordering::Relaxed) == 0 {
+        WAKE.signal(());
+    }
+    LinkHold(())
+}
+
+/// Number of active [`AssociationHold`] guards
+static ASSOCIATION_HOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether any [`AssociationHold`] guard is active
+fn association_hold_taken() -> bool {
+    ASSOCIATION_HOLDERS.load(Ordering::Relaxed) > 0
+}
+
+/// Guard that keeps a battery-powered node's Wi-Fi link associated past [`WIFI_IDLE_HOLD_SECS`] until dropped.
+/// Modem power save stays on, unlike under a [`LinkHold`].
+#[must_use = "the association is only held until the guard is dropped"]
+pub struct AssociationHold(());
+
+impl Drop for AssociationHold {
+    fn drop(&mut self) {
+        // Wake the power loop on the last release to re-run the hold decision
+        if ASSOCIATION_HOLDERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            WAKE.signal(());
+        }
+    }
+}
+
+/// Hold the Wi-Fi association up until the guard is dropped. Counted, so several holders nest
+#[must_use = "the association is only held until the guard is dropped"]
+pub fn hold_association() -> AssociationHold {
+    if ASSOCIATION_HOLDERS.fetch_add(1, Ordering::Relaxed) == 0 {
+        WAKE.signal(());
+    }
+    AssociationHold(())
+}
+
+/// The configured policy
+#[must_use]
+pub fn power_policy() -> PowerPolicy {
+    PowerPolicy::from_u8(POLICY.load(Ordering::Relaxed))
+}
+
+/// Set the policy, from a UI, the vendor command or the boot-time restore
+pub fn set_power_policy(policy: PowerPolicy) {
+    POLICY.store(policy.as_u8(), Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// Idle seconds before `Auto` sleep-listens, `None` never doing so
+#[must_use]
+pub fn sleep_listen_secs() -> Option<NonZeroU32> {
+    NonZeroU32::new(SLEEP_LISTEN_SECS.load(Ordering::Relaxed))
+}
+
+pub fn set_sleep_listen_secs(secs: Option<NonZeroU32>) {
+    SLEEP_LISTEN_SECS.store(secs.map_or(0, NonZeroU32::get), Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// Seconds between the fixes a sleep-listening node wakes its stopped receiver for, `None` never
+#[must_use]
+pub fn gnss_fix_interval_secs() -> Option<NonZeroU32> {
+    NonZeroU32::new(GNSS_FIX_INTERVAL_SECS.load(Ordering::Relaxed))
+}
+
+/// Set the fix interval, taken from the loop's next pass
+pub fn set_gnss_fix_interval_secs(secs: Option<NonZeroU32>) {
+    GNSS_FIX_INTERVAL_SECS.store(secs.map_or(0, NonZeroU32::get), Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// The receiver started. A sleep pass that found it stopped scheduled nothing, so it runs again
+pub fn note_gnss_running() {
+    WAKE.signal(());
+}
+
+/// A fix arrived at the position intake.
+/// Wakes the loop only while it holds a fix window open, so the loop is not run at the receiver's fix rate the rest of
+/// the time.
+pub fn note_fix() {
+    if GNSS_WINDOW.load(Ordering::Relaxed) {
+        WAKE.signal(());
+    }
+}
+
+/// Record the receiver's solution, which decides when a periodic acquisition has a fix to end on
+pub fn note_gnss_solution(fix_kind: u8, sats_used: u8) {
+    GNSS_SOLUTION.store((u32::from(fix_kind) << 8) | u32::from(sats_used), Ordering::Relaxed);
+}
+
+/// The last solution as fix dimensions and satellites used
+fn gnss_solution() -> (u8, u8) {
+    let packed = GNSS_SOLUTION.load(Ordering::Relaxed);
+    ((packed >> 8) as u8, packed as u8)
+}
+
+/// Record the state of the hardware GNSS power switch
+pub fn note_gnss_hw_switch(on: bool) {
+    GNSS_HW_OFF.store(!on, Ordering::Relaxed);
+}
+
+/// Whether a switch on the case cuts the receiver's supply
+#[must_use]
+pub fn gnss_hw_switch_off() -> bool {
+    GNSS_HW_OFF.load(Ordering::Relaxed)
+}
+
+/// Seconds between periodic acquisitions, `None` while the receiver runs continuously
+#[must_use]
+pub fn gnss_period_secs() -> Option<NonZeroU32> {
+    if GNSS_PERIODIC.load(Ordering::Relaxed) {
+        gnss_fix_interval_secs()
+    } else {
+        None
+    }
+}
+
+/// Limit of a periodic acquisition before the first fix since boot, `0` no limit
+#[must_use]
+pub fn gnss_first_fix_secs() -> u32 {
+    GNSS_FIRST_FIX_SECS.load(Ordering::Relaxed)
+}
+
+/// Whether a one-off acquisition holds up a receiver the operator holds off
+#[must_use]
+pub fn gnss_once_active() -> bool {
+    GNSS_ONCE_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Set periodic acquisition and its first fix limit, taken from the loop's next pass
+pub fn set_gnss_acquisition(periodic: bool, first_fix_secs: u32) {
+    GNSS_PERIODIC.store(periodic, Ordering::Relaxed);
+    GNSS_FIRST_FIX_SECS.store(first_fix_secs.min(GNSS_FIRST_FIX_MAX_SECS), Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// Restore the stored acquisition settings, on every boot path that reads the config store
+pub fn apply_gnss_acquisition_settings(settings: &[NodeSetting]) {
+    for setting in settings {
+        if let NodeSetting::GnssAcquisition {
+            periodic,
+            first_fix_secs,
+        } = setting
+        {
+            set_gnss_acquisition(*periodic, *first_fix_secs);
+        }
+    }
+}
+
+/// Run the receiver periodically on `secs`, or continuously for `None`.
+/// The period is the fix interval the sleep-listen cadence wakes on, so both read the one setting.
+/// A receiver with no standby lever cannot be stopped between acquisitions and is rejected.
+pub fn store_gnss_period(secs: Option<NonZeroU32>) -> GnssToggle {
+    let Some(switch) = gnss_switch() else {
+        return GnssToggle::NoReceiver;
+    };
+    if secs.is_some() && !gnss_standby_control(switch) {
+        return GnssToggle::NoStandby;
+    }
+    if secs.is_some() {
+        store_gnss_fix_interval_secs(secs);
+    }
+    set_gnss_acquisition(secs.is_some(), gnss_first_fix_secs());
+    keep_acquisition();
+    GnssToggle::Taken
+}
+
+/// Set the first fix limit and keep it, `0` no limit
+pub fn store_gnss_first_fix_secs(secs: u32) -> GnssToggle {
+    if gnss_switch().is_none() {
+        return GnssToggle::NoReceiver;
+    }
+    set_gnss_acquisition(GNSS_PERIODIC.load(Ordering::Relaxed), secs);
+    keep_acquisition();
+    GnssToggle::Taken
+}
+
+fn keep_acquisition() {
+    keep_setting(NodeSetting::GnssAcquisition {
+        periodic: GNSS_PERIODIC.load(Ordering::Relaxed),
+        first_fix_secs: gnss_first_fix_secs(),
+    });
+}
+
+/// The receiver's state when a one-off acquisition was requested
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GnssOnce {
+    /// The operator holds the receiver off, so it runs until a fix and stops again
+    TurningOn,
+    /// Stopped between periodic acquisitions, so the next one starts now
+    Waking,
+    /// Already running
+    AlreadyOn,
+    /// The board has no receiver
+    NoReceiver,
+    /// A switch on the case cuts the receiver's supply
+    HwSwitchOff,
+}
+
+/// Start one acquisition now.
+/// A receiver disabled by the operator runs until a settled fix or the acquisition timeout and is stopped again, and
+/// a periodic one starts its next acquisition early.
+pub fn request_gnss_once() -> GnssOnce {
+    let Some(switch) = gnss_switch() else {
+        return GnssOnce::NoReceiver;
+    };
+    if gnss_hw_switch_off() {
+        return GnssOnce::HwSwitchOff;
+    }
+    let state = if !gnss_standby_control(switch) {
+        GnssOnce::AlreadyOn
+    } else if gnss_user_off() && !gnss_once_active() {
+        GnssOnce::TurningOn
+    } else if GNSS_LOOP_STOPPED.load(Ordering::Relaxed) {
+        GnssOnce::Waking
+    } else {
+        GnssOnce::AlreadyOn
+    };
+    if state != GnssOnce::AlreadyOn {
+        GNSS_ONCE.store(true, Ordering::Relaxed);
+        WAKE.signal(());
+    }
+    state
+}
+
+/// Power source of the board
+#[must_use]
+pub fn power_source() -> PowerSource {
+    PowerSource::from_u8(SOURCE.load(Ordering::Relaxed))
+}
+
+/// Cause of the last board reset, `None` where the chip crate decodes nothing.
+/// It is stored here because it is written and read alongside the supply state.
+#[must_use]
+pub fn reset_cause() -> Option<ResetCause> {
+    ResetCause::from_u8(RESET_CAUSE.load(Ordering::Relaxed))
+}
+
+/// Publish the decoded reset cause (called once at boot by the chip crate)
+pub fn note_reset_cause(cause: ResetCause) {
+    RESET_CAUSE.store(cause.as_u8(), Ordering::Relaxed);
+}
+
+/// Report the detected power source (called by the board's supply monitor).
+/// Boards with no such signal never call this and read `Unknown`.
+pub fn note_power_source(source: PowerSource) {
+    let byte = source.as_u8();
+    let moved = SOURCE.swap(byte, Ordering::Relaxed) != byte;
+    WAKE.signal(());
+    // Only a real change wakes the panel and the engine loop, so a board that re-reports the same cable each beat
+    // does not trigger a needless e-ink refresh.
+    if moved {
+        UI_POWER_CHANGED.signal(());
+        crate::readings::note_supply_change();
+    }
+}
+
+/// Declare the board's power-source sensing at boot.
+/// For a fixed supply, also set that source instead of leaving it unknown.
+pub fn declare_supply(sense: SupplySense) {
+    SUPPLY_SENSE.store(sense.as_u8(), Ordering::Relaxed);
+    if let SupplySense::Fixed(source) = sense {
+        note_power_source(source);
+    }
+}
+
+/// Supply sensing method of this board, as declared at boot
+#[must_use]
+pub fn supply_sense() -> SupplySense {
+    SupplySense::from_u8(SUPPLY_SENSE.load(Ordering::Relaxed))
+}
+
+/// Update USB host presence from the frame sampler.
+/// An attached host prevents the USB console from suspending.
+pub fn note_usb_host(attached: bool) {
+    USB_HOST.store(attached, Ordering::Relaxed);
+}
+
+/// Whether a USB host is on the console's bus right now
+#[must_use]
+pub fn usb_host_attached() -> bool {
+    USB_HOST.load(Ordering::Relaxed)
+}
+
+/// Record whether the console driver is suspended, during which input is lost
+pub fn note_console_suspended(suspended: bool) {
+    CONSOLE_SUSPENDED.store(suspended, Ordering::Relaxed);
+}
+
+/// Whether the console driver is suspended right now
+#[must_use]
+pub fn console_suspended() -> bool {
+    CONSOLE_SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// Opt this board into treating a gauge that detects a cell as `Battery` for the mode decision.
+/// For a handheld whose supply sense cannot report `Battery`, so a permanent `Unknown` never
+/// blocks power saving.
+pub fn enable_cell_inference() {
+    INFER_CELL.store(true, Ordering::Relaxed);
+}
+
+/// Report whether the gauge has detected that the pack runs on its cell.
+/// Wakes the loop when the value changes on a board that infers, so the mode follows at once.
+pub fn note_on_cell(certain: bool) {
+    let moved = ON_CELL.swap(certain, Ordering::Relaxed) != certain;
+    if moved && INFER_CELL.load(Ordering::Relaxed) {
+        WAKE.signal(());
+    }
+}
+
+/// Effective power source used for power-mode selection.
+/// Same as [`power_source`], except a board with cell inference enabled whose gauge confirms cell power reads
+/// `Unknown` as `Battery`.
+/// A sensed supply is never overridden.
+#[must_use]
+pub fn effective_source() -> PowerSource {
+    let raw = power_source();
+    if matches!(raw, PowerSource::Unknown) && INFER_CELL.load(Ordering::Relaxed) && ON_CELL.load(Ordering::Relaxed) {
+        PowerSource::Battery
+    } else {
+        raw
+    }
+}
+
+/// Request an immediate re-read from a charger-pin sampler on a VBUS edge its slow beat would
+/// otherwise miss for a period. A no-op on a board without such a sampler.
+pub fn request_supply_recheck() {
+    SUPPLY_RECHECK.signal(());
+}
+
+/// A charger-pin sampler awaits this beside its beat, re-reading the lines when a cable edge occurs
+pub fn supply_recheck() -> impl Future<Output = ()> {
+    SUPPLY_RECHECK.wait()
+}
+
+/// Fold a state-of-charge reading into the low-battery floor, waking the loop only when the floor
+/// moves.
+/// Fed from each board's gauge task.
+pub fn note_soc(percent: u8) {
+    let mut floor = SocFloor::from_u8(SOC_FLOOR.load(Ordering::Relaxed));
+    if floor.update(percent) {
+        SOC_FLOOR.store(floor.as_u8(), Ordering::Relaxed);
+        let word = match floor {
+            SocFloor::Clear => "clear",
+            SocFloor::Battery => "battery",
+            SocFloor::SleepListen => "sleep-listen",
+        };
+        defmt::info!("power: low-battery floor {}", word);
+        WAKE.signal(());
+    }
+}
+
+/// The low-battery floor as the cell's charge set it, whether or not it binds right now
+#[must_use]
+pub fn soc_floor() -> SocFloor {
+    SocFloor::from_u8(SOC_FLOOR.load(Ordering::Relaxed))
+}
+
+/// The floor as it binds: engaged by the charge and running off the cell, so the report and panel
+/// never claim a cap over a plugged-in node.
+#[must_use]
+pub fn soc_capping() -> SocFloor {
+    if effective_source().on_battery() {
+        soc_floor()
+    } else {
+        SocFloor::Clear
+    }
+}
+
+/// Restart the idle timer on user input
+pub fn note_activity() {
+    LAST_ACTIVITY_SECS.store(uptime_secs(), Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// The idle clock as the reducer takes it. A node untouched since boot idles from boot
+#[must_use]
+pub fn idle() -> Idle {
+    Idle {
+        secs: uptime_secs().saturating_sub(LAST_ACTIVITY_SECS.load(Ordering::Relaxed)),
+        after_secs: sleep_listen_secs(),
+    }
+}
+
+/// Record console input, restart both idle timers and wake the power loop to update sleep
+/// eligibility. Call for every received byte.
+pub fn note_console_activity() {
+    LAST_CONSOLE_SECS.store(uptime_secs(), Ordering::Relaxed);
+    note_activity();
+}
+
+/// Seconds since the console last received a byte, counted from boot until it does
+fn console_quiet_secs() -> u32 {
+    uptime_secs().saturating_sub(LAST_CONSOLE_SECS.load(Ordering::Relaxed))
+}
+
+/// Whether the console has been quiet for [`CONSOLE_IDLE_SECS`]
+#[must_use]
+pub fn console_idle() -> bool {
+    console_quiet_secs() >= CONSOLE_IDLE_SECS
+}
+
+/// Seconds until the console idle timeout expires.
+/// Return `None` outside SleepListen mode or after the timeout has expired.
+#[must_use]
+pub fn console_countdown_secs() -> Option<u32> {
+    console_countdown_at(mode(), console_quiet_secs())
+}
+
+/// Calculate the remaining console idle timeout for the current power mode
+const fn console_countdown_at(mode: PowerMode, quiet_secs: u32) -> Option<u32> {
+    match mode {
+        PowerMode::SleepListen if quiet_secs < CONSOLE_IDLE_SECS => Some(CONSOLE_IDLE_SECS - quiet_secs),
+        _ => None,
+    }
+}
+
+/// Uptime in seconds, saturating rather than wrapping at the 136-year mark
+#[cfg(not(test))]
+fn uptime_secs() -> u32 {
+    u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX)
+}
+
+/// Test uptime, advanced manually to cross timer thresholds without waiting
+#[cfg(test)]
+static TEST_CLOCK: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(test)]
+fn uptime_secs() -> u32 {
+    TEST_CLOCK.load(Ordering::Relaxed)
+}
+
+/// Request a power-off.
+/// The node persists, goes as dark as its platform allows, and wakes only by reset.
+/// `false` where nothing serves one, since a board that cannot resume declines.
+pub fn request_power_off() -> bool {
+    let served = POWER_OFF_SERVED.load(Ordering::Relaxed);
+    if served {
+        POWER_OFF.signal(());
+    }
+    served
+}
+
+/// Whether a power-off handler is registered on this board
+#[must_use]
+pub fn power_off_available() -> bool {
+    POWER_OFF_SERVED.load(Ordering::Relaxed)
+}
+
+/// Claim the pending power-off request (called by the power-off task).
+/// A board that never calls this declines every request.
+pub fn attach_power_off() {
+    POWER_OFF_SERVED.store(true, Ordering::Relaxed);
+}
+
+/// Wait until a power-off is requested.
+/// The board's main drains this, runs the shared prep and enters its platform sleep.
+pub fn wait_power_off() -> impl Future<Output = ()> {
+    POWER_OFF.wait()
+}
+
+/// Claim the power-off request with [`attach_power_off`], wait for it, and log the power-off
+pub async fn serve_power_off() {
+    attach_power_off();
+    wait_power_off().await;
+    defmt::info!("powering off");
+}
+
+/// Mark the board as standing by in place of powering off so the MCU can sleep between events
+/// regardless of power mode, console state, or display activity.
+pub fn note_standby() {
+    STANDBY.store(true, Ordering::Relaxed);
+    publish_may_sleep();
+}
+
+/// Restore the settings a board with a config store persisted.
+/// Called before the power loop spawns, which reads them on its first pass, so a later restore would switch the mode
+/// briefly at boot.
+/// A board with a panel takes these from its UI prefs and never calls this.
+pub fn apply_power_settings(settings: &[NodeSetting]) {
+    for setting in settings {
+        match setting {
+            NodeSetting::PowerPolicy(byte) => set_power_policy(PowerPolicy::from_u8(*byte)),
+            NodeSetting::SleepListenSecs(secs) => set_sleep_listen_secs(*secs),
+            NodeSetting::GnssFixIntervalSecs(secs) => set_gnss_fix_interval_secs(*secs),
+            NodeSetting::GnssUserOff(off) => restore_gnss_user_off(*off),
+            _ => {}
+        }
+    }
+    apply_gnss_acquisition_settings(settings);
+    crate::usb_data::restore(settings);
+}
+
+/// Applies and persists a power policy.
+/// Panel boards route the setting into UI preferences, which the UI loop feeds back every pass.
+/// Updating only the live value would be reverted within a frame.
+/// Headless boards write a config record.
+/// Both paths update the live value before returning, so immediate readback reports the requested
+/// policy.
+pub fn store_power_policy(policy: PowerPolicy) {
+    set_power_policy(policy);
+    keep_setting(NodeSetting::PowerPolicy(policy.as_u8()));
+}
+
+/// Set the idle threshold and keep it, the same way [`store_power_policy`] keeps the policy
+pub fn store_sleep_listen_secs(secs: Option<NonZeroU32>) {
+    set_sleep_listen_secs(secs);
+    keep_setting(NodeSetting::SleepListenSecs(secs));
+}
+
+/// Set the fix interval and keep it, the same way [`store_power_policy`] keeps the policy
+pub fn store_gnss_fix_interval_secs(secs: Option<NonZeroU32>) {
+    set_gnss_fix_interval_secs(secs);
+    keep_setting(NodeSetting::GnssFixIntervalSecs(secs));
+}
+
+/// Persists a setting already applied to live state.
+/// Panel hooks route it to the panel's store, and otherwise it is written to the config store.
+fn keep_setting(setting: NodeSetting) {
+    if !hooks().route_setting(&setting) {
+        persist_setting(setting);
+    }
+}
+
+/// File a setting in the config store, the same record a companion `Configure` would leave.
+/// A board with no store keeps nothing, so its settings apply live and reset to default on the next boot.
+fn persist_setting(setting: NodeSetting) {
+    if !crate::flash_store::store_mounted() {
+        return;
+    }
+    if let Some(record) = crate::records::ConfigRecord::from_setting(&setting) {
+        crate::flash_store::persist_config(record);
+    }
+}
+
+/// Whether a setting set now survives a reboot, which is true only where a config store holds it
+#[must_use]
+pub fn settings_persist() -> bool {
+    crate::flash_store::store_mounted()
+}
+
+/// The period for `cadence` in the current power mode, with [`Beat`] for periodic loops
+#[must_use]
+pub fn period(cadence: Cadence) -> Duration {
+    Duration::from_millis(u64::from(cadence.period_ms(mode())))
+}
+
+/// A periodic deadline whose period follows the power mode, instead of a `Ticker` whose period is fixed at build: one
+/// waiting on a 120-second tick does not wake when the node does.
+/// The mode is read as each period is scheduled, so a change takes effect from the next tick.
+pub struct Beat {
+    cadence: Cadence,
+    next: Instant,
+}
+
+impl Beat {
+    /// A beat due one period from now
+    #[must_use]
+    pub fn new(cadence: Cadence) -> Beat {
+        let mut beat = Beat {
+            cadence,
+            next: Instant::now(),
+        };
+        beat.arm();
+        beat
+    }
+
+    /// Wait for the next beat, then arm the one after.
+    /// Safe to drop: a beat lost to a sibling `select` arm keeps its deadline rather than restarting.
+    pub async fn next(&mut self) {
+        Timer::at(self.next).await;
+        self.arm();
+    }
+
+    /// Arm the next deadline at the current mode's period.
+    /// A missed period is not made up: the deadline moves forward from now rather than firing repeatedly to catch up.
+    fn arm(&mut self) {
+        self.next = Instant::now() + period(self.cadence);
+    }
+}
+
+/// Advertising mode of the companion in the current power mode.
+/// Each stack maps it to its own parameters: TrouBLE stops advertising at `Minimal`, and SoftDevice slows its interval
+/// instead so a screenless node is still reachable.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum AdvertisingLevel {
+    /// The configured interval
+    Normal,
+    /// Stretched, still discoverable without a wait a user would notice
+    Stretched,
+    /// As little as the stack can advertise and still be reachable
+    Minimal,
+}
+
+impl From<PowerMode> for AdvertisingLevel {
+    fn from(mode: PowerMode) -> AdvertisingLevel {
+        match mode {
+            PowerMode::Full => AdvertisingLevel::Normal,
+            PowerMode::Battery => AdvertisingLevel::Stretched,
+            PowerMode::SleepListen => AdvertisingLevel::Minimal,
+        }
+    }
+}
+
+/// Advertising level for the current power mode.
+/// The BLE host re-reads it after [`wait_advertising_change`].
+#[must_use]
+pub fn advertising_level() -> AdvertisingLevel {
+    AdvertisingLevel::from(mode())
+}
+
+/// Time a node running on its cell keeps an idle Wi-Fi association before dropping it.
+/// The associated radio draws more than the rest of an idle handheld, so a node no one is using drops the link rather
+/// than draining the cell with it.
+pub const WIFI_IDLE_HOLD_SECS: u32 = 30 * 60;
+
+/// Whether a board's persistent Wi-Fi link should be associated now.
+/// Kept while plugged in, dropped at once in SleepListen, and kept on the cell until the node has been idle
+/// [`WIFI_IDLE_HOLD_SECS`] or while a [`LinkHold`] or an [`AssociationHold`] is active.
+/// A board with no sensed cell runs in Full and so never drops the link.
+#[must_use]
+pub fn wifi_link_held() -> bool {
+    wifi_held_at(mode(), idle().secs, link_hold_taken(), association_hold_taken())
+}
+
+/// The pure decision behind [`wifi_link_held`].
+/// A hold has no effect in SleepListen, where the clocks stop and no transfer can run.
+const fn wifi_held_at(mode: PowerMode, idle_secs: u32, link_hold: bool, association_hold: bool) -> bool {
+    match mode {
+        PowerMode::Full => true,
+        PowerMode::Battery => link_hold || association_hold || idle_secs < WIFI_IDLE_HOLD_SECS,
+        PowerMode::SleepListen => false,
+    }
+}
+
+/// Whether an associated Wi-Fi station should run in modem power save now.
+/// True in Battery mode without an active [`LinkHold`], so a transfer runs with the receiver on.
+/// A board with no sensed cell runs in Full and so never enters power save.
+#[must_use]
+pub fn wifi_power_save() -> bool {
+    wifi_power_save_at(mode(), link_hold_taken())
+}
+
+/// The pure decision behind [`wifi_power_save`].
+/// False in SleepListen, where [`wifi_held_at`] drops the link.
+const fn wifi_power_save_at(mode: PowerMode, hold_taken: bool) -> bool {
+    matches!(mode, PowerMode::Battery) && !hold_taken
+}
+
+/// Seconds until an idling battery node drops its held Wi-Fi link, or `None` where the mode is not counting toward a
+/// drop.
+/// The loop arms a timer for it, so the link falls at the threshold rather than on the next unrelated wake.
+const fn wifi_hold_countdown_secs(mode: PowerMode, idle_secs: u32) -> Option<u32> {
+    match mode {
+        PowerMode::Battery if idle_secs < WIFI_IDLE_HOLD_SECS => Some(WIFI_IDLE_HOLD_SECS - idle_secs),
+        _ => None,
+    }
+}
+
+/// A receiver driver that queues its power requests, as the power loop and the console reach it
+pub trait GnssControl: Sync {
+    /// Queue a receiver power down or up without waiting, reporting whether the request was queued
+    fn request_power(&self, on: bool) -> bool;
+
+    /// Whether the receiver is running
+    fn running(&self) -> bool;
+
+    /// Whether the fitted receiver can be stopped. One with no standby lever runs as requested
+    fn standby_control(&self) -> bool;
+}
+
+/// Switch that turns the board's receiver off and on, since a stopped receiver is most of what
+/// SleepListen saves.
+/// It is either a driver's request queue or a pair of calls into a board task.
+#[derive(Clone, Copy)]
+pub enum GnssSwitch {
+    /// A driver that queues its requests
+    Control(&'static dyn GnssControl),
+    /// A board-owned receiver controlled via stop and resume callbacks
+    Board { stop: fn(), resume: fn() },
+}
+
+impl GnssSwitch {
+    /// Request the receiver down or up, reporting whether the request was queued.
+    /// Never waits, since the power loop calls this and every task reads its mode from that loop.
+    /// A full queue means the receiver did not take the request, so the caller records the outcome.
+    fn set(&self, on: bool) -> bool {
+        if on && gnss_user_off() {
+            return true;
+        }
+        self.drive(on)
+    }
+
+    /// Same as [`set`](Self::set) without the operator's hold, used by a one-off acquisition
+    fn drive(&self, on: bool) -> bool {
+        match self {
+            GnssSwitch::Control(control) => control.request_power(on),
+            // The signal coalesces requests, so sending one cannot fail
+            GnssSwitch::Board { stop, resume } => {
+                if on {
+                    resume();
+                } else {
+                    stop();
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether there is a running receiver to stop, since stopping a stopped receiver is harmless
+    fn running(&self) -> bool {
+        if gnss_user_off() {
+            return false;
+        }
+        match self {
+            GnssSwitch::Control(control) => control.running(),
+            GnssSwitch::Board { .. } => true,
+        }
+    }
+}
+
+/// The board's receiver switch, copied in when the power loop starts so the console reaches the
+/// same lever the loop drives.
+static GNSS_SWITCH: BlockingMutex<CriticalSectionRawMutex, Cell<Option<GnssSwitch>>> =
+    BlockingMutex::new(Cell::new(None));
+
+/// Set while the operator holds the receiver off.
+/// Neither a wake out of SleepListen nor a timed wake starts it until the operator does.
+static GNSS_USER_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Set on a board with a physical GNSS power switch, which overrides software power controls
+static GNSS_PHYSICAL_SWITCH: AtomicBool = AtomicBool::new(false);
+
+/// Declare that a switch on the case controls the receiver, so the stored hold, the console's receiver command and the
+/// panel's switch leave it alone.
+/// Call at boot, before the UI or the power loop starts.
+pub fn declare_gnss_physical_switch() {
+    GNSS_PHYSICAL_SWITCH.store(true, Ordering::Relaxed);
+}
+
+/// Result of an operator's receiver switch
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GnssToggle {
+    /// The receiver was stopped or started
+    Taken,
+    /// The receiver's request queue was full, so nothing changed
+    QueueFull,
+    /// The board has no receiver
+    NoReceiver,
+    /// The fitted receiver has no standby control and is always powered
+    NoStandby,
+    /// A switch on the case controls the receiver, so nothing changed
+    PhysicalSwitch,
+}
+
+/// Whether the operator holds the receiver off.
+/// Never on a board whose case switch controls it, whatever an earlier image stored.
+#[must_use]
+pub fn gnss_user_off() -> bool {
+    GNSS_USER_OFF.load(Ordering::Relaxed) && !GNSS_PHYSICAL_SWITCH.load(Ordering::Relaxed)
+}
+
+/// Stop the receiver and hold it off for the operator, or lift the hold and start it
+pub fn set_gnss_user_off(off: bool) -> GnssToggle {
+    if GNSS_PHYSICAL_SWITCH.load(Ordering::Relaxed) {
+        return GnssToggle::PhysicalSwitch;
+    }
+    let Some(switch) = gnss_switch() else {
+        return GnssToggle::NoReceiver;
+    };
+    if !gnss_standby_control(switch) {
+        // A receiver that cannot be stopped runs whatever is requested, so only an off fails
+        return if off { GnssToggle::NoStandby } else { GnssToggle::Taken };
+    }
+    let was = GNSS_USER_OFF.swap(off, Ordering::Relaxed);
+    let taken = switch.set(!off);
+    if !taken {
+        GNSS_USER_OFF.store(was, Ordering::Relaxed);
+    }
+    WAKE.signal(());
+    if taken {
+        GnssToggle::Taken
+    } else {
+        GnssToggle::QueueFull
+    }
+}
+
+/// Apply and persist the user GNSS power-off state when accepted by the receiver switch
+pub fn store_gnss_user_off(off: bool) -> GnssToggle {
+    let toggle = set_gnss_user_off(off);
+    if toggle == GnssToggle::Taken {
+        keep_setting(NodeSetting::GnssUserOff(off));
+    }
+    toggle
+}
+
+/// Set when a boot-restored GNSS power-off state is waiting for the power loop to stop the receiver
+static GNSS_RESTORED_STOP: AtomicBool = AtomicBool::new(false);
+
+/// Restore the saved GNSS power-off state at boot and wake the power loop to stop the receiver
+pub fn restore_gnss_user_off(off: bool) {
+    if !off {
+        return;
+    }
+    GNSS_USER_OFF.store(true, Ordering::Relaxed);
+    GNSS_RESTORED_STOP.store(true, Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// Stop the GNSS receiver when a power-off state was restored at boot, returning a retry delay if
+/// the receiver is busy.
+fn stop_restored_hold(channels: &PowerChannels) -> Option<Duration> {
+    if !GNSS_RESTORED_STOP.load(Ordering::Relaxed) {
+        return None;
+    }
+    if let Some(gnss) = channels.gnss
+        && gnss_user_off()
+    {
+        if !gnss_standby_control(gnss) {
+            // Clear the power-off state if the receiver does not support standby
+            GNSS_USER_OFF.store(false, Ordering::Relaxed);
+        } else if gnss.set(false) {
+            defmt::info!("power: GNSS receiver powered off from saved setting");
+        } else {
+            defmt::warn!("power: GNSS stop request failed, retrying");
+            return Some(GNSS_RETRY);
+        }
+    }
+    GNSS_RESTORED_STOP.store(false, Ordering::Relaxed);
+    None
+}
+
+/// The board's receiver switch, `None` on a board with no receiver
+#[must_use]
+pub fn gnss_switch() -> Option<GnssSwitch> {
+    GNSS_SWITCH.lock(Cell::get)
+}
+
+/// Whether the switch supports GNSS standby (board callbacks always support it)
+fn gnss_standby_control(switch: GnssSwitch) -> bool {
+    match switch {
+        GnssSwitch::Control(control) => control.standby_control(),
+        GnssSwitch::Board { .. } => true,
+    }
+}
+
+/// Board callbacks invoked on power-mode changes. The default has no callbacks
+#[derive(Default)]
+pub struct PowerChannels {
+    /// Switch that stops the receiver for SleepListen and wakes it afterward, where the board has one.
+    /// The receiver is woken only if this loop stopped it.
+    pub gnss: Option<GnssSwitch>,
+}
+
+/// Reconcile the active power mode with the configured policy and apply transitions
+pub async fn power_loop(channels: PowerChannels) -> ! {
+    GNSS_SWITCH.lock(|held| held.set(channels.gnss));
+    let mut gnss_hold = GnssHold::Free;
+    let mut wifi_held = wifi_held_at(mode(), idle().secs, link_hold_taken(), association_hold_taken());
+    let mut wifi_power_save = wifi_power_save_at(mode(), link_hold_taken());
+    loop {
+        let policy = power_policy();
+        let source = effective_source();
+        let idle = idle();
+        let want = effective_mode(policy, source, idle, soc_floor());
+        let from = mode();
+        if want != from {
+            MODE.store(want.as_u8(), Ordering::Relaxed);
+            CHANGED.iter().for_each(|changed| changed.signal(()));
+            ADV_CHANGED.signal(());
+            UI_POWER_CHANGED.signal(());
+            apply(from, want);
+        }
+        // Every pass, not only on a change: a request the receiver's full queue rejected is resent
+        // on the next wake, and a stopped receiver is woken for a fix on its cadence.
+        let gnss_due = reconcile_gnss(&channels, want, &mut gnss_hold);
+        GNSS_LOOP_STOPPED.store(matches!(gnss_hold, GnssHold::Stopped { .. }), Ordering::Relaxed);
+        let restored_due = stop_restored_hold(&channels);
+        // After `apply` and the receiver, so tasks waiting on it see the panel decision that came
+        // with the mode and both edges of a fix window.
+        publish_may_sleep();
+        // Signal the Wi-Fi link task when the hold decision or the power-save decision changes
+        let link_hold = link_hold_taken();
+        let now_held = wifi_held_at(want, idle.secs, link_hold, association_hold_taken());
+        let now_power_save = wifi_power_save_at(want, link_hold);
+        if now_held != wifi_held || now_power_save != wifi_power_save {
+            wifi_held = now_held;
+            wifi_power_save = now_power_save;
+            NET_CHANGED.signal(());
+        }
+        // Idle deadlines and the receiver's requests require timed wakeups.
+        // Other input changes signal WAKE.
+        // Wait until the earliest deadline that can change the mode, Wi-Fi hold, receiver or sleep eligibility.
+        let wait = [
+            idle_countdown_secs(policy, source, idle),
+            wifi_hold_countdown_secs(want, idle.secs),
+            console_countdown_at(want, console_quiet_secs()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|secs| Duration::from_secs(u64::from(secs)))
+        .chain(gnss_due)
+        .chain(restored_due)
+        .min();
+        match wait {
+            Some(wait) => {
+                let _ = select(WAKE.wait(), Timer::after(wait)).await;
+            }
+            None => WAKE.wait().await,
+        }
+    }
+}
+
+/// Apply display state changes when entering or leaving SleepListen
+fn apply(from: PowerMode, to: PowerMode) {
+    if to == PowerMode::SleepListen {
+        hooks().note_screen(false);
+    } else if from == PowerMode::SleepListen {
+        // Wake the display when leaving SleepListen, since a policy change produces no input event
+        hooks().note_screen(true);
+    }
+}
+
+/// Receiver state this loop caused, so it restarts only a receiver it stopped
+#[derive(Copy, Clone)]
+enum GnssHold {
+    /// No loop hold active: the receiver runs, or the user switched it off
+    Free,
+    /// Stopped by this loop at `since`, which the fix cadence counts from
+    Stopped { since: Instant },
+    /// Woken by this loop at `since` for one fix, stopped again once it settles or the window
+    /// closes.
+    /// `once` marks a one-off acquisition window, which closes by its own rule whatever
+    /// the mode. `first_fix` is when the window's first fix arrived, which the settle counts from.
+    Window {
+        since: Instant,
+        once: bool,
+        first_fix: Option<Instant>,
+    },
+}
+
+/// Reconcile GNSS receiver power with the current mode and periodic settings.
+/// Called every pass, not only on transitions, because a full request queue requires a retry on the next pass.
+/// Only a receiver stopped by this loop is woken by it, so a receiver turned off by the user is powered only during a
+/// one-off acquisition.
+/// A stopped receiver is woken every fix interval for one fix in SleepListen and whenever the operator's periodic mode
+/// is active.
+/// External power keeps the receiver running during SleepListen so it can collect navigation data, resuming periodic
+/// stops once external power is removed.
+/// Return the duration until the next GNSS action is due.
+fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold) -> Option<Duration> {
+    let Some(gnss) = &channels.gnss else {
+        return None;
+    };
+    let now = Instant::now();
+    let interval = gnss_fix_interval_secs().map(|secs| Duration::from_secs(u64::from(secs.get())));
+    let sleep_listen = mode == PowerMode::SleepListen;
+    let supplied = power_source().on_external_power();
+    GNSS_SUPPLY_HOLD.store(sleep_listen && supplied && !gnss_user_off(), Ordering::Relaxed);
+    // An operator period runs the cadence in every mode and on any supply
+    let periodic = GNSS_PERIODIC.load(Ordering::Relaxed) && interval.is_some();
+    let engaged = periodic || (sleep_listen && !supplied);
+    if GNSS_ONCE.swap(false, Ordering::Relaxed)
+        && let Some(retry) = start_once(gnss, hold, now)
+    {
+        return Some(retry);
+    }
+    match (*hold, engaged) {
+        (GnssHold::Free, false) => None,
+        (GnssHold::Free, true) => {
+            if !gnss.running() {
+                return None;
+            }
+            // A running receiver under a new period takes its first acquisition now
+            if periodic {
+                open_window(hold, now, false);
+                return reconcile_window(gnss, hold, now, periodic, engaged, interval);
+            }
+            if gnss.set(false) {
+                *hold = GnssHold::Stopped { since: now };
+                interval
+            } else {
+                defmt::warn!("power: GNSS stop request failed, retrying");
+                Some(GNSS_RETRY)
+            }
+        }
+        (GnssHold::Stopped { .. }, false) => {
+            if gnss.set(true) {
+                *hold = GnssHold::Free;
+                None
+            } else {
+                defmt::warn!("power: GNSS wake request failed, retrying");
+                Some(GNSS_RETRY)
+            }
+        }
+        (GnssHold::Stopped { since }, true) => {
+            // The operator's hold outranks the cadence, which resumes once the hold is lifted
+            if gnss_user_off() {
+                return None;
+            }
+            let due = since + interval?;
+            if now < due {
+                return Some(due.saturating_duration_since(now));
+            }
+            if gnss.set(true) {
+                open_window(hold, now, false);
+                defmt::info!("power: waking GNSS receiver for periodic fix");
+                reconcile_window(gnss, hold, now, periodic, engaged, interval)
+            } else {
+                defmt::warn!("power: GNSS wake request failed, retrying");
+                Some(GNSS_RETRY)
+            }
+        }
+        (GnssHold::Window { .. }, _) => reconcile_window(gnss, hold, now, periodic, engaged, interval),
+    }
+}
+
+/// Open a one-off acquisition, returning a retry delay where the receiver's full queue rejected the
+/// wake. A running receiver or an open window is already acquiring, so nothing changes.
+fn start_once(gnss: &GnssSwitch, hold: &mut GnssHold, now: Instant) -> Option<Duration> {
+    let once = match *hold {
+        GnssHold::Window { .. } => return None,
+        GnssHold::Stopped { .. } => gnss_user_off(),
+        GnssHold::Free if gnss_user_off() => true,
+        GnssHold::Free => return None,
+    };
+    if gnss.drive(true) {
+        open_window(hold, now, once);
+        defmt::info!("power: waking GNSS receiver for one acquisition");
+        None
+    } else {
+        GNSS_ONCE.store(true, Ordering::Relaxed);
+        defmt::warn!("power: GNSS wake request failed, retrying");
+        Some(GNSS_RETRY)
+    }
+}
+
+fn open_window(hold: &mut GnssHold, now: Instant, once: bool) {
+    GNSS_WINDOW.store(true, Ordering::Relaxed);
+    GNSS_ONCE_ACTIVE.store(once, Ordering::Relaxed);
+    *hold = GnssHold::Window {
+        since: now,
+        once,
+        first_fix: None,
+    };
+}
+
+fn close_window(hold: &mut GnssHold, next: GnssHold) {
+    GNSS_WINDOW.store(false, Ordering::Relaxed);
+    GNSS_ONCE_ACTIVE.store(false, Ordering::Relaxed);
+    *hold = next;
+}
+
+/// Search time of a window.
+/// A one-off or operator-periodic acquisition gets the acquisition timeout, or the first-fix limit until this boot's
+/// first fix, and the sleep-listen cadence gets its own window.
+fn window_limit(once: bool, periodic: bool) -> Option<Duration> {
+    if !once && !periodic {
+        return Some(GNSS_FIX_WINDOW);
+    }
+    if !once && crate::position::fixed_at().is_none() {
+        let secs = gnss_first_fix_secs();
+        return (secs != 0).then(|| Duration::from_secs(u64::from(secs)));
+    }
+    Some(GNSS_ACQUISITION_TIMEOUT)
+}
+
+/// Close the open window once its fix settles or its timeout expires, stopping the receiver when required by periodic
+/// mode or user power-off.
+/// A fix settles once it is 3D, any pending clock sync has completed, and it uses at least [`GNSS_SETTLE_SATS`] or
+/// [`GNSS_FIX_SETTLE`] has elapsed.
+fn reconcile_window(
+    gnss: &GnssSwitch,
+    hold: &mut GnssHold,
+    now: Instant,
+    periodic: bool,
+    engaged: bool,
+    interval: Option<Duration>,
+) -> Option<Duration> {
+    let GnssHold::Window { since, once, first_fix } = *hold else {
+        return None;
+    };
+    if !once && !engaged {
+        // Leave the receiver awake when leaving periodic fix mode or plugged in during a window
+        close_window(hold, GnssHold::Free);
+        return None;
+    }
+    if !once && gnss_user_off() {
+        // The operator stopped it mid-window, and the cadence resumes once the hold lifts
+        close_window(hold, GnssHold::Stopped { since: now });
+        return None;
+    }
+    let first_fix = first_fix.or_else(|| crate::position::fixed_at().filter(|at| *at > since));
+    *hold = GnssHold::Window { since, once, first_fix };
+    let closes = window_limit(once, periodic).map(|limit| since + limit);
+    let (fix_kind, sats_used) = gnss_solution();
+    let mut settles = None;
+    let settled = match first_fix {
+        Some(first) if fix_kind >= 3 && !crate::wall_clock::gnss_sync_pending() => {
+            let at = first + GNSS_FIX_SETTLE;
+            settles = Some(at);
+            sats_used >= GNSS_SETTLE_SATS || now >= at
+        }
+        // A 2D fix holds the receiver up for a 3D one, which the next fix's wake looks for
+        _ => false,
+    };
+    let timed_out = closes.is_some_and(|at| now >= at);
+    if !settled && !timed_out {
+        return [settles, closes]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| at.saturating_duration_since(now));
+    }
+    // Closing a one-off window leaves a receiver the operator has since switched on powered
+    if !engaged && !gnss_user_off() {
+        close_window(hold, GnssHold::Free);
+        return None;
+    }
+    if gnss.drive(false) {
+        close_window(
+            hold,
+            if engaged {
+                GnssHold::Stopped { since: now }
+            } else {
+                GnssHold::Free
+            },
+        );
+        defmt::info!(
+            "power: {}, stopping GNSS receiver",
+            if settled {
+                "fix acquired"
+            } else {
+                "acquisition timed out"
+            }
+        );
+        if engaged { interval } else { None }
+    } else {
+        defmt::warn!("power: GNSS stop request failed, retrying");
+        Some(GNSS_RETRY)
+    }
+}
+
+/// Serialises tests that mutate the process-global settings: each holds [`test_guard`] for its
+/// duration.
+/// A spin-lock keeps it no_std-clean, freed on drop so a panic never wedges the other.
+#[cfg(test)]
+static TEST_LOCKED: portable_atomic::AtomicBool = portable_atomic::AtomicBool::new(false);
+
+/// RAII holder for the shared test lock, releasing it on drop
+#[cfg(test)]
+pub(crate) struct TestGuard;
+
+#[cfg(test)]
+impl Drop for TestGuard {
+    fn drop(&mut self) {
+        TEST_LOCKED.store(false, Ordering::Release);
+    }
+}
+
+/// Acquires the shared test lock, spinning until it is free
+#[cfg(test)]
+pub(crate) fn test_guard() -> TestGuard {
+    while TEST_LOCKED
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    TestGuard
+}
+
+/// Whether the loop was woken since the last look, for tests outside this module
+#[cfg(test)]
+#[allow(dead_code, reason = "only the tests of crates that build this file in call it")]
+pub(crate) fn take_wake_for_test() -> bool {
+    WAKE.try_take().is_some()
+}
+
+/// Resets the settings to fresh-boot state, under the guard, except `POWER_OFF_SERVED`, which is
+/// sticky once attached.
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    MODE.store(PowerMode::Full.as_u8(), Ordering::Relaxed);
+    POLICY.store(PowerPolicy::Auto.as_u8(), Ordering::Relaxed);
+    SOURCE.store(PowerSource::Unknown.as_u8(), Ordering::Relaxed);
+    SLEEP_LISTEN_SECS.store(DEFAULT_SLEEP_LISTEN_SECS.get(), Ordering::Relaxed);
+    GNSS_FIX_INTERVAL_SECS.store(DEFAULT_GNSS_FIX_INTERVAL_SECS.get(), Ordering::Relaxed);
+    GNSS_WINDOW.store(false, Ordering::Relaxed);
+    GNSS_PERIODIC.store(false, Ordering::Relaxed);
+    GNSS_FIRST_FIX_SECS.store(DEFAULT_GNSS_FIRST_FIX_SECS, Ordering::Relaxed);
+    GNSS_ONCE.store(false, Ordering::Relaxed);
+    GNSS_ONCE_ACTIVE.store(false, Ordering::Relaxed);
+    GNSS_LOOP_STOPPED.store(false, Ordering::Relaxed);
+    GNSS_HW_OFF.store(false, Ordering::Relaxed);
+    GNSS_SOLUTION.store(0, Ordering::Relaxed);
+    GNSS_SUPPLY_HOLD.store(false, Ordering::Relaxed);
+    SOC_FLOOR.store(SocFloor::Clear.as_u8(), Ordering::Relaxed);
+    TEST_CLOCK.store(0, Ordering::Relaxed);
+    LAST_ACTIVITY_SECS.store(0, Ordering::Relaxed);
+    LAST_CONSOLE_SECS.store(0, Ordering::Relaxed);
+    SUPPLY_SENSE.store(SupplySense::Sensed.as_u8(), Ordering::Relaxed);
+    USB_HOST.store(false, Ordering::Relaxed);
+    CONSOLE_SUSPENDED.store(false, Ordering::Relaxed);
+    WAKE.reset();
+    CHANGED.iter().for_each(Signal::reset);
+    ADV_CHANGED.reset();
+    NET_CHANGED.reset();
+    UI_POWER_CHANGED.reset();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything the settings publish, in one pass under the guard
+    #[test]
+    fn settings_wake_loop() {
+        let _guard = test_guard();
+        reset_for_test();
+        assert_eq!(mode(), PowerMode::Full, "a node boots unrestricted");
+        assert_eq!(power_policy(), PowerPolicy::Auto);
+        assert_eq!(power_source(), PowerSource::Unknown);
+        assert_eq!(sleep_listen_secs(), Some(DEFAULT_SLEEP_LISTEN_SECS));
+
+        set_power_policy(PowerPolicy::Battery);
+        assert_eq!(power_policy(), PowerPolicy::Battery);
+        assert!(WAKE.try_take().is_some(), "a policy change wakes the loop");
+
+        note_power_source(PowerSource::Charging);
+        assert_eq!(power_source(), PowerSource::Charging);
+        assert!(WAKE.try_take().is_some(), "a supply change wakes the loop");
+
+        set_sleep_listen_secs(NonZeroU32::new(60));
+        assert_eq!(sleep_listen_secs(), NonZeroU32::new(60));
+        assert!(WAKE.try_take().is_some(), "a new threshold wakes the loop");
+
+        // The idle clock counts from boot until the first activity
+        assert_eq!(
+            idle().after_secs,
+            NonZeroU32::new(60),
+            "the idle state includes the configured threshold"
+        );
+        note_activity();
+        assert_eq!(idle().secs, 0, "activity restarts the clock");
+        assert!(WAKE.try_take().is_some(), "activity wakes the loop");
+
+        note_soc(50);
+        assert_eq!(soc_floor(), SocFloor::Clear);
+        assert!(WAKE.try_take().is_none(), "an unmoved floor wakes nothing");
+        note_soc(9);
+        assert_eq!(soc_floor(), SocFloor::Battery);
+        assert!(WAKE.try_take().is_some(), "an engaged floor wakes the loop");
+        // The supply is Charging from above, so the floor is engaged but caps nothing
+        assert_eq!(soc_capping(), SocFloor::Clear, "plugged, the floor caps nothing");
+        note_power_source(PowerSource::Battery);
+        assert_eq!(soc_capping(), SocFloor::Battery, "on battery the floor caps");
+        let _ = WAKE.try_take();
+
+        assert!(!may_sleep(), "an unrestricted node never stops its clocks");
+
+        // The console idle timeout starts at boot
+        assert!(!console_idle(), "a fresh boot is not console-idle");
+        assert_eq!(
+            console_countdown_secs(),
+            None,
+            "the countdown is armed only in SleepListen"
+        );
+
+        MODE.store(PowerMode::SleepListen.as_u8(), Ordering::Relaxed);
+        assert_eq!(mode(), PowerMode::SleepListen);
+        assert_eq!(advertising_level(), AdvertisingLevel::Minimal);
+        assert_eq!(console_countdown_secs(), Some(CONSOLE_IDLE_SECS));
+        assert!(!may_sleep(), "an idle console is required even when the panel is dark");
+        advance_secs(CONSOLE_IDLE_SECS - 1);
+        assert_eq!(console_countdown_secs(), Some(1));
+        assert!(!may_sleep(), "the console is active until the timeout expires");
+        advance_secs(1);
+        assert!(console_idle(), "the threshold itself counts as quiet");
+        assert_eq!(console_countdown_secs(), None, "nothing left to count");
+        assert!(
+            may_sleep(),
+            "sleep-listening with a dark panel and a quiet console may stop between events"
+        );
+        publish_may_sleep();
+        assert_eq!(MAY_SLEEP.try_get(), Some(true), "and publishes it to the gates");
+
+        note_console_activity();
+        assert!(!console_idle(), "a console byte restarts its clock");
+        assert_eq!(idle().secs, 0, "console input also resets the node idle timer");
+        assert_eq!(console_countdown_secs(), Some(CONSOLE_IDLE_SECS));
+        assert!(!may_sleep(), "console activity prevents sleep for another two minutes");
+        assert!(WAKE.try_take().is_some(), "console activity wakes the power loop");
+    }
+
+    /// Advance the test clock without waiting for real time to pass
+    fn advance_secs(secs: u32) {
+        TEST_CLOCK.fetch_add(secs, Ordering::Relaxed);
+    }
+
+    /// Wake guards are reference-counted: `sleepable` decrements the count and restores it on drop
+    #[test]
+    fn awake_guard_counts() {
+        static HELD: portable_atomic::AtomicI32 = portable_atomic::AtomicI32::new(0);
+        fn acquire() {
+            HELD.fetch_add(1, Ordering::Relaxed);
+        }
+        fn release() {
+            HELD.fetch_sub(1, Ordering::Relaxed);
+        }
+        let held = || HELD.load(Ordering::Relaxed);
+
+        let _guard = test_guard();
+        // Wake guards are counted even before platform hooks are registered
+        assert_eq!(awake_hooks(), None, "nothing registered on a bare platform");
+        let holders = awake_holders();
+        let bare = hold_awake();
+        assert_eq!(
+            awake_holders(),
+            holders + 1,
+            "guards are counted without platform hooks"
+        );
+        drop(bare);
+        assert_eq!(awake_holders(), holders);
+        assert_eq!(held(), 0);
+
+        register_awake_hooks(acquire, release);
+        {
+            let awake = hold_awake();
+            assert_eq!(held(), 1, "a holder takes one");
+            {
+                let _sleepable = awake.sleepable();
+                assert_eq!(held(), 0, "and releases it while sleep is allowed");
+                assert_eq!(
+                    awake_holders(),
+                    holders,
+                    "temporarily releasing a guard decreases the count"
+                );
+            }
+            assert_eq!(held(), 1, "then takes it again");
+
+            let second = hold_awake();
+            assert_eq!(held(), 2, "holders nest rather than replace");
+            drop(second);
+            assert_eq!(held(), 1);
+        }
+        assert_eq!(held(), 0, "dropping the last holder frees the clocks");
+
+        AWAKE_HOOKS.lock(|hooks| hooks.set(None));
+    }
+
+    /// The Wi-Fi hold and power-save decisions over mode, idle seconds, an active `LinkHold` and an active
+    /// `AssociationHold`.
+    #[test]
+    fn wifi_decisions() {
+        const EDGE: u32 = WIFI_IDLE_HOLD_SECS;
+        // (mode, idle seconds, link hold, association hold, link held, power save)
+        let cases = [
+            (PowerMode::Full, 0, false, false, true, false),
+            (PowerMode::Full, EDGE, false, false, true, false),
+            (PowerMode::Full, EDGE, true, false, true, false),
+            (PowerMode::Full, EDGE, false, true, true, false),
+            (PowerMode::Battery, 0, false, false, true, true),
+            (PowerMode::Battery, EDGE - 1, false, false, true, true),
+            (PowerMode::Battery, EDGE, false, false, false, true),
+            (PowerMode::Battery, 0, true, false, true, false),
+            (PowerMode::Battery, EDGE, true, false, true, false),
+            (PowerMode::Battery, u32::MAX, true, false, true, false),
+            (PowerMode::Battery, 0, false, true, true, true),
+            (PowerMode::Battery, EDGE, false, true, true, true),
+            (PowerMode::Battery, u32::MAX, false, true, true, true),
+            (PowerMode::Battery, EDGE, true, true, true, false),
+            (PowerMode::SleepListen, 0, false, false, false, false),
+            (PowerMode::SleepListen, 0, true, false, false, false),
+            (PowerMode::SleepListen, 0, false, true, false, false),
+        ];
+        for (mode, idle_secs, link_hold, association_hold, held, power_save) in cases {
+            let case = (mode, idle_secs, link_hold, association_hold);
+            assert_eq!(
+                wifi_held_at(mode, idle_secs, link_hold, association_hold),
+                held,
+                "link held for {case:?}"
+            );
+            assert_eq!(wifi_power_save_at(mode, link_hold), power_save, "power save for {case:?}");
+        }
+    }
+
+    /// A request only latches where a board task serves it.
+    /// Attaching is permanent, so the declined case is tested first.
+    #[test]
+    fn power_off_latches() {
+        assert!(!power_off_available(), "no power-off task by default");
+        assert!(!request_power_off(), "declined rather than acked");
+        assert!(POWER_OFF.try_take().is_none(), "a declined request raises nothing");
+
+        attach_power_off();
+        assert!(power_off_available());
+        assert!(request_power_off());
+        assert!(POWER_OFF.try_take().is_some());
+        assert!(POWER_OFF.try_take().is_none(), "a drain consumes it");
+    }
+}

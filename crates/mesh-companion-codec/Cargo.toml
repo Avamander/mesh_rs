@@ -1,0 +1,14 @@
+[package]
+name = "mesh-companion-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "MeshCore companion message codec: CMD, RESP_CODE and PUSH_CODE frames for either side of the link."
+
+[dependencies]
+mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore"] }
+
+[lints]
+workspace = true

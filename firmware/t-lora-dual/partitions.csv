@@ -1,0 +1,8 @@
+# nvs and phy_init keep the conventional slots so a WiFi/BLE stack can use them. The last
+# 4 KB sector of a 4 MB envelope is a dedicated identity partition (offset mirrored in
+# src/identity.rs), so the identity record and NVS can never collide.
+# Name,   Type, SubType,   Offset,   Size,  Flags
+nvs,      data, nvs,       0x9000,   0x6000,
+phy_init, data, phy,       0xf000,   0x1000,
+factory,  app,  factory,   0x10000,  0x3ef000,
+identity, data, undefined, 0x3ff000, 0x1000,

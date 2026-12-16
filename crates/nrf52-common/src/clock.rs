@@ -1,0 +1,167 @@
+//! Retained-RAM wall-clock restoration and 1 Hz checkpointing.
+//!
+//! The restore-then-refresh policy comes from `firmware_common::clock_persist`.
+//! This module provides the nRF52 retained store and `RESETREAS` decoding using boot information from the board.
+
+// SoftDevice reset-reason SVCs require unsafe FFI calls
+#![allow(unsafe_code)]
+
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+
+use alloc::format;
+
+use firmware_common::clock_persist::{self, BootFacts, RefreshSource};
+use firmware_common::power::{Cadence, period};
+use mesh_core::reset::ResetCause;
+
+use crate::retained;
+
+static RESET_REASON: AtomicU32 = AtomicU32::new(0);
+/// Whether [`capture_reset_reason`] already read and cleared `RESETREAS` during boot
+static CAPTURED: AtomicBool = AtomicBool::new(false);
+static WARM_BOOTS: AtomicU16 = AtomicU16::new(0);
+
+/// `POWER.RESETREAS` as read at boot, for logging the raw bits
+#[must_use]
+pub(crate) fn reset_reason() -> u32 {
+    RESET_REASON.load(Ordering::Relaxed)
+}
+
+/// Cause of the last board reset, decoded from the same read
+#[must_use]
+pub fn reset_cause() -> ResetCause {
+    decode(reset_reason())
+}
+
+/// Warm-boot count since the last cold start, restored during boot
+#[must_use]
+pub fn warm_boots() -> u16 {
+    WARM_BOOTS.load(Ordering::Relaxed)
+}
+
+/// `RESETREAS` bit positions
+mod bits {
+    pub const RESETPIN: u32 = 1 << 0;
+    pub const DOG: u32 = 1 << 1;
+    pub const SREQ: u32 = 1 << 2;
+    pub const LOCKUP: u32 = 1 << 3;
+    /// Woken from System OFF by the GPIO DETECT signal, which is the wake button
+    pub const OFF: u32 = 1 << 16;
+    pub const LPCOMP: u32 = 1 << 17;
+    /// Woken by a debugger claiming the interface
+    pub const DIF: u32 = 1 << 18;
+    pub const NFC: u32 = 1 << 19;
+    /// Woken from System OFF by a supply arriving on VBUS, no arming needed (wakes on the rising edge)
+    pub const VBUS: u32 = 1 << 20;
+}
+
+/// Decode `RESETREAS`, which is cumulative until cleared so it can have several bits set at once.
+/// No bit set means the on-chip reset generator fired (power-on or brownout, indistinguishable).
+/// A wake bit takes precedence over a reset bit, since leaving System OFF is itself a reset,
+/// and a lockup takes precedence over the other resets.
+fn decode(reas: u32) -> ResetCause {
+    let set = |bit: u32| reas & bit != 0;
+    if reas == 0 {
+        ResetCause::PowerOn
+    } else if set(bits::OFF) {
+        ResetCause::WokeButton
+    } else if set(bits::VBUS) {
+        ResetCause::WokePlugged
+    } else if set(bits::LPCOMP) {
+        ResetCause::WokeVoltage
+    } else if set(bits::NFC) {
+        ResetCause::WokeNfc
+    } else if set(bits::DIF) {
+        ResetCause::WokeDebug
+    } else if set(bits::LOCKUP) {
+        ResetCause::Lockup
+    } else if set(bits::DOG) {
+        ResetCause::Watchdog
+    } else if set(bits::RESETPIN) {
+        ResetCause::Pin
+    } else if set(bits::SREQ) {
+        ResetCause::Soft
+    } else {
+        ResetCause::Warm
+    }
+}
+
+/// Restore the wall clock from the retained checkpoint and save the updated boot record.
+/// Call once at boot before the first advert so the advert uses the restored wall clock.
+pub(crate) fn restore(build_epoch: u32) -> BootFacts {
+    let reset_reason = if CAPTURED.load(Ordering::Relaxed) {
+        reset_reason()
+    } else {
+        read_and_clear_resetreas()
+    };
+    RESET_REASON.store(reset_reason, Ordering::Relaxed);
+    // The register is cleared here, so publish the decoded cause now, as read back from the power module
+    firmware_common::power::note_reset_cause(decode(reset_reason));
+
+    let facts = clock_persist::restore(retained::load(), build_epoch);
+    WARM_BOOTS.store(facts.warm_boots, Ordering::Relaxed);
+    retained::save(&facts.plant);
+    facts
+}
+
+/// Read and clear `RESETREAS` ahead of the clock restore, which then reports this read.
+/// A board whose boot can enter System OFF first needs this, because a wake bit left set through that sleep reads as
+/// a wake on the next reset, which skips the DFU button check.
+pub fn capture_reset_reason() {
+    RESET_REASON.store(read_and_clear_resetreas(), Ordering::Relaxed);
+    CAPTURED.store(true, Ordering::Relaxed);
+}
+
+/// Restore the wall clock from retained RAM and log the restored state
+pub fn restore_and_log(build_epoch: u32) {
+    let boot = restore(build_epoch);
+    let (verb, cause) = (boot.verb(), boot.cause.label());
+    let (reason, warm) = (reset_reason(), u32::from(boot.warm_boots));
+    let line = format!("clock: {verb} ({cause}), reset=0x{reason:08X}, warm boots {warm}");
+    defmt::info!("{=str}", line.as_str());
+}
+
+/// The checkpoint writer as a task, which the executor macro needs to be concrete.
+/// `source` is the board's [`RefreshSource`], so a repeater and a node share the loop and differ in one argument.
+#[embassy_executor::task]
+pub async fn checkpoint_task(source: RefreshSource) -> ! {
+    refresh(source).await
+}
+
+/// Periodic wall-clock checkpoint loop.
+/// `source` selects whether an unsynchronized board persists its build-epoch fallback for monotonic advert timestamps.
+/// Checkpoints run at 1 Hz normally and at 0.1 Hz while trimmed, and a clock sync writes immediately.
+pub(crate) async fn refresh(source: RefreshSource) -> ! {
+    clock_persist::refresh_loop(
+        || period(CHECKPOINT),
+        source,
+        |epoch| {
+            retained::checkpoint_epoch(epoch);
+        },
+    )
+    .await
+}
+
+/// 1 Hz while unrestricted, a tenth of that once the node is trimming
+const CHECKPOINT: Cadence = Cadence::new(1_000, 10_000, 10_000);
+
+fn read_and_clear_resetreas() -> u32 {
+    // Reading or clearing POWER directly faults while the SoftDevice owns POWER, so call the SoftDevice SVCs.
+    // Otherwise read and write-1-to-clear `POWER.RESETREAS` directly.
+    #[cfg(feature = "softdevice")]
+    if crate::usb::stack_owns_power() {
+        let mut reas: u32 = 0;
+        // SAFETY: SVCs into the running SoftDevice.
+        // Get writes one word through a pointer to a live local, and clr accepts the mask by value,
+        // clearing exactly the bits that were set.
+        unsafe {
+            nrf_softdevice::raw::sd_power_reset_reason_get(&raw mut reas);
+            nrf_softdevice::raw::sd_power_reset_reason_clr(reas);
+        }
+        return reas;
+    }
+    let reg = embassy_nrf::pac::POWER.resetreas();
+    let reas = reg.read();
+    reg.write_value(reas);
+    reas.0
+}

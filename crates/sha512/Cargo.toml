@@ -1,0 +1,17 @@
+[package]
+name = "mesh-rs-sha512"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "SHA-512 no_std crate optimized for reduced flash usage."
+
+[lib]
+name = "sha512"
+
+[dev-dependencies]
+sha2 = "0.11.0"
+
+[lints]
+workspace = true

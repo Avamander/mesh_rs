@@ -1,0 +1,65 @@
+[package]
+name = "mesh-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "MeshCore protocol trait, engine, crypto, shared types."
+
+[features]
+default = ["meshcore", "repeater"]
+meshcore = ["dep:heapless"]
+repeater = []
+# Repeat mode of a companion node, off by default and on the repeat carrier of its band.
+client-repeat = ["meshcore", "repeater"]
+budget-tdeck = []
+budget-wio = []
+budget-psram = []
+budget-hidpi = []
+defmt = ["dep:defmt"]
+crypto-hw-only = []
+# The stored record schemas and their mappings to engine state, shared by firmware flash and the host daemon.
+records = ["meshcore", "dep:minicbor"]
+
+[dependencies]
+aes = { version = "0.9.2", default-features = false }
+heapless = { version = "0.9", optional = true }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["hazmat", "digest"] }
+hmac = { version = "0.13.0", default-features = false }
+sha2 = { version = "0.11.0", default-features = false }
+sha512 = { package = "mesh-rs-sha512", path = "../sha512" }
+subtle = { version = "2.6.1", default-features = false }
+x25519-dalek = { version = "3.0.0", default-features = false }
+defmt = { workspace = true, optional = true }
+minicbor = { version = "2", default-features = false, features = ["alloc", "derive"], optional = true }
+
+[dev-dependencies]
+sha2 = "0.11.0"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "meshcore_group"
+required-features = ["meshcore"]
+
+[[test]]
+name = "meshcore_group_codec"
+required-features = ["meshcore"]
+
+[[test]]
+name = "meshcore_header"
+required-features = ["meshcore"]
+
+[[test]]
+name = "meshcore_state"
+required-features = ["meshcore"]
+
+[[test]]
+name = "meshcore_txt"
+required-features = ["meshcore"]
+
+[[test]]
+name = "records"
+required-features = ["records"]

@@ -1,0 +1,13 @@
+# 8 MB flash (Elecrow's board definition: 8 MB QIO flash, octal PSRAM). A/B app slots for
+# over-the-air updates: a cable flash writes ota_0, and an install writes whichever slot is idle.
+# The slots are wider than the other S3 boards' because this image carries a TCP/IP stack, a link
+# driver and the network uplinks on top of the engine.
+# The last 4 KB sector is the identity partition, so the identity record and NVS can never collide.
+# Name,   Type, SubType,   Offset,   Size,  Flags
+nvs,      data, nvs,       0x9000,   0x4000,
+otadata,  data, ota,       0xd000,   0x2000,
+phy_init, data, phy,       0xf000,   0x1000,
+ota_0,    app,  ota_0,     0x10000,  0x2c0000,
+ota_1,    app,  ota_1,     0x2d0000, 0x2c0000,
+storage,  data, undefined, 0x590000, 0x26f000,
+identity, data, undefined, 0x7ff000, 0x1000,

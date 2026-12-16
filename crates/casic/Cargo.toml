@@ -1,0 +1,18 @@
+[package]
+name = "casic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Crate for the binary CASIC GNSS protocol and the PCAS command set (Quectel L76K / AT6558)."
+
+[dependencies]
+nmea = { package = "mesh-rs-nmea", path = "../nmea" }
+
+[features]
+default = []
+defmt = ["nmea/defmt"]
+
+[lints]
+workspace = true

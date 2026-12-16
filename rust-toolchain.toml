@@ -1,0 +1,5 @@
+[toolchain]
+# The host crates' toolchain, matching the Xtensa fork release the ESP boards compile them with
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+# The no_std build check of mesh-core also needs `rustup target add thumbv7em-none-eabihf`

@@ -1,0 +1,39 @@
+name: ci
+
+# Runs on release version tags and manual dispatch
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      # --no-deps limits linting to workspace crates, excluding third-party dependencies
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
+
+      - name: test
+        run: cargo test --workspace
+
+      # Verify mesh-core compiles without std so a std-only dependency fails here instead of in firmware builds
+      - name: nostd-guard
+        run: cargo build -p mesh-core --no-default-features --features meshcore --target thumbv7em-none-eabihf

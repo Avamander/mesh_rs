@@ -1,0 +1,18 @@
+# 16 MB flash (Heltec WiFi LoRa 32 V4). nvs and phy_init keep the conventional slots the radio blobs
+# expect, and the storage partition backs the node's own store. The last 4 KB sector of the
+# envelope is a dedicated identity partition (offset mirrored in src/lib.rs), so the identity
+# record can never collide with the store.
+#
+# A/B app slots for over-the-air updates share the 8 MB of a single factory slot, with ota_0 at the
+# factory app's offset. Storage and identity have the same offsets and sizes as in a factory-slot
+# table, so flashing this table keeps the store and the node's key. otadata takes the 8 KB above
+# nvs, which nothing here writes. An update cannot rewrite the partition table, so the table is
+# flashed over a cable, with otadata erased so the bootloader starts from ota_0.
+# Name,   Type, SubType,   Offset,    Size,      Flags
+nvs,      data, nvs,       0x9000,    0x4000,
+otadata,  data, ota,       0xd000,    0x2000,
+phy_init, data, phy,       0xf000,    0x1000,
+ota_0,    app,  ota_0,     0x10000,   0x400000,
+ota_1,    app,  ota_1,     0x410000,  0x400000,
+storage,  data, undefined, 0x810000,  0x7ef000,
+identity, data, undefined, 0xfff000,  0x1000,

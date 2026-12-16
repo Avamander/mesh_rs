@@ -1,0 +1,115 @@
+name: firmware
+
+# Compile-checks all seven public boards on release version tags and manual dispatch.
+# ESP32/ESP32-S3 boards use the Xtensa fork toolchain, and nRF52840 boards use the pinned nightly.
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  esp:
+    name: ${{ matrix.board }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: heltec-v2-repeater
+            target: esp32
+            clippy: |
+              cargo clippy -- -D warnings
+            build: |
+              cargo build --release --config "$REMAP"
+          - board: heltec-v3
+            target: esp32s3
+            clippy: |
+              cargo clippy --features repeater -- -D warnings
+              cargo clippy --features room -- -D warnings
+              cargo clippy --no-default-features --features repeater,hwcrypto -- -D warnings
+            build: |
+              cargo build --release --features repeater --config "$REMAP"
+              cargo build --release --features room --config "$REMAP"
+              cargo build --release --no-default-features --features repeater,hwcrypto --config "$REMAP"
+          - board: heltec-v4
+            target: esp32s3
+            clippy: |
+              cargo clippy --features repeater -- -D warnings
+              cargo clippy --features room -- -D warnings
+              cargo clippy --no-default-features --features repeater,hwcrypto -- -D warnings
+            build: |
+              cargo build --release --features repeater --config "$REMAP"
+              cargo build --release --features room --config "$REMAP"
+              cargo build --release --no-default-features --features repeater,hwcrypto --config "$REMAP"
+          - board: thinknode-m7
+            target: esp32s3
+            clippy: |
+              cargo clippy -- -D warnings
+              cargo clippy --no-default-features --features wifi -- -D warnings
+            build: |
+              cargo build --release --config "$REMAP"
+          - board: t-lora-dual
+            target: esp32
+            clippy: |
+              cargo clippy -- -D warnings
+            build: |
+              cargo build --release --config "$REMAP"
+    defaults:
+      run:
+        working-directory: firmware/${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: esp-rs/xtensa-toolchain@v1.6
+        with:
+          version: 1.99.0.0
+          buildtargets: ${{ matrix.target }}
+          ldproxy: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware/${{ matrix.board }}
+      - name: path remaps
+        run: |
+          R=$(cd ../.. && pwd -P)
+          echo "REMAP=build.rustflags=['--remap-path-prefix=$R=.','--remap-path-prefix=$R/crates=@c','--remap-path-prefix=$R/third_party=@t','--remap-path-prefix=$R/crates/firmware-common/src=@f']" >> "$GITHUB_ENV"
+      - name: clippy
+        run: ${{ matrix.clippy }}
+      - name: build
+        run: ${{ matrix.build }}
+
+  nrf52:
+    name: ${{ matrix.board }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - xiao-nrf52-repeater
+          - sensecap-solar
+    defaults:
+      run:
+        working-directory: firmware/${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-15
+          components: clippy, rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware/${{ matrix.board }}
+      # nRF52 boards define rustflags per target rather than under [build]
+      - name: path remaps
+        run: |
+          R=$(cd ../.. && pwd -P)
+          echo "REMAP=target.thumbv7em-none-eabihf.rustflags=['--remap-path-prefix=$R=.','--remap-path-prefix=$R/crates=@c','--remap-path-prefix=$R/third_party=@t','--remap-path-prefix=$R/crates/firmware-common/src=@f']" >> "$GITHUB_ENV"
+      - name: clippy
+        run: cargo clippy -- -D warnings
+      - name: build
+        run: cargo build --release --config "$REMAP"

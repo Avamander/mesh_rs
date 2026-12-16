@@ -1,0 +1,24 @@
+[package]
+name = "ch390"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Async SPI driver for the WCH CH390D/H 10/100 Ethernet MAC+PHY controller with optional embassy-net integration."
+
+[features]
+default = []
+embassy-net = ["dep:embassy-net-driver-channel", "dep:embassy-futures"]
+
+[dependencies]
+embedded-hal-async = "1"
+defmt = { version = "1", optional = true }
+embassy-net-driver-channel = { version = "0.4", optional = true }
+embassy-futures = { version = "0.1", optional = true }
+
+[dev-dependencies]
+embassy-futures = "0.1"
+
+[lints]
+workspace = true

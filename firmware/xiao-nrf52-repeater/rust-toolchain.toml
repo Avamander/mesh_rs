@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned nightly, since the custom target rebuilds core and alloc from rust-src
+channel = "nightly-2026-10-15"
+components = ["rust-src", "clippy", "rustfmt"]

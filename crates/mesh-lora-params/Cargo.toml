@@ -1,0 +1,15 @@
+[package]
+name = "mesh-lora-params"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Shared lora-phy enum adapters for MeshCore RF presets (SF/BW/CR)."
+
+[dependencies]
+lora-phy = { git = "https://github.com/lora-rs/lora-rs.git", rev = "aef7483ed953fffe80bd19fdd71fa3fc01aa978b", default-features = false }
+embedded-hal-async = { workspace = true }
+
+[lints]
+workspace = true
