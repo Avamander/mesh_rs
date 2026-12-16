@@ -59,3 +59,17 @@ Results from another node arrive later as pushes, and three of them can be match
 ## Layout
 
 The crate depends only on `mesh-core`, which has the keys, paths, adverts and the reply contents such as telemetry, history and the access list.
+
+## License
+
+This crate is licensed under the GNU AGPL v3.0-only with the following storefront exception:
+
+Additional Permission under GNU AGPL version 3 section 7
+
+Notwithstanding any other provision of the GNU Affero General Public License, version 3 ("AGPL-3.0-only"), the copyright holders of this Program grant you an additional permission under section 7 to convey a covered work in non-source form through the Apple App Store, Google Play or the Microsoft Store ("Permitted Storefronts"), solely to the extent required by their mandatory terms or technical restrictions, provided that:
+
+(a) you make the complete Corresponding Source of the entire conveyed work publicly available in accordance with AGPL-3.0-only (with or without this permission) through an unrestricted channel;  
+(b) you impose no additional legal or technical restrictions beyond those strictly required by the Permitted Storefront; and  
+(c) you preserve all required notices and clearly state the license and source location in the application and, where permitted, the storefront listing.
+
+All other terms of AGPL-3.0-only remain in effect. This permission does not allow relicensing or restrictive distribution outside the Permitted Storefronts.
