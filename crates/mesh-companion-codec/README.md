@@ -4,7 +4,7 @@
 It encodes the commands a client sends, decodes the replies and pushes into `CompanionEvent`, and reassembles fragmented frames.
 The same crate has the node's direction: `decode_command`, `encode_resp_*` and `encode_push_*`.
 It performs no I/O, so the caller supplies the transport.
-Only a subset of the protocol's opcodes is modeled.
+Unrecognized opcodes decode to `CompanionEvent::Other` or `CompanionCommand::Other`.
 
 ## Framing
 

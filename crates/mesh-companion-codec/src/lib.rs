@@ -10,7 +10,7 @@
 //! and `encode_resp_*`/`encode_push_*`, which encode the replies.
 //! `CMD_SYNC_NEXT_MESSAGE` and `RESP_CODE_NO_MORE_MESSAGES` share opcode 10, distinguished by direction.
 //!
-//! Only a subset of the protocol's ~60 opcodes is modeled.
+//! Unrecognized opcodes decode to [`CompanionEvent::Other`] or [`CompanionCommand::Other`].
 //! The byte-stream framing (`0x3C`/`0x3E` sync byte and u16 LE length) is in
 //! [`mesh_core::proto::meshcore::companion::framing`], which is also re-exported as [`framing`].
 
@@ -723,8 +723,11 @@ pub enum CompanionCommand {
     SetRadioTxPower {
         dbm: i8,
     },
-    /// `CMD_SET_TUNING_PARAMS`: set rx delay base + airtime factor
-    SetTuningParams,
+    /// `CMD_SET_TUNING_PARAMS`: set rx delay base and airtime factor (both in milli-units)
+    SetTuningParams {
+        rx_delay_base_milli: u32,
+        airtime_factor_milli: u32,
+    },
     /// `CMD_SET_OTHER_PARAMS`: contact/telemetry/location prefs.
     /// `manual_add` is required.
     /// The telemetry mode, advert location policy, and `multi_acks` bytes are optional trailing bytes.
@@ -734,7 +737,11 @@ pub enum CompanionCommand {
         advert_loc_policy: Option<u8>,
         multi_acks: Option<u8>,
     },
-    SetCustomVar,
+    /// `CMD_SET_CUSTOM_VAR`: set a named custom variable (`name:value` on the wire)
+    SetCustomVar {
+        name: Vec<u8>,
+        value: Vec<u8>,
+    },
     /// `CMD_SET_DEVICE_PIN`: a new BLE pairing PIN, or `0` to fall back to the node's default
     SetDevicePin {
         pin: u32,
@@ -1562,7 +1569,10 @@ pub fn decode_command(frame: &[u8]) -> Result<CompanionCommand, ProtoError> {
             client_repeat: r.u8().unwrap_or(0) != 0,
         },
         CMD_SET_RADIO_TX_POWER => CompanionCommand::SetRadioTxPower { dbm: r.i8()? },
-        CMD_SET_TUNING_PARAMS => CompanionCommand::SetTuningParams,
+        CMD_SET_TUNING_PARAMS => CompanionCommand::SetTuningParams {
+            rx_delay_base_milli: r.u32_le()?,
+            airtime_factor_milli: r.u32_le()?,
+        },
         // manual_add is required, telemetry-mode / advert-loc-policy / multi_acks are optional
         CMD_SET_OTHER_PARAMS => CompanionCommand::SetOtherParams {
             manual_add: r.u8()?,
@@ -1570,7 +1580,17 @@ pub fn decode_command(frame: &[u8]) -> Result<CompanionCommand, ProtoError> {
             advert_loc_policy: r.u8().ok(),
             multi_acks: r.u8().ok(),
         },
-        CMD_SET_CUSTOM_VAR => CompanionCommand::SetCustomVar,
+        CMD_SET_CUSTOM_VAR => {
+            // `name:value`, split at the first `:`
+            let rest = r.rest();
+            let Some(sep) = rest.iter().position(|&b| b == b':') else {
+                return Err(ProtoError::Other("custom var missing ':'"));
+            };
+            CompanionCommand::SetCustomVar {
+                name: rest[..sep].to_vec(),
+                value: rest[sep + 1..].to_vec(),
+            }
+        }
         CMD_SET_DEVICE_PIN => CompanionCommand::SetDevicePin { pin: r.u32_le()? },
         // config byte, optional trailing max-hops byte
         CMD_SET_AUTOADD_CONFIG => CompanionCommand::SetAutoaddConfig {
@@ -3250,7 +3270,17 @@ mod tests {
             ),
             (
                 encode_set_tuning_params(10_000, 1_500),
-                CompanionCommand::SetTuningParams,
+                CompanionCommand::SetTuningParams {
+                    rx_delay_base_milli: 10_000,
+                    airtime_factor_milli: 1_500,
+                },
+            ),
+            (
+                encode_set_custom_var(b"gps", b"1"),
+                CompanionCommand::SetCustomVar {
+                    name: b"gps".to_vec(),
+                    value: b"1".to_vec(),
+                },
             ),
             (
                 encode_set_advert_latlon(59_437_000, 24_745_400),
