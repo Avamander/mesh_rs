@@ -1,0 +1,30 @@
+[package]
+name = "nrf-cc310"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Driver for nRF52's CryptoCell CC310."
+
+[features]
+sha1 = []
+trng = []
+probes = ["dep:num-bigint"]
+
+[dependencies]
+nrf-pac = { version = "0.4", default-features = false, features = ["nrf52840"] }
+sha512 = { package = "mesh-rs-sha512", path = "../sha512" }
+num-bigint = { version = "0.5", default-features = false, optional = true }
+
+[dev-dependencies]
+num-bigint = "0.5"
+hmac = { version = "0.13.0", default-features = false }
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.0", default-features = false }
+curve25519-dalek = { version = "5.0.0", default-features = false }
+p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh"] }
+ed25519-dalek = { version = "3.0.0", default-features = false }
+
+[lints]
+workspace = true

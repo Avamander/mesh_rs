@@ -1,0 +1,35 @@
+[target.xtensa-esp32s3-none-elf]
+# The custom table defines the storage and identity partitions. Run `cargo run` from this directory
+# so the relative partitions.csv path resolves. Erasing otadata makes the bootloader start the
+# freshly written ota_0 on a board whose last update booted ota_1.
+runner = "espflash flash --monitor --chip esp32s3 --log-format defmt --partition-table partitions.csv --erase-parts otadata"
+
+[env]
+DEFMT_LOG = "info"
+
+# The stored calibration blob reaches the PHY before the first radio, so an ordinary boot calibrates
+# partially and a deep-sleep wake not at all.
+ESP_PHY_CONFIG_PHY_FULL_CALIBRATION = "false"
+ESP_PHY_CONFIG_PHY_SKIP_CALIBRATION_AFTER_DEEP_SLEEP = "true"
+
+ESP_HAL_CONFIG_STACK_GUARD_MONITORING = "true"
+ESP_RTOS_CONFIG_HW_TASK_OVERFLOW_DETECTION = "true"
+ESP_RTOS_CONFIG_STACK_POINTER_RANGE_CHECK = "true"
+ESP_RTOS_CONFIG_SW_TASK_OVERFLOW_DETECTION = "true"
+
+# Deep enough that the frames naming the failing task survive into the panic stash
+ESP_BACKTRACE_CONFIG_BACKTRACE_FRAMES = "16"
+
+[build]
+rustflags = [
+    "-C", "link-arg=-nostartfiles",
+    "--remap-path-prefix=/usr/local/cargo/registry/src=@r",
+    "--remap-path-prefix=/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f=@r",
+    "--remap-path-prefix=/usr/local/cargo/git/checkouts=@g",
+    "--remap-path-prefix=/usr/local/rustup/toolchains/esp/lib/rustlib/src/rust/library=@rust",
+]
+
+target = "xtensa-esp32s3-none-elf"
+
+[unstable]
+build-std = ["alloc", "core"]

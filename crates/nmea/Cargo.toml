@@ -1,0 +1,21 @@
+[package]
+name = "mesh-rs-nmea"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "NMEA crate for multiprotocol receivers."
+
+[lib]
+name = "nmea"
+
+[dependencies]
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+
+[lints]
+workspace = true

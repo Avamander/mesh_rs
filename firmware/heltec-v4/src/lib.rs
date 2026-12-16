@@ -1,0 +1,253 @@
+#![no_std]
+//! MeshCore firmware for the Heltec WiFi LoRa 32 V4 (ESP32-S3R2 + SX1262 with an external FEM).
+//!
+//! Engine, radio, and identity logic are in `firmware-common`, while chip-level drivers and the
+//! headless boot sequence are in `esp-common`.
+//! This crate provides the board-specific integration:
+//! FEM and TX-switch control, pin assignments, radio configuration, battery measurement, flash
+//! partition layout, build-time node configuration, and the board's [`extension`] hooks.
+//! The peripheral power rail, transmit LED, and OLED status pages are re-exported from `esp-common`.
+//!
+//! Two firmware binaries share this crate: a `repeater` (with Wi-Fi uplink) and a `room` server.
+//! Pin and RF settings follow the `heltec_v4` variant.
+//!
+//! The SX1262 transmits through an external front-end module detected at boot, and `tx_power_dbm`
+//! is radiated power because the FEM's gain is subtracted from the chip's output setting.
+
+extern crate alloc;
+
+use core::marker::PhantomData;
+
+use defmt::info;
+use embassy_executor::Spawner;
+use embassy_sync::mutex::Mutex;
+use embassy_time::Delay;
+use embedded_hal_bus::spi::ExclusiveDevice;
+use esp_common::flash::Window;
+use esp_common::headless_node::{Board, ConsoleLink, RadioWiring, Role};
+use esp_hal::clock::CpuClock;
+use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::peripherals::{ADC1, GPIO3, GPIO4, GPIO34, GPIO38, GPIO39, GPIO42, I2C1, SPI3, UART1, UART2};
+use esp_hal::spi::master::{Config as SpiConfig, Spi};
+use esp_hal::spi::Mode;
+use esp_hal::time::Rate;
+use esp_storage::FlashStorage;
+use firmware_common::BoardConfig;
+use firmware_common::addon::AddonSet;
+
+use crate::extension::Extension;
+
+// Force rustc to link `esp-backtrace` and `esp-println` (an unused `use ... as _` import can be omitted)
+const _: fn() -> esp_backtrace::Backtrace = esp_backtrace::Backtrace::capture;
+const _: esp_println::Printer = esp_println::Printer;
+
+pub mod battery;
+pub mod extension;
+pub mod fem;
+pub mod node_config;
+pub mod radio;
+pub mod tasks;
+
+/// Duty the TX LED (GPIO35) rests at when lit, low enough to take the glare off the white part
+pub const TX_LED_DUTY_PCT: u8 = 10;
+
+/// The `storage` partition at 0x81_0000 and the identity partition in the last sector of the 16 MB
+/// part (partitions.csv), checked not to overlap.
+pub const PARTITIONS: Window = Window::new(0x0081_0000, 0x007E_F000, 0x00FF_F000, FlashStorage::SECTOR_SIZE);
+
+// Shared ESP32-S3 modules re-exported from `esp_common`
+pub use esp_common::clock;
+/// The headless boot and the build additions it takes
+pub use esp_common::headless_node;
+/// The LEDC-driven transmit-activity LED, keyed by the radio loop
+pub use esp_common::led;
+/// The OLED status pages from the shared crate
+#[cfg(feature = "oled")]
+pub use esp_common::panel;
+pub use esp_common::panic;
+/// The ref-counted peripheral rail powering the OLED and the GNSS port
+pub use esp_common::rail;
+pub use esp_common::reset::full_system_reset;
+pub use esp_common::storage;
+
+/// Pins of the expansion and GNSS connectors and bus peripherals that no image of this board uses
+pub struct Spare {
+    pub gpio3: GPIO3<'static>,
+    pub gpio4: GPIO4<'static>,
+    pub gpio34: GPIO34<'static>,
+    pub gpio38: GPIO38<'static>,
+    pub gpio39: GPIO39<'static>,
+    pub gpio42: GPIO42<'static>,
+    pub i2c1: I2C1<'static>,
+    pub spi3: SPI3<'static>,
+    pub uart1: UART1<'static>,
+    pub uart2: UART2<'static>,
+}
+
+/// Bring the board up and run the repeater with the build's additions and the add-ons of `A`.
+/// `sources` spawns the tasks that publish readings, and runs after the engine, radio and battery tasks are spawned.
+#[cfg(feature = "repeater")]
+pub async fn run_repeater<X: Extension, A: AddonSet>(
+    spawner: Spawner,
+    sources: impl FnOnce(Spawner, Spare),
+) -> ! {
+    run::<X, A, headless_node::Repeater>(
+        spawner,
+        firmware_common::identity!(repeater),
+        node_config::config,
+        sources,
+    )
+    .await
+}
+
+/// Bring the board up and run the room server with the build's additions and the add-ons of `A`.
+/// `sources` spawns the tasks that publish readings, and runs after the engine, radio and battery tasks are spawned.
+#[cfg(feature = "room")]
+pub async fn run_room<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOnce(Spawner, Spare)) -> ! {
+    run::<X, A, headless_node::Room>(
+        spawner,
+        firmware_common::identity!(room),
+        node_config::room_config,
+        sources,
+    )
+    .await
+}
+
+/// Bring the HAL and the heap up, then pass the board's parts to the shared boot
+#[cfg_attr(
+    not(any(feature = "repeater", feature = "room")),
+    allow(dead_code, reason = "each image's entry point is behind its own feature")
+)]
+async fn run<X: Extension, A: AddonSet, R: Role>(
+    spawner: Spawner,
+    identity: &'static str,
+    config: fn() -> BoardConfig,
+    sources: impl FnOnce(Spawner, Spare),
+) -> ! {
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+
+    // A post-flash chip reset leaves the RTC clock tree dead, so reboot once to bring the clocks up
+    // as from power-on. MUST precede the shared boot's wall-clock restore, which reads the RTC timer.
+    esp_common::reset::reboot_if_post_flash();
+    // Painted before any deep call chain runs, so the census can measure the stack high-water mark
+    esp_common::census::paint_stack();
+
+    // The main region holds the engine, store boot reads and the radio blob
+    esp_common::claim_heap!(main: 64 * 1024);
+    // 2 MB QSPI part registered last, so it serves as overflow and atomics are allocated internally
+    esp_common::psram::init(peripherals.PSRAM, esp_common::psram::PsramMode::QuadSpi);
+
+    // The OLED status pages, on the panel task that owns the SSD1306 and reads the button
+    #[cfg(feature = "oled")]
+    let panel = move |spawner: Spawner, boot: headless_node::PanelBoot| {
+        headless_node::spawn_panel::<R>(
+            spawner,
+            boot,
+            headless_node::PanelPins {
+                i2c: peripherals.I2C0,
+                sda: peripherals.GPIO17.into(),
+                scl: peripherals.GPIO18.into(),
+                reset: peripherals.GPIO21.into(),
+                // PRG button
+                button: peripherals.GPIO0.into(),
+                // GPIO36 switches Vext on the high side, so the rail powers on driven high
+                vext: peripherals.GPIO36.into(),
+                vext_on: Level::High,
+            },
+        );
+    };
+    #[cfg(not(feature = "oled"))]
+    let panel = |_: Spawner, _: headless_node::PanelBoot| {};
+
+    headless_node::run(
+        spawner,
+        Board {
+            build: PhantomData::<(X, A, R)>,
+            name: "heltec-v4",
+            identity,
+            built_at: env!("BUILD_UNIX_EPOCH"),
+            config,
+            console: peripherals.USB_DEVICE,
+            spawn_console: X::spawn_console,
+            console_link: ConsoleLink::UsbSerialJtag,
+            timg0: peripherals.TIMG0,
+            lpwr: peripherals.LPWR,
+            rtc: peripherals.RTC_TIMER,
+            flash: peripherals.FLASH,
+            rng: peripherals.RNG,
+            adc1: peripherals.ADC1,
+            aes: peripherals.AES,
+            sha: peripherals.SHA,
+            wifi: peripherals.WIFI,
+            partitions: PARTITIONS,
+            fem_settings: true,
+            radio: move || async move {
+                // Power the FEM and use its mode line as the transmit switch.
+                // The FEM is the wiring's `hold`, kept for the node's life to keep its rail on.
+                let (fem, rf_switch_tx) = fem::init(
+                    peripherals.GPIO7,
+                    peripherals.GPIO2,
+                    peripherals.GPIO46,
+                    peripherals.GPIO5,
+                )
+                .await;
+                info!("FEM: {=str}", fem.kind.model());
+
+                // Heltec WiFi LoRa 32 V4 + SX1262 wiring, matching the upstream variant pin for pin
+                let nss = Output::new(peripherals.GPIO8, Level::High, OutputConfig::default());
+                let reset = Output::new(peripherals.GPIO12, Level::High, OutputConfig::default());
+                let busy = Input::new(peripherals.GPIO13, InputConfig::default().with_pull(Pull::None));
+                let dio1 = Input::new(peripherals.GPIO14, InputConfig::default().with_pull(Pull::None));
+                let spi = Spi::new(
+                    peripherals.SPI2,
+                    SpiConfig::default()
+                        .with_frequency(Rate::from_mhz(8))
+                        .with_mode(Mode::_0),
+                )
+                .expect("spi init")
+                .with_sck(peripherals.GPIO9)
+                .with_miso(peripherals.GPIO11)
+                .with_mosi(peripherals.GPIO10)
+                .into_async();
+                let spi = ExclusiveDevice::new(spi, nss, Delay).expect("spi device");
+                RadioWiring {
+                    spi: radio::RADIO_SPI.init(Mutex::new(spi)),
+                    reset: fem::ControlPin::Plain(reset),
+                    busy,
+                    dio1,
+                    // DIO2 switches the antenna, and the FEM's mode line is driven alongside it
+                    rf_switch_tx: Some(rf_switch_tx),
+                    // Board model reported in uplinks, using the detected FEM revision
+                    model: fem.kind.model(),
+                    rx_gain_switchable: fem.kind.rx_gain_switchable(),
+                    hold: fem,
+                }
+            },
+            module: radio::MODULE,
+            radio_task: X::radio_task,
+            // GPIO35 blinks dim on each transmit, its upstream role on this board
+            tx_led: move || led::tx_led(peripherals.LEDC, peripherals.GPIO35, TX_LED_DUTY_PCT),
+            panel,
+            // Gated by ADC_CTRL
+            battery: move |adc1: ADC1<'static>| battery::battery_task(adc1, peripherals.GPIO1, peripherals.GPIO37),
+            sources: move |spawner: Spawner| {
+                sources(
+                    spawner,
+                    Spare {
+                        gpio3: peripherals.GPIO3,
+                        gpio4: peripherals.GPIO4,
+                        gpio34: peripherals.GPIO34,
+                        gpio38: peripherals.GPIO38,
+                        gpio39: peripherals.GPIO39,
+                        gpio42: peripherals.GPIO42,
+                        i2c1: peripherals.I2C1,
+                        spi3: peripherals.SPI3,
+                        uart1: peripherals.UART1,
+                        uart2: peripherals.UART2,
+                    },
+                );
+            },
+        },
+    )
+    .await
+}

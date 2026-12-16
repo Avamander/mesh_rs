@@ -1,0 +1,12 @@
+//! LoRa radio: the radio loop, chip support, calibration and diagnostics
+
+#[cfg(feature = "firmware-debug")]
+pub mod diag;
+pub mod freqcal;
+pub mod noise;
+pub mod phycal;
+pub mod radio;
+pub mod radiodiag;
+pub mod sx1262;
+pub mod telemetry;
+pub mod transport;

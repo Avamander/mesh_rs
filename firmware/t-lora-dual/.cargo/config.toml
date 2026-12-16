@@ -1,0 +1,23 @@
+[target.xtensa-esp32-none-elf]
+# The custom table reserves the identity sector. Run `cargo run` from this directory so the
+# relative partitions.csv path resolves.
+runner = "espflash flash --monitor --chip esp32 --log-format defmt --partition-table partitions.csv"
+
+[env]
+# Node diagnostics come from `--features firmware-debug`, and raising this to "debug" also enables
+# lora-phy's internal driver logs (IRQ events, radio mode changes).
+DEFMT_LOG = "info"
+
+[build]
+rustflags = [
+    "-C", "link-arg=-nostartfiles",
+    "--remap-path-prefix=/usr/local/cargo/registry/src=@r",
+    "--remap-path-prefix=/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f=@r",
+    "--remap-path-prefix=/usr/local/cargo/git/checkouts=@g",
+    "--remap-path-prefix=/usr/local/rustup/toolchains/esp/lib/rustlib/src/rust/library=@rust",
+]
+
+target = "xtensa-esp32-none-elf"
+
+[unstable]
+build-std = ["alloc", "core"]

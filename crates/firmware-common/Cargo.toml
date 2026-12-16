@@ -1,0 +1,88 @@
+[package]
+name = "firmware-common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Shared firmware logic for mesh-rs boards."
+
+[features]
+hardware-cad = []
+defmt-serial = ["dep:critical-section"]
+link-io = ["dep:embedded-io-async"]
+firmware-debug = []
+freq-sweep = []
+status-pages = ["dep:embedded-graphics"]
+status-panel = ["status-pages", "dep:ssd1306"]
+
+budget-tdeck = ["mesh-core/budget-tdeck"]
+budget-wio = ["mesh-core/budget-wio"]
+budget-psram = ["mesh-core/budget-psram"]
+
+store-internal = []
+store-agnss = []
+
+login = []
+
+# Repeat mode of a companion node and its carrier change.
+client-repeat = ["mesh-core/client-repeat"]
+
+net = []
+# The companion app over TCP: its setting, allowed network, console properties and status line.
+tcp-companion = ["net"]
+
+hwcrypto-cc310 = ["dep:nrf-cc310"]
+
+hwcrypto = ["hwcrypto-cc310", "mesh-core/crypto-hw-only"]
+
+[lib]
+test = false
+
+[[test]]
+name = "netcfg"
+path = "tests/netcfg.rs"
+required-features = ["net"]
+
+[[test]]
+name = "wifisurvey"
+path = "tests/wifisurvey.rs"
+required-features = ["net"]
+
+[dependencies]
+mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore", "defmt", "records"] }
+mesh-lora-params = { workspace = true }
+embedded-graphics = { workspace = true, optional = true }
+ssd1306 = { path = "../ssd1306", optional = true }
+embedded-io-async = { version = "0.7", optional = true }
+nrf-cc310 = { path = "../nrf-cc310", optional = true }
+
+lora-phy = { workspace = true, features = ["defmt-03"] }
+embedded-hal = { workspace = true }
+embedded-hal-async = { workspace = true }
+
+embassy-sync = { workspace = true }
+embassy-time = { workspace = true }
+embassy-futures = { workspace = true }
+
+embedded-storage = { workspace = true }
+embedded-storage-async = { workspace = true }
+
+minicbor = { version = "2", default-features = false, features = ["alloc", "derive"] }
+sequential-storage = { version = "8", default-features = false }
+sha2 = { workspace = true }
+
+defmt = { workspace = true }
+critical-section = { version = "1", optional = true }
+
+heapless = { version = "0.9" }
+
+portable-atomic = { version = "1", features = ["critical-section"] }
+
+[dev-dependencies]
+embedded-hal-async = { workspace = true }
+critical-section = { version = "1", features = ["std"] }
+embassy-time = { workspace = true, features = ["std", "generic-queue-8"] }
+
+[lints]
+workspace = true

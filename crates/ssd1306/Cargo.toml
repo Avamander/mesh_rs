@@ -1,0 +1,24 @@
+[package]
+name = "ssd1306"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Async no_std driver for the SSD1306 128x64 I2C OLED."
+
+[dependencies]
+embedded-hal = { workspace = true }
+embedded-hal-async = { workspace = true }
+embedded-graphics = { workspace = true }
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+
+[dev-dependencies]
+embassy-futures = { workspace = true }
+
+[lints]
+workspace = true

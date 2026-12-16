@@ -1,0 +1,119 @@
+[package]
+edition = "2024"
+name = "esp-common"
+description = "Shared ESP32-family chip support for mesh-rs firmware"
+rust-version = "1.99"
+version = "0.0.0"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+test = false
+
+[features]
+esp32 = ["esp-hal/esp32", "esp-rtos/esp32", "esp-storage/esp32"]
+esp32s3 = [
+    "esp-hal/esp32s3",
+    "esp-rtos/esp32s3",
+    "esp-storage/esp32s3",
+    "esp-storage/bytewise-read",
+    "dep:esp-alloc",
+    "esp-alloc/esp32s3",
+    "dep:esp-backtrace",
+    "esp-backtrace/esp32s3",
+    "esp-radio?/esp32s3",
+    "dep:bq27220",
+    "dep:lora-phy",
+    "dep:embedded-hal",
+    "dep:embedded-hal-async",
+    "dep:embassy-embedded-hal",
+    "dep:embassy-sync",
+    "dep:static_cell",
+    "dep:nb",
+]
+esp32p4 = [
+    "esp-hal/esp32p4",
+    "esp-rtos/esp32p4",
+    "esp-storage/esp32p4",
+    "esp-storage/bytewise-read",
+    "dep:esp-alloc",
+    "esp-alloc/esp32p4",
+    "dep:esp-backtrace",
+    "esp-backtrace/esp32p4",
+    "dep:bq27220",
+    "dep:lora-phy",
+    "dep:embedded-hal",
+    "dep:embedded-hal-async",
+    "dep:embassy-embedded-hal",
+    "dep:embassy-sync",
+    "dep:static_cell",
+    "dep:nb",
+]
+
+hwcrypto = []
+firmware-debug = []
+psram = ["firmware-common/budget-psram"]
+ble = ["dep:esp-radio", "esp-radio/ble"]
+net = ["dep:embassy-net", "dep:heapless", "dep:embassy-futures"]
+wifi = ["net", "dep:esp-radio", "esp-radio/wifi", "esp-rtos/esp-radio", "firmware-common/net", "dep:embassy-sync"]
+panic-stash = []
+status-panel = [
+    "firmware-common/status-panel",
+    "firmware-common/net",
+    "dep:embedded-graphics",
+    "dep:ssd1306",
+    "dep:embassy-futures",
+    "dep:heapless",
+]
+status-panel-room = ["status-panel"]
+login = ["firmware-common/login"]
+# The headless SX1262 repeater and room boot the Heltec V3 and V4 share
+headless-node = ["panic-stash"]
+# Store access above 16 MiB on an ESP32-S3 with 32 MiB quad flash, through 4-byte SPI1 commands
+wide-flash = ["esp32s3", "dep:esp-rom-sys", "dep:embedded-storage"]
+
+[dependencies]
+mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore"] }
+firmware-common = { path = "../firmware-common", features = ["link-io"] }
+bq27220 = { path = "../bq27220", features = ["defmt"], optional = true }
+embedded-graphics = { version = "0.8", optional = true }
+ssd1306 = { path = "../ssd1306", optional = true }
+
+embassy-net = { version = "0.9", features = ["defmt", "dhcpv4", "dhcpv4-hostname", "dns", "medium-ethernet", "proto-ipv4", "raw", "tcp", "udp"], optional = true }
+heapless = { version = "0.9", optional = true }
+embassy-futures = { version = "0.1", optional = true }
+
+esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "unstable"] }
+
+esp-rtos = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "embassy", "esp-alloc"] }
+
+esp-backtrace = { optional = true, git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt"] }
+
+esp-storage = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["embedded-storage", "defmt"] }
+esp-rom-sys = { optional = true, git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1" }
+embedded-storage = { version = "0.3", optional = true }
+
+lora-phy = { git = "https://github.com/lora-rs/lora-rs.git", rev = "aef7483ed953fffe80bd19fdd71fa3fc01aa978b", optional = true }
+embedded-hal = { version = "1", optional = true }
+embedded-hal-async = { version = "1", optional = true }
+embassy-embedded-hal = { version = "0.6", features = ["defmt"], optional = true }
+static_cell = { version = "2.1.1", optional = true }
+
+esp-alloc = { optional = true, git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", default-features = false, features = ["compat", "defmt"] }
+
+embassy-sync = { version = "0.8", optional = true }
+embassy-time = "0.5.0"
+embassy-executor = "0.10.0"
+critical-section = "1.2.0"
+nb = { version = "1.1", optional = true }
+embedded-io-async = "0.7"
+defmt = "1.0.1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[target.'cfg(target_arch = "xtensa")'.dependencies]
+esp-radio = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "esp-alloc", "unstable"], optional = true }

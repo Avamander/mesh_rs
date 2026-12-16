@@ -1,0 +1,190 @@
+//! Battery sampling through a calibrated ADC or BQ27220 fuel gauge.
+//!
+//! Boards configure ADC pins because esp-hal's calibration setup requires a private trait.
+//! This module handles sampling intervals, divider scaling, filtering, and publication.
+
+use bq27220::Bq27220;
+use embassy_time::{Duration, Timer};
+use esp_hal::Blocking;
+use esp_hal::analog::adc::{Adc, AdcCalCurve, AdcChannel, AdcPin, Attenuation};
+use firmware_common::battery::{Gauge, Reading};
+use firmware_common::charger::{ChargeState, Charger};
+use firmware_common::power::{Beat, Cadence, PowerSource, hold_awake, note_power_source};
+use mesh_core::battery::Curve;
+
+use crate::bus::I2cDev;
+
+/// Sample every 30 seconds in normal mode and every 120 seconds in reduced-power modes
+const CADENCE: Cadence = Cadence::new(30_000, 120_000, 120_000);
+
+/// ADC attenuation used for the supported battery-divider inputs
+pub const ATTENUATION: Attenuation = Attenuation::_11dB;
+
+/// Battery ADC peripheral: ADC1 on ESP32-S3, ADC2 on ESP32-P4 for the GPIO53 divider
+#[cfg(feature = "esp32s3")]
+pub type CellAdc = esp_hal::peripherals::ADC1<'static>;
+#[cfg(feature = "esp32p4")]
+pub type CellAdc = esp_hal::peripherals::ADC2<'static>;
+
+/// eFuse-based curve calibration that returns ADC-pin voltage in millivolts
+pub type BatCal = AdcCalCurve<CellAdc>;
+
+/// Number of conversions averaged while a switched divider is connected
+const GATED_BURST: u32 = 8;
+
+/// Control a switched voltage divider around each sample.
+/// `open` connects the divider and waits for settling, and `close` disconnects it after sampling.
+/// Use [`NoGate`] for an always-connected divider.
+#[allow(async_fn_in_trait, reason = "one implementor per board, never boxed")]
+pub trait Gate {
+    async fn open(&mut self);
+    async fn close(&mut self);
+}
+
+/// No-op gate for an always-connected voltage divider
+pub struct NoGate;
+
+impl Gate for NoGate {
+    async fn open(&mut self) {}
+    async fn close(&mut self) {}
+}
+
+/// Continuously sample an always-connected battery divider.
+/// `multiplier_pct` converts pin voltage to cell voltage: 200 represents a 2:1 divider.
+/// `curve` defines the cell chemistry and usable voltage range.
+///
+/// `publish` receives `(millivolts, percent)`.
+/// The callback avoids requiring the `firmware_common::ui` feature on boards without a display.
+pub async fn run<P: AdcChannel>(
+    adc: Adc<'static, CellAdc, Blocking>,
+    pin: AdcPin<P, CellAdc, BatCal>,
+    multiplier_pct: i32,
+    curve: Curve,
+    publish: fn(u16, u8),
+) {
+    sample_loop(adc, pin, multiplier_pct, curve, publish, NoGate, 1).await;
+}
+
+/// Continuously sample a switched battery divider.
+/// Connect `gate`, average a burst of conversions, then disconnect it before the next interval.
+pub async fn run_gated<P: AdcChannel, G: Gate>(
+    adc: Adc<'static, CellAdc, Blocking>,
+    pin: AdcPin<P, CellAdc, BatCal>,
+    multiplier_pct: i32,
+    curve: Curve,
+    publish: fn(u16, u8),
+    gate: G,
+) {
+    sample_loop(adc, pin, multiplier_pct, curve, publish, gate, GATED_BURST).await;
+}
+
+/// Poll a BQ27220 fuel gauge and charger, reporting voltage, charge, and power source.
+/// Use gauge-reported charge when its configuration is valid, otherwise estimate from voltage.
+/// `publish` receives `(millivolts, percent)` without requiring a UI dependency.
+pub async fn run_gauge(gauge_i2c: I2cDev, charger_i2c: I2cDev, publish: fn(u16, u8)) -> ! {
+    // Poll conservatively to avoid exceeding the gauge's command-rate limit
+    const BEAT: Duration = Duration::from_secs(5);
+
+    let mut gauge = Bq27220::new(gauge_i2c);
+    let mut charger = Charger::probe(charger_i2c).await;
+    if charger.is_none() {
+        defmt::warn!("charger not detected");
+    }
+    // Check gauge configuration once at startup to select the charge-estimation method
+    let trusted = matches!(gauge.configured().await, Ok(true));
+    if !trusted {
+        defmt::warn!("battery: gauge configuration unavailable");
+    }
+    let curve = Curve::GENERIC;
+    loop {
+        Timer::after(BEAT).await;
+        // Keep peripheral clocks running until the I2C transfers complete
+        let _awake = hold_awake();
+        match gauge.read().await {
+            Ok(reading) if reading.battery_present() => {
+                let percent = if trusted {
+                    reading.soc_percent
+                } else {
+                    curve.percent(i32::from(reading.voltage_mv))
+                };
+                firmware_common::battery::note_level(Some(percent));
+                publish(reading.voltage_mv, percent);
+            }
+            // Keep the last reading for the panel when no battery is detected, but the Battery
+            // Service rejects reads rather than report it.
+            Ok(_) => firmware_common::battery::note_level(None),
+            Err(_) => defmt::debug!("battery: gauge read failed"),
+        }
+        if let Some(charger) = charger.as_mut() {
+            match charger.status().await {
+                Ok(status) => {
+                    let source = match (status.power_good, status.state) {
+                        (false, _) => PowerSource::Battery,
+                        (true, ChargeState::PreCharge | ChargeState::FastCharge) => PowerSource::Charging,
+                        (true, _) => PowerSource::Plugged,
+                    };
+                    note_power_source(source);
+                }
+                Err(_) => defmt::debug!("charger: status read failed"),
+            }
+        }
+    }
+}
+
+async fn sample_loop<P: AdcChannel, G: Gate>(
+    mut adc: Adc<'static, CellAdc, Blocking>,
+    mut pin: AdcPin<P, CellAdc, BatCal>,
+    multiplier_pct: i32,
+    curve: Curve,
+    publish: fn(u16, u8),
+    mut gate: G,
+    samples: u32,
+) {
+    let mut gauge = Gauge::new(curve);
+    let mut last: Option<Reading> = None;
+    let mut beat = Beat::new(CADENCE);
+    loop {
+        gate.open().await;
+        let reading = sample_mv(&mut adc, &mut pin, multiplier_pct, samples);
+        gate.close().await;
+        // On conversion failure, retain and republish the previous reading
+        if let Some((pin_mv, cell_mv)) = reading {
+            firmware_common::battery::note_probe(pin_mv, cell_mv);
+            let source = firmware_common::power::power_source();
+            last = gauge.update(cell_mv, source, firmware_common::engine::tx_airtime_us());
+            firmware_common::battery::note_level(last.map(|r| r.percent));
+        }
+        match last {
+            Some(r) => {
+                firmware_common::power::note_soc(r.percent);
+                // USB SOF detection alone cannot identify battery power.
+                // Use the voltage-based heuristic to permit reduced-power operation when the source is otherwise
+                // unknown.
+                firmware_common::power::note_on_cell(firmware_common::battery::on_cell_certain());
+                publish(r.mv, r.percent);
+                defmt::info!("battery: {}.{:03}V {}%", r.mv / 1000, r.mv % 1000, r.percent);
+            }
+            // Without a battery reading, do not infer that the board is running on its cell
+            None => firmware_common::power::note_on_cell(false),
+        }
+        beat.next().await;
+    }
+}
+
+/// Average `samples` blocking ADC conversions and return `(pin_mv, cell_mv)`.
+/// Return `None` if any conversion fails. Callers must supply a nonzero sample count.
+fn sample_mv<P: AdcChannel>(
+    adc: &mut Adc<'static, CellAdc, Blocking>,
+    pin: &mut AdcPin<P, CellAdc, BatCal>,
+    multiplier_pct: i32,
+    samples: u32,
+) -> Option<(i32, i32)> {
+    // Calibration already returns millivolts, so apply only the divider multiplier here
+    let mut sum: i32 = 0;
+    for _ in 0..samples {
+        sum += i32::from(nb::block!(adc.read_oneshot(pin)).ok()?);
+    }
+    let pin_mv = sum / samples as i32;
+    let cell_mv = sum * multiplier_pct / (samples as i32 * 100);
+    Some((pin_mv, cell_mv))
+}

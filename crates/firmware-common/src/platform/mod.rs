@@ -1,0 +1,12 @@
+//! Platform support: power, battery, randomness, the panic stash and hardware crypto
+
+pub mod addr_fmt;
+pub mod battery;
+pub mod charger;
+#[cfg(feature = "hwcrypto-cc310")]
+pub mod hwcrypto;
+pub mod panic_stash;
+pub mod power;
+pub mod power_off;
+pub mod random;
+pub mod usb_data;

@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# The chip-family crates are not workspace members, so a build from their directory leaves these
+crates/*/Cargo.lock
+crates/*/target
+
+*.local.toml
