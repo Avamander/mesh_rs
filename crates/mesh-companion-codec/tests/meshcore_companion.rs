@@ -92,13 +92,14 @@ fn self_info_field_offsets() {
 fn decodes_contact_message() {
     let mut frame = vec![RESP_CODE_CONTACT_MSG_RECV];
     frame.extend_from_slice(&[1, 2, 3, 4, 5, 6]); // from_prefix
-    frame.push(2); // path_len (ignored)
+    frame.push(2); // path_len
     frame.push(TXT_TYPE_PLAIN);
     frame.extend_from_slice(&1_000u32.to_le_bytes());
     frame.extend_from_slice(b"hi there");
     match decode(&frame).unwrap() {
         CompanionEvent::ContactMessage {
             from_prefix,
+            path_len,
             txt_type,
             author_prefix,
             timestamp,
@@ -106,6 +107,7 @@ fn decodes_contact_message() {
             text,
         } => {
             assert_eq!(from_prefix, [1, 2, 3, 4, 5, 6]);
+            assert_eq!(path_len, 2);
             assert_eq!(txt_type, TXT_TYPE_PLAIN);
             assert_eq!(author_prefix, None, "a plain text has no author");
             assert_eq!(timestamp, 1_000);
@@ -133,6 +135,7 @@ fn signed_message_splits_author() {
         decode(&frame).unwrap(),
         CompanionEvent::ContactMessage {
             from_prefix: [1, 2, 3, 4, 5, 6],
+            path_len: 2,
             txt_type: TXT_TYPE_SIGNED_PLAIN,
             author_prefix: Some([0xDE, 0xAD, 0xBE, 0xEF]),
             timestamp: 1_000,
@@ -164,6 +167,7 @@ fn message_frame_by_version() {
         decode(&v3).unwrap(),
         CompanionEvent::ContactMessage {
             from_prefix: [1, 2, 3, 4, 5, 6],
+            path_len: 0,
             txt_type: TXT_TYPE_PLAIN,
             author_prefix: None,
             timestamp: 1_000,
@@ -205,6 +209,7 @@ fn channel_data_wire_layout() {
         decode(&frame).unwrap(),
         CompanionEvent::ChannelData {
             channel: 4,
+            path_len: 0xFF,
             data_type: 0x1234,
             snr: 2,
             data: vec![0xAA, 0xBB],
@@ -737,6 +742,7 @@ fn server_replies_round_trip() {
             encode_resp_contact_msg(0, 0, &[1, 2, 3, 4, 5, 6], 2, TXT_TYPE_PLAIN, 1_000, b"hi"),
             Some(CompanionEvent::ContactMessage {
                 from_prefix: [1, 2, 3, 4, 5, 6],
+                path_len: 2,
                 txt_type: TXT_TYPE_PLAIN,
                 author_prefix: None,
                 timestamp: 1_000,
@@ -749,6 +755,7 @@ fn server_replies_round_trip() {
             encode_resp_channel_msg(0, 0, 2, 0, TXT_TYPE_PLAIN, 1_000, b"bob: hi"),
             Some(CompanionEvent::ChannelMessage {
                 channel: 2,
+                path_len: 0,
                 txt_type: TXT_TYPE_PLAIN,
                 timestamp: 1_000,
                 snr: None,
@@ -760,6 +767,7 @@ fn server_replies_round_trip() {
             encode_resp_channel_msg(3, -8, 2, 0xFF, TXT_TYPE_PLAIN, 1_000, b"bob: hi"),
             Some(CompanionEvent::ChannelMessage {
                 channel: 2,
+                path_len: 0xFF,
                 txt_type: TXT_TYPE_PLAIN,
                 timestamp: 1_000,
                 snr: Some(-8),
