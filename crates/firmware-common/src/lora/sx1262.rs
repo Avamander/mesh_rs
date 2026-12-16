@@ -1,0 +1,233 @@
+//! Shared SX1262 initialization for supported boards.
+//!
+//! Board parameters describe the TCXO supply, regulator inductor, optional receive-path enable, the
+//! reset, and HAL pin types.
+//! Common initialization configures the private-network syncword, the shared SPI
+//! handle used by diagnostic readers, and the scheduler driven by the radio task.
+//!
+//! The caller constructs the required readers ([`crate::noise::Sx126xRssi`], [`crate::freqcal::Sx126xFei`], and
+//! [`crate::radiodiag::Sx126xDiag`]) according to the board's diagnostics.
+//! All readers share the SPI handle supplied here.
+
+use alloc::boxed::Box;
+use core::future::Future;
+use core::pin::Pin;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use embassy_time::Delay;
+use embedded_hal::digital::OutputPin;
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::digital::Wait;
+use embedded_hal_async::spi::SpiDevice;
+use lora_phy::LoRa;
+use lora_phy::mod_params::RadioError;
+use lora_phy::mod_traits::InterfaceVariant;
+use lora_phy::sx126x::{Config as Sx126xConfig, Sx1262, Sx126x, TcxoCtrlVoltage};
+use mesh_core::RadioConfig;
+use mesh_core::proto::meshcore::NodeSetting;
+
+use crate::BoardConfig;
+use crate::radio::{RadioSched, SharedSpiDev, TxPath, build_sched};
+
+/// The future a board's reset function returns
+pub type BoardResetFuture = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Reset method of the chip
+pub enum Reset<CTRL> {
+    /// An output wired to NRST, pulsed low for 20 ms
+    Pin(CTRL),
+    /// A board function that resets the chip without an NRST line, such as by cycling the module's supply.
+    /// The chip is accessed 10 ms after the returned future completes and BUSY is low.
+    Board(fn() -> BoardResetFuture),
+}
+
+/// The interface variant over whichever pin types the board's HAL provides
+pub struct Iv<CTRL, WAIT> {
+    reset: Reset<CTRL>,
+    dio1: WAIT,
+    busy: WAIT,
+    rf_switch_rx: Option<CTRL>,
+    rf_switch_tx: Option<CTRL>,
+}
+
+impl<CTRL: OutputPin, WAIT: Wait> InterfaceVariant for Iv<CTRL, WAIT> {
+    async fn reset(&mut self, delay: &mut impl DelayNs) -> Result<(), RadioError> {
+        match &mut self.reset {
+            Reset::Pin(pin) => {
+                delay.delay_ms(10).await;
+                pin.set_low().map_err(|_| RadioError::Reset)?;
+                delay.delay_ms(20).await;
+                pin.set_high().map_err(|_| RadioError::Reset)?;
+                delay.delay_ms(10).await;
+            }
+            Reset::Board(reset) => {
+                reset().await;
+                delay.delay_ms(10).await;
+                self.busy.wait_for_low().await.map_err(|_| RadioError::Busy)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn wait_on_busy(&mut self) -> Result<(), RadioError> {
+        self.busy.wait_for_low().await.map_err(|_| RadioError::Busy)
+    }
+
+    async fn await_irq(&mut self) -> Result<(), RadioError> {
+        self.dio1.wait_for_high().await.map_err(|_| RadioError::DIO1)
+    }
+
+    async fn enable_rf_switch_rx(&mut self) -> Result<(), RadioError> {
+        if let Some(pin) = &mut self.rf_switch_tx {
+            pin.set_low().map_err(|_| RadioError::RfSwitchTx)?;
+        }
+        match &mut self.rf_switch_rx {
+            Some(pin) => pin.set_high().map_err(|_| RadioError::RfSwitchRx),
+            None => Ok(()),
+        }
+    }
+
+    async fn enable_rf_switch_tx(&mut self) -> Result<(), RadioError> {
+        if let Some(pin) = &mut self.rf_switch_rx {
+            pin.set_low().map_err(|_| RadioError::RfSwitchRx)?;
+        }
+        match &mut self.rf_switch_tx {
+            Some(pin) => pin.set_high().map_err(|_| RadioError::RfSwitchTx),
+            None => Ok(()),
+        }
+    }
+
+    async fn disable_rf_switch(&mut self) -> Result<(), RadioError> {
+        if let Some(pin) = &mut self.rf_switch_rx {
+            pin.set_low().map_err(|_| RadioError::RfSwitchRx)?;
+        }
+        match &mut self.rf_switch_tx {
+            Some(pin) => pin.set_low().map_err(|_| RadioError::RfSwitchTx),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The chip, on the shared SPI handle
+pub type Radio<SPI, CTRL, WAIT> = Sx126x<SharedSpiDev<SPI>, Iv<CTRL, WAIT>, Sx1262>;
+/// Scheduler the radio task runs
+pub type Sched<SPI, CTRL, WAIT> = RadioSched<Radio<SPI, CTRL, WAIT>, Delay>;
+
+/// The module around the chip: what boards actually disagree on
+pub struct Module {
+    /// The TCXO supply DIO3 switches, or `None` where the module has a plain crystal
+    pub tcxo_ctrl: Option<TcxoCtrlVoltage>,
+    /// The chip's own switching regulator, only where the module fits the VREG inductor.
+    /// Enabling it without one browns the chip out.
+    pub use_dcdc: bool,
+    /// The boosted-gain receive path, which buys sensitivity with current
+    pub rx_boost: bool,
+    /// Over-current protection ceiling in mA, where a module with an external PA sets its own.
+    /// `None` leaves the chip's default, which suits a module driving the chip's own PA.
+    pub ocp_ma: Option<u8>,
+    /// A receive-quality patch some modules need: a single-bit write to a Semtech register after
+    /// init. `false` on a module that does not.
+    pub rx_patch: bool,
+    /// An external front end's transmit gain in dB, `0` where the chip's PA feeds the antenna.
+    /// `tx_power_dbm` is the radiated power: the chip is set this much lower, after the
+    /// request is limited to the 22 dBm radiated maximum of the chip class.
+    pub pa_gain_db: i8,
+}
+
+/// Whether a switchable front end's receive LNA is in the path while the transmit switch rests low.
+/// On by default, matching the FEM's natural receive route.
+/// A static rather than a field because the pin that consumes it is owned by the radio driver while the admin CLI that
+/// flips it (`set radio.fem.rxgain`) runs in the engine task.
+static FEM_RX_GAIN: AtomicBool = AtomicBool::new(true);
+
+/// Select the front end's receive-path gain, taking effect at the next receive turn
+pub fn set_fem_rx_gain(on: bool) {
+    FEM_RX_GAIN.store(on, Ordering::Relaxed);
+}
+
+/// The receive-path gain state a board's mode pin rests by
+#[must_use]
+pub fn fem_rx_gain() -> bool {
+    FEM_RX_GAIN.load(Ordering::Relaxed)
+}
+
+/// Restore the persisted receive-gain state at boot, ahead of the radio build
+pub fn apply_fem_settings(settings: &[NodeSetting]) {
+    for setting in settings {
+        if let NodeSetting::FemRxGain(on) = setting {
+            set_fem_rx_gain(*on);
+        }
+    }
+}
+
+/// The chip's control lines.
+///
+/// `dio1` and `busy` are passed already wrapped, using [`crate::radio::BusyLine`] when sharing BUSY with
+/// diagnostics or raw pins otherwise.
+pub struct Pins<CTRL, WAIT> {
+    pub reset: Reset<CTRL>,
+    pub dio1: WAIT,
+    pub busy: WAIT,
+    /// Receive path enable, where the board gates it separately.
+    /// `None` leaves the switching to the module's internal DIO2 line.
+    pub rf_switch_rx: Option<CTRL>,
+    /// A transmit-side switch the board drives itself, raised for the transmission and returned
+    /// low after it: the mode line of an external front end.
+    /// `None` where DIO2 drives the switch.
+    pub rf_switch_tx: Option<CTRL>,
+}
+
+/// Bring the chip up and return the scheduler the radio task drives
+pub async fn build<SPI, CTRL, WAIT>(
+    spi: SharedSpiDev<SPI>,
+    pins: Pins<CTRL, WAIT>,
+    module: Module,
+    // Already overlaid with any persisted `RadioParams` by the caller
+    preset: RadioConfig,
+    cfg: &BoardConfig,
+    jitter_seed: u64,
+    heap_stats: fn() -> (usize, usize),
+) -> Result<Sched<SPI, CTRL, WAIT>, RadioError>
+where
+    SPI: SpiDevice + 'static,
+    CTRL: OutputPin,
+    WAIT: Wait,
+{
+    let iv = Iv {
+        reset: pins.reset,
+        dio1: pins.dio1,
+        busy: pins.busy,
+        rf_switch_rx: pins.rf_switch_rx,
+        rf_switch_tx: pins.rf_switch_tx,
+    };
+    let sx = Sx126x::new(
+        spi,
+        iv,
+        Sx126xConfig {
+            chip: Sx1262,
+            tcxo_ctrl: module.tcxo_ctrl,
+            // Same board constant the sniff plan uses for its wake time, so the chip and the plan use one allowance
+            tcxo_wakeup_us: cfg.sniff_wake_us,
+            use_dcdc: module.use_dcdc,
+            rx_boost: module.rx_boost,
+            ocp_ma: module.ocp_ma,
+            rx_patch: module.rx_patch,
+        },
+    );
+    // `false` picks the private-network syncword
+    let lora = LoRa::new(sx, false, Delay).await?;
+    build_sched(
+        lora,
+        preset,
+        TxPath {
+            pa_gain_db: module.pa_gain_db,
+            ..TxPath::DIRECT
+        },
+        cfg.freq_hz,
+        cfg.max_airtime_per_minute_ms,
+        cfg.sniff_wake_us,
+        jitter_seed,
+        heap_stats,
+    )
+    .await
+}

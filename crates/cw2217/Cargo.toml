@@ -1,0 +1,19 @@
+[package]
+name = "cw2217"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Async no_std driver for the Cellwise CW2217 I2C fuel gauge."
+
+[dependencies]
+embedded-hal-async = { workspace = true }
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+
+[lints]
+workspace = true

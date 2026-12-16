@@ -1,0 +1,19 @@
+[package]
+name = "airoha"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Crate for the Airoha AG33xx GNSS receiver $PAIR command set."
+
+[dependencies]
+nmea = { package = "mesh-rs-nmea", path = "../nmea" }
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt", "nmea/defmt"]
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "firmware-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Build-script helpers shared by the board firmware crates."
+
+[dependencies]
+
+[lints]
+workspace = true

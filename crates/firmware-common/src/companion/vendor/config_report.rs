@@ -1,0 +1,110 @@
+//! The `config` readback, with one restoration command per non-default setting
+
+use core::num::NonZeroU32;
+
+use super::power::policy_word;
+use super::{ENGINE_CONFIG, LogLine, captured, hook, log};
+
+/// Emit the `config` report: `config begin`, one restoring command or comment per non-default setting, and `config
+/// end`.
+/// Identity and live link state are excluded, secrets report `set` instead of their value, and settings without backing
+/// storage on this board are omitted.
+/// When not running under frame-CLI capture, the engine task appends its own non-default settings and the closing
+/// `config end`.
+pub(super) fn config_report() {
+    log("config begin");
+    #[cfg(feature = "net")]
+    config_wifi();
+    config_power();
+    #[cfg(feature = "login")]
+    config_login();
+    config_discovery();
+    hook().config_report();
+    if captured() {
+        log("config end");
+    } else {
+        ENGINE_CONFIG.signal(());
+    }
+}
+
+/// The public-channel discovery setting, emitted as its restoring command when on.
+/// Off is the default, so a node that never enabled it names nothing, like the other config lines.
+fn config_discovery() {
+    if crate::discovery::enabled() {
+        config_line(format_args!("discovery on"));
+    }
+}
+
+/// One restoring-command line, the exact CLI command that reproduces a setting.
+/// A whole `config` readback is these lines, replayed to clone a node.
+pub fn config_line(args: core::fmt::Arguments) {
+    let mut line = LogLine::new();
+    let _ = core::fmt::Write::write_fmt(&mut line, args);
+    log(line.as_str());
+}
+
+/// One `# ...` informational line: a setting the readback names but no command can restore (a
+/// secret whose value is not available here, a UI-only preference), so a config replay skips it on
+/// the `#`.
+pub fn config_comment(args: core::fmt::Arguments) {
+    use core::fmt::Write;
+    let mut line = LogLine::new();
+    let _ = line.write_str("# ");
+    let _ = line.write_fmt(args);
+    log(line.as_str());
+}
+
+/// A byte field as text, empty where it is not valid UTF-8
+#[must_use]
+pub fn config_text(bytes: &[u8]) -> &str {
+    core::str::from_utf8(bytes).unwrap_or("")
+}
+
+#[cfg(feature = "net")]
+fn config_wifi() {
+    // A panel build reports its switch with the prefs, and a headless one defaults to on
+    if !crate::netcfg::panel_owns_switch() && !crate::netcfg::enabled() {
+        config_line(format_args!("set wifi.enabled 0"));
+    }
+    crate::netcfg::with(|networks| {
+        let Some(net) = networks.first() else { return };
+        if !net.ssid.is_empty() {
+            config_line(format_args!("set wifi.ssid {}", config_text(&net.ssid)));
+        }
+        if !net.secret.is_empty() {
+            config_comment(format_args!("wifi.pwd set"));
+        }
+    });
+}
+
+fn config_power() {
+    let policy = crate::power::power_policy();
+    if policy != crate::power::PowerPolicy::Auto {
+        config_line(format_args!("power-policy {}", policy_word(policy)));
+    }
+    // The console takes `0` as never, so the replayed line writes `None` that way
+    let sleep_after = crate::power::idle().after_secs;
+    if sleep_after != Some(crate::power::DEFAULT_SLEEP_LISTEN_SECS) {
+        let secs = sleep_after.map_or(0, NonZeroU32::get);
+        config_line(format_args!("power-sleep-after {secs}"));
+    }
+    let fix_interval = crate::power::gnss_fix_interval_secs();
+    if fix_interval != Some(crate::power::DEFAULT_GNSS_FIX_INTERVAL_SECS) {
+        let secs = fix_interval.map_or(0, NonZeroU32::get);
+        config_line(format_args!("power-gnss-fix-interval {secs}"));
+    }
+}
+
+#[cfg(feature = "login")]
+fn config_login() {
+    let current = crate::login::current();
+    if current.admin.is_some() {
+        config_comment(format_args!("login.admin set"));
+    }
+    if current.guest.is_some() {
+        config_comment(format_args!("login.guest set"));
+    }
+    if current.ro.is_some() {
+        config_comment(format_args!("login.ro set"));
+    }
+}

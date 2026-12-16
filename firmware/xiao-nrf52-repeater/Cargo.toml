@@ -1,0 +1,73 @@
+[package]
+edition = "2024"
+name = "xiao-nrf52-repeater"
+default-run = "xiao-nrf52-repeater"
+rust-version = "1.99"
+version = "0.0.0"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+
+[patch."https://github.com/lora-rs/lora-rs.git"]
+lora-phy = { path = "../../third_party/lora-phy" }
+
+[features]
+default = ["repeater", "hwcrypto"]
+# The repeater body and its run loop, off in a build that links only the board's pins under the SoftDevice
+repeater = ["mesh-core/repeater", "nrf52-common/repeater", "cortex-m/critical-section-single-core"]
+hwcrypto = ["firmware-common/hwcrypto"]
+firmware-debug = ["firmware-common/firmware-debug"]
+freq-sweep = ["firmware-common/freq-sweep"]
+
+[lib]
+test = false
+
+[[bin]]
+name = "xiao-nrf52-repeater"
+path = "./src/bin/main.rs"
+test = false
+required-features = ["repeater"]
+
+[[bin]]
+name = "sensor"
+path = "./src/bin/sensor.rs"
+test = false
+required-features = ["repeater"]
+
+[dependencies]
+mesh-core = { path = "../../crates/mesh-core", default-features = false, features = ["meshcore"] }
+firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad", "defmt-serial"] }
+nrf52-common = { path = "../../crates/nrf52-common", features = ["panic-stash", "sx1262", "qspi-store"] }
+
+embassy-executor = { version = "0.10", features = ["defmt", "platform-cortex-m", "executor-thread"] }
+embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-nrf = { version = "0.11", features = [
+    "defmt",
+    "nrf52840",
+    "time-driver-rtc1",
+    "gpiote",
+    "unstable-pac",
+] }
+
+cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m-rt = "0.7"
+
+embedded-hal-bus = { version = "0.3", features = ["async"] }
+
+static_cell = "2"
+
+[build-dependencies]
+firmware-build = { path = "../../crates/firmware-build" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = "s"

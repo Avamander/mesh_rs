@@ -1,0 +1,50 @@
+[package]
+edition = "2024"
+name = "nrf52-common"
+description = "Shared nRF52840 chip support for mesh-rs firmware"
+rust-version = "1.99"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+test = false
+
+[features]
+panic-stash = []
+softdevice = ["dep:nrf-softdevice"]
+boot-markers = []
+sx1262 = ["dep:lora-phy", "dep:embedded-hal-bus"]
+qspi-store = []
+repeater = ["sx1262", "qspi-store", "mesh-core/repeater", "firmware-common/login"]
+
+[dependencies]
+firmware-common = { path = "../firmware-common" }
+mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore"] }
+embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
+nrf-cc310 = { path = "../nrf-cc310", features = ["trng"] }
+
+cortex-m = "0.7.6"
+cortex-m-rt = "0.7"
+defmt = "1"
+embedded-alloc = { version = "0.7", features = ["llff"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-futures = "0.1"
+embassy-nrf = { version = "0.11", features = ["nrf52840", "unstable-pac"] }
+embedded-storage = "0.3"
+embedded-storage-async = "0.4"
+embassy-sync = "0.8"
+embassy-time = "0.5"
+embassy-usb = { version = "0.6", default-features = false }
+static_cell = "2"
+
+embedded-hal = "1"
+lora-phy = { git = "https://github.com/lora-rs/lora-rs.git", rev = "aef7483ed953fffe80bd19fdd71fa3fc01aa978b", features = ["defmt-03"], optional = true }
+
+nrf-softdevice = { git = "https://github.com/embassy-rs/nrf-softdevice.git", rev = "47d6121c", default-features = false, features = ["nrf52840", "s140", "evt-max-size-512"], optional = true }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
