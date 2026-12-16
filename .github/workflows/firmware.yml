@@ -1,6 +1,6 @@
 name: firmware
 
-# Compile-checks all seven public boards on release version tags and manual dispatch.
+# Compile-checks all eight public boards on release version tags and manual dispatch.
 # ESP32/ESP32-S3 boards use the Xtensa fork toolchain, and nRF52840 boards use the pinned nightly.
 on:
   push:
@@ -92,6 +92,7 @@ jobs:
         board:
           - xiao-nrf52-repeater
           - sensecap-solar
+          - heltec-t114
     defaults:
       run:
         working-directory: firmware/${{ matrix.board }}

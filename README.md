@@ -2,7 +2,7 @@
 
 A Rust implementation of the [MeshCore](https://github.com/meshcore-dev/meshcore) LoRa mesh protocol, written from
 scratch.
-The repository contains a `no_std` protocol engine, shared firmware logic, repeater and room server firmware for seven
+The repository contains a `no_std` protocol engine, shared firmware logic, repeater, room server and sensor firmware for eight
 boards, and supporting radio and peripheral drivers.
 
 ## Boards
@@ -16,6 +16,7 @@ boards, and supporting radio and peripheral drivers.
 | [`t-lora-dual`](firmware/t-lora-dual)                 | LilyGo T-Lora Dual (ESP32, dual LR1121)                    | cross-band repeater (sub-GHz and 2.4 GHz)        |
 | [`xiao-nrf52-repeater`](firmware/xiao-nrf52-repeater) | Seeed XIAO nRF52840 (nRF52840, Wio-SX1262)                 | repeater, sensor                                 |
 | [`sensecap-solar`](firmware/sensecap-solar)           | Seeed SenseCAP Solar Node P1 and P1-Pro (nRF52840, SX1262) | repeater                                         |
+| [`heltec-t114`](firmware/heltec-t114)                 | Heltec Mesh Node T114 (nRF52840, SX1262)                   | sensor                                           |
 
 Each board directory is an independent Cargo workspace with its own `Cargo.lock`, `rust-toolchain.toml`, and a `README.md`
 documenting board-specific hardware details.
@@ -76,7 +77,7 @@ espup install
 . ~/export-esp.sh
 ```
 
-The nRF52840 boards (`xiao-nrf52-repeater` and `sensecap-solar`) use the pinned nightly toolchain specified in each
+The nRF52840 boards (`xiao-nrf52-repeater`, `sensecap-solar` and `heltec-t114`) use the pinned nightly toolchain specified in each
 board's `rust-toolchain.toml` (installed automatically by `rustup` on first build) and are flashed with
 [`probe-rs`](https://probe.rs) or Nordic's `nrfutil`.
 
@@ -113,9 +114,9 @@ Board `Cargo.toml` manifests define the following Cargo features where supported
 | `oled`           | Displays status pages on the SSD1306 OLED screen.                                                                     | `heltec-v3`, `heltec-v4`                                          |
 | `wifi`           | Enables Wi-Fi station mode and synchronizes the system clock via SNTP.                                                | `heltec-v3`, `heltec-v4`, `thinknode-m7`                          |
 | `eth`            | Enables Ethernet via the CH390D controller and synchronizes the system clock via SNTP.                                | `thinknode-m7`                                                    |
-| `hwcrypto`       | Offloads hashing and AES to hardware accelerators (ESP32-S3 SHA/AES peripherals or nRF52840 CryptoCell CC310).        | `heltec-v3`, `heltec-v4`, `xiao-nrf52-repeater`, `sensecap-solar` |
-| `firmware-debug` | Enables bring-up diagnostics, including per-frame logging.                                                            | all seven boards                                                  |
-| `freq-sweep`     | Sweeps the carrier frequency after prolonged silence so a node with crystal drift can still acquire the mesh.          | `heltec-v2-repeater`, `xiao-nrf52-repeater`, `sensecap-solar`     |
+| `hwcrypto`       | Offloads hashing and AES to hardware accelerators (ESP32-S3 SHA/AES peripherals or nRF52840 CryptoCell CC310).        | `heltec-v3`, `heltec-v4`, `xiao-nrf52-repeater`, `sensecap-solar`, `heltec-t114` |
+| `firmware-debug` | Enables bring-up diagnostics, including per-frame logging.                                                            | all eight boards                                                  |
+| `freq-sweep`     | Sweeps the carrier frequency after prolonged silence so a node with crystal drift can still acquire the mesh.          | `heltec-v2-repeater`, `xiao-nrf52-repeater`, `sensecap-solar`, `heltec-t114` |
 
 ## License
 

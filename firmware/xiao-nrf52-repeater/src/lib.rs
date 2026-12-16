@@ -110,7 +110,7 @@ async fn run_as<X: Extension, A: AddonSet>(
             irqs: Irqs,
             rng: b.rng,
             nvmc: b.nvmc,
-            flash: b.nor.flash(),
+            store: b.nor.flash(),
             cfg,
             identity_offset: node_config::FLASH_OFFSET,
             identity_page: node_config::FLASH_PAGE_SIZE,

@@ -28,7 +28,7 @@ test = false
 [dependencies]
 mesh-core = { path = "../../crates/mesh-core", default-features = false, features = ["meshcore", "repeater"] }
 firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad", "defmt-serial"] }
-nrf52-common = { path = "../../crates/nrf52-common", features = ["repeater", "panic-stash"] }
+nrf52-common = { path = "../../crates/nrf52-common", features = ["repeater", "qspi-store", "panic-stash"] }
 
 embassy-executor = { version = "0.10", features = ["defmt", "platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
