@@ -11,6 +11,8 @@
 
 use core::cell::RefCell;
 
+use embassy_nrf::gpio::Input;
+use embassy_time::{Duration, with_timeout};
 use firmware_common::BoardConfig;
 use firmware_common::addon::WithAddons;
 use firmware_common::power_off::PrepareHooks;
@@ -252,4 +254,24 @@ pub async fn power_off<S: PrepareHooks>(hooks: PowerOffHooks<S>) -> ! {
 #[embassy_executor::task]
 pub async fn power_off_task(hooks: PowerOffHooks) -> ! {
     power_off(hooks).await
+}
+
+/// Duration the power key must be held to power off, matching upstream `USER_BTN_HOLD_OFF_MILLIS`
+const POWER_OFF_HOLD: Duration = Duration::from_millis(1500);
+
+/// Power the node off on a power key hold.
+/// `on_hold` runs once the hold passes its threshold, before the power-off request.
+#[embassy_executor::task]
+pub async fn power_key_task(mut key: Input<'static>, on_hold: fn()) -> ! {
+    // The press that woke the node may still be held, and does not count toward a hold
+    key.wait_for_high().await;
+    loop {
+        key.wait_for_low().await;
+        if with_timeout(POWER_OFF_HOLD, key.wait_for_high()).await.is_err() {
+            on_hold();
+            firmware_common::power::request_power_off();
+            // The power-off task shuts the node down from here
+            core::future::pending::<()>().await;
+        }
+    }
 }

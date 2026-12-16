@@ -4,8 +4,9 @@
 //! The board crate initializes the HAL, claims its schematic-specific pins, and passes the required resources in
 //! [`Repeater`].
 //! Peripherals not consumed by this module remain with the board.
-//! The store occupies external QSPI NOR separately from the application and identity page, so firmware updates preserve
-//! it.
+//! The build selects the store: an external QSPI NOR part with `qspi-store`, or a window of internal flash between the
+//! app slot and the identity page with `internal-store`.
+//! A firmware update writes only the app slot, so it preserves the store and the identity page.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -30,9 +31,31 @@ use mesh_core::proto::meshcore::state::State;
 use mesh_core::proto::meshcore::{NoFilter, PacketFilter};
 use static_cell::StaticCell;
 
-use crate::qspi_nor::Flash;
+#[cfg(feature = "internal-store")]
+use crate::internal_store as store_owner;
+#[cfg(feature = "qspi-store")]
+use crate::storage as store_owner;
 use crate::sx1262::{Module, Pins, Rssi, Sched, SpiDev};
 use crate::usb::{Console, ConsoleIrqs};
+
+#[cfg(all(feature = "qspi-store", feature = "internal-store"))]
+compile_error!("nrf52-common/repeater runs over one store, so enable either qspi-store or internal-store, not both");
+#[cfg(not(any(feature = "qspi-store", feature = "internal-store")))]
+compile_error!("nrf52-common/repeater needs a store, so enable either qspi-store or internal-store");
+
+/// Store parameters a board passes in [`Repeater::store`], the QSPI NOR part itself on this build
+#[cfg(feature = "qspi-store")]
+pub type Store = crate::qspi_nor::Flash;
+/// Store parameters a board passes in [`Repeater::store`], the internal-flash locations on this build
+#[cfg(feature = "internal-store")]
+pub type Store = crate::internal_store::Layout;
+
+/// Flash owner passed to the storage task, the QSPI NOR part on this build
+#[cfg(feature = "qspi-store")]
+pub type StoreFlash = crate::qspi_nor::Flash;
+/// Flash owner passed to the storage task, the internal flash of the store and the identity page on this build
+#[cfg(feature = "internal-store")]
+pub type StoreFlash = crate::internal_store::Flash;
 
 /// Frames from the radio to the engine (payload + link metadata)
 static INGRESS: firmware_common::IngressChannel = Channel::new();
@@ -51,7 +74,7 @@ static ENGINE_STATE: StaticCell<RefCell<State>> = StaticCell::new();
 pub trait Extension {
     /// Packet filter the engine consults before it forwards a frame
     type Filter: PacketFilter + 'static;
-    /// The records the boot read offers the build beyond the shared ones
+    /// Stored records specific to this build, read at boot with the shared records
     type Records: BootExt + 'static;
 
     /// Bring the USB console up, with the build's vendor lines installed before it first runs
@@ -65,9 +88,9 @@ pub trait Extension {
     /// Restore [`Records`](Extension::Records) after the node opens and before the engine first steps
     fn restore(records: &mut Self::Records, filter: &mut Self::Filter, node_name: &str);
 
-    /// The QSPI storage task handling this build's storage requests
+    /// The storage task handling this build's storage requests
     fn storage_task(
-        flash: Flash,
+        flash: StoreFlash,
         stores: Result<Stores, ()>,
         health: Snapshot,
     ) -> Result<SpawnToken<impl Sized>, SpawnError>;
@@ -111,11 +134,11 @@ impl Extension for () {
     fn restore(_records: &mut (), _filter: &mut NoFilter, _node_name: &str) {}
 
     fn storage_task(
-        flash: Flash,
+        flash: StoreFlash,
         stores: Result<Stores, ()>,
         health: Snapshot,
     ) -> Result<SpawnToken<impl Sized>, SpawnError> {
-        crate::storage::storage_task(flash, stores, health)
+        store_owner::storage_task(flash, stores, health)
     }
 
     fn engine_loop<A: AddonSet>(
@@ -195,12 +218,13 @@ pub struct Repeater<I, X> {
     pub irqs: I,
     pub rng: Peri<'static, peripherals::RNG>,
     pub nvmc: Peri<'static, peripherals::NVMC>,
-    /// The QSPI NOR used by the store
-    pub flash: Flash,
+    pub store: Store,
     pub cfg: BoardConfig,
     /// The identity record's page, the bootloader's DFU-reserved one no incoming image overwrites
+    #[cfg(feature = "qspi-store")]
     pub identity_offset: u32,
     /// The identity record's erase page, in bytes
+    #[cfg(feature = "qspi-store")]
     pub identity_page: u32,
     pub spi: SpiDev,
     pub pins: Pins,
@@ -226,9 +250,11 @@ pub async fn run<E: Extension, A: AddonSet>(
         irqs,
         rng,
         nvmc,
-        flash: mut qspi,
+        store,
         mut cfg,
+        #[cfg(feature = "qspi-store")]
         identity_offset,
+        #[cfg(feature = "qspi-store")]
         identity_page,
         spi,
         pins,
@@ -262,6 +288,8 @@ pub async fn run<E: Extension, A: AddonSet>(
 
     let mut hw_rng = crate::entropy::boot_rng(rng);
     let mut flash = nvmc::Nvmc::new(nvmc);
+    #[cfg(feature = "internal-store")]
+    let (identity_offset, identity_page) = (store.identity_offset, store.identity_page);
 
     let node_id = firmware_common::identity::load_or_provision(&mut flash, identity_offset, identity_page, &cfg, |s| {
         crate::entropy::fill_boot(s, &mut hw_rng)
@@ -269,15 +297,25 @@ pub async fn run<E: Extension, A: AddonSet>(
     // Spawned before the damaged-identity halt below.
     // The console's wipe-identity is the only in-band recovery, and the message telling the operator to erase needs
     // a running task to serve it.
-    spawner.spawn(maintenance_task(flash, identity_offset, identity_page).expect("spawn maintenance"));
+    #[cfg(feature = "qspi-store")]
+    let mut store = {
+        spawner.spawn(maintenance_task(flash, identity_offset, identity_page).expect("spawn maintenance"));
+        store
+    };
+    // The store and the identity page share the one driver, so the storage task owns it and erases both
+    #[cfg(feature = "internal-store")]
+    let mut store = {
+        spawner.spawn(crate::internal_store::maintenance_task(None).expect("spawn maintenance"));
+        StoreFlash::new(flash, store)
+    };
 
-    // Mounting writes only to lay out a blank part, so a part that is absent or holds something else leaves the node on
-    // its build defaults, and the mount line reports which case applied.
-    let mut boot = crate::storage::open_with::<AddonRecords<A, E::Records>>(&mut qspi).await;
+    // Mounting writes only to lay out a blank store, so a store that is absent or holds something else leaves the node
+    // on its build defaults, and the mount line reports which case applied.
+    let mut boot = store_owner::open_with::<AddonRecords<A, E::Records>>(&mut store).await;
     if node_id.is_corrupt {
         // A factory reset clears the store before the identity page, so its owner has to run
         spawner.spawn(
-            E::storage_task(qspi, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
+            E::storage_task(store, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
         );
         drop(boot);
         // A headless node halts rather than advertise a throwaway key.
@@ -302,9 +340,9 @@ pub async fn run<E: Extension, A: AddonSet>(
     firmware_common::power::apply_power_settings(&boot.settings);
     report(&format!("identity: {:02x?}", &public_key[..8]));
 
-    // The store's one writer from here, and everything else queues for it
+    // Sole writer for the store from here on, and everything else queues for it
     spawner.spawn(
-        E::storage_task(qspi, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
+        E::storage_task(store, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
     );
     // Replayed into the engine, so the records' blocks go back before the radio claims its own
     drop(boot);
@@ -364,6 +402,7 @@ fn report(line: &str) {
 
 /// The companion's `REBOOT` and the console's `wipe-identity`, declined without this task.
 /// A wipe clears the store on the QSPI part first, this identity page second, and neither if the first failed.
+#[cfg(feature = "qspi-store")]
 #[embassy_executor::task]
 async fn maintenance_task(flash: crate::flash::Internal, offset: u32, page_size: u32) -> ! {
     crate::maintenance::serve(

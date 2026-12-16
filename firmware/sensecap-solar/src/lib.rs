@@ -17,7 +17,7 @@ use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::saadc::{self, Saadc};
 use embassy_nrf::spim::{self, Spim};
 use embassy_nrf::{Peri, bind_interrupts, pac, peripherals, usb};
-use embassy_time::{with_timeout, Delay, Duration};
+use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use firmware_common::addon::AddonSet;
 use nrf52_common::battery::Battery;
@@ -46,9 +46,6 @@ bind_interrupts!(struct Irqs {
 /// lock's sleep and from a power-off.
 pub const POWER_KEY: EarlyPin = EarlyPin::new(pac::P1, 1);
 pub const POWER_KEY_PRESSED: Pressed = Pressed::Low;
-
-/// Duration `PWR` must be held to power off, matching upstream `USER_BTN_HOLD_OFF_MILLIS`
-const POWER_OFF_HOLD: Duration = Duration::from_millis(1500);
 
 /// The white LED and the RGB LED, held off for the life of the program
 static DARK_LEDS: StaticCell<[Output<'static>; 4]> = StaticCell::new();
@@ -182,7 +179,7 @@ pub async fn run<X: Extension, A: AddonSet>(
             irqs: Irqs,
             rng: p.RNG,
             nvmc: p.NVMC,
-            flash,
+            store: flash,
             cfg: node_config::config(),
             identity_offset: node_config::FLASH_OFFSET,
             identity_page: node_config::FLASH_PAGE_SIZE,
@@ -214,7 +211,9 @@ pub async fn run<X: Extension, A: AddonSet>(
                     })
                     .expect("spawn power off"),
                 );
-                spawner.spawn(power_key_task(power_key).expect("spawn power key"));
+                spawner.spawn(
+                    nrf52_common::tasks::power_key_task(power_key, mesh_led::show_hold).expect("spawn power key"),
+                );
                 sources(
                     spawner,
                     Spare {
@@ -232,20 +231,4 @@ pub async fn run<X: Extension, A: AddonSet>(
 /// Turn the blue LED off before System OFF latches it
 fn mesh_led_dark() -> Pin<Box<dyn Future<Output = ()>>> {
     Box::pin(async { mesh_led::dark() })
-}
-
-/// Power the node off on a `PWR` hold, lighting the blue LED once the hold passes its threshold
-#[embassy_executor::task]
-async fn power_key_task(mut key: Input<'static>) -> ! {
-    // The press that woke the node may still be held, and does not count toward a hold
-    key.wait_for_high().await;
-    loop {
-        key.wait_for_low().await;
-        if with_timeout(POWER_OFF_HOLD, key.wait_for_high()).await.is_err() {
-            mesh_led::show_hold();
-            firmware_common::power::request_power_off();
-            // The power-off task shuts the node down from here
-            core::future::pending::<()>().await;
-        }
-    }
 }
