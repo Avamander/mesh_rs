@@ -1,0 +1,31 @@
+[target.thumbv7em-none-eabihf]
+runner = "probe-rs run --chip nRF52840_xxAA"
+rustflags = [
+    # Custom target specs are a nightly option
+    "-Z", "unstable-options",
+    "-Z", "share-generics=y",
+    "-Z", "location-detail=line,column",
+    # Inline only very small functions across crates and in MIR, 4.7 KB smaller on the Wio Tracker L1 e-ink
+    "-Z", "cross-crate-inline-threshold=0",
+    "-Z", "inline-mir=yes",
+    "-Z", "inline-mir-threshold=5",
+    "-Z", "inline-mir-hint-threshold=5",
+    "-C", "linker-plugin-lto",
+    "-C", "link-arg=--icf=all",
+    "-C", "link-arg=--sort-section=alignment",
+    "--remap-path-prefix=/usr/local/cargo/registry/src=@r",
+    "--remap-path-prefix=/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f=@r",
+    "--remap-path-prefix=/usr/local/cargo/git/checkouts=@g",
+    "--remap-path-prefix=/usr/local/rustup/toolchains/nightly-2026-10-15-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library=@rust",
+]
+
+[build]
+# The built-in target with frame pointers left to the optimiser, 26 KB smaller on an nRF52840 image
+target = "../targets/thumbv7em-none-eabihf.json"
+
+[unstable]
+build-std = ["core", "alloc"]
+json-target-spec = true
+
+[env]
+DEFMT_LOG = "info"

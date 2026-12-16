@@ -9,6 +9,7 @@ These packages contain third-party binaries from Nordic Semiconductor and the Ad
 | `fleet_bootloader_signed.zip` | Upgrade an existing fleet bootloader (< v5) | Fleet bootloader v5 (bootloader only, signed) |
 | `xiao_nrf52_otafix_revert_signed.zip` | Revert a XIAO nRF52840 to Adafruit bootloader | `0.9.2-OTAFIX2.2-BP1.3` (signed for fleet bootloader) |
 | `sensecap_solar_otafix_revert_signed.zip` | Revert a SenseCAP Solar P1 to Adafruit bootloader | `0.9.2-OTAFIX2.3-BP1.4` + S140 7.3.0 (signed for fleet bootloader) |
+| `heltec_t114_stock_revert_signed.zip` | Revert a Heltec Mesh Node T114 to its stock Adafruit bootloader | Heltec's `HT-n5262` build `0.9.0` + S140 6.1.1 (signed for fleet bootloader) |
 
 ## Fleet bootloader (`fleet_bootloader_legacy.zip`, `fleet_bootloader_signed.zip`)
 
@@ -24,10 +25,12 @@ The installed bootloader accepts it only when upgrading from a lower bootloader 
 
 ## Revert packages
 
-Both revert packages are builds of [`oltaco/Adafruit_nRF52_Bootloader_OTAFIX`](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), signed so the installed fleet bootloader accepts them:
+The revert packages are signed so the installed fleet bootloader accepts them.
+The XIAO and SenseCAP Solar packages are builds of [`oltaco/Adafruit_nRF52_Bootloader_OTAFIX`](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), and the T114 package is Heltec's own build of the Adafruit bootloader:
 
 - **`xiao_nrf52_otafix_revert_signed.zip`**: `0.9.2-OTAFIX2.2-BP1.3` for the Seeed XIAO nRF52840.
 - **`sensecap_solar_otafix_revert_signed.zip`**: `0.9.2-OTAFIX2.3-BP1.4` for the `sensecap_solar_p1` board, bundled with Nordic's S140 7.3.0 SoftDevice.
+- **`heltec_t114_stock_revert_signed.zip`**: the bootloader of `HT-n5262-bootloader-20240709.hex` for the Heltec Mesh Node T114, bundled with Nordic's S140 6.1.1 SoftDevice.
 
 ## Licenses
 

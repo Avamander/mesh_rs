@@ -206,6 +206,7 @@ opt-level = "s"
 | `heltec-v2-repeater`  | `repeater::run`            |                                                                       |
 | `heltec-v3`           | `run_repeater`, `run_room` |                                                                       |
 | `heltec-v4`           | `run_repeater`, `run_room` |                                                                       |
+| `heltec-t114`         | `run_sensor`               | Sensor node only.                                                     |
 | `sensecap-solar`      | `run`                      | Takes a GNSS hook before the closure (`sensecap_solar::gnss::disable` keeps GNSS off). |
 | `t-lora-dual`         | `bridge::run`              | No settings store, so `save` returns `SaveError::NoStore`.            |
 | `thinknode-m7`        | `node::run`                |                                                                       |

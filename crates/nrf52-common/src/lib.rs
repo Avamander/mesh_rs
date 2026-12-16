@@ -25,6 +25,9 @@ pub mod flash;
 pub mod gpio_early;
 pub mod hardware;
 pub mod heap;
+/// Storage task over internal flash, below the identity page
+#[cfg(feature = "internal-store")]
+pub mod internal_store;
 pub mod led;
 pub mod maintenance;
 pub mod power_off;
