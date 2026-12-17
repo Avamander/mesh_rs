@@ -20,6 +20,7 @@ use embassy_time::Timer;
 use esp_hal::clock::CpuClock;
 use esp_hal::efuse;
 use esp_hal::timer::timg::TimerGroup;
+use firmware_common::addr_fmt::Ipv4;
 use thinknode_m7::{net, panic};
 
 // Default app descriptor required by the esp-idf bootloader
