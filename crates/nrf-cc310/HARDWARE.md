@@ -5,19 +5,33 @@ See [README.md](README.md) for the API, usage and feature list.
 
 ## Performance details
 
-PKA operation times, mod p:
+Time per operation in chains of 4,096 dependent opcodes, mod p = 2^255 - 19:
+
+| Opcode                       | Through the driver | Engine limit | `PKA_DONE` wait per opcode |
+|------------------------------|-------------------:|-------------:|---------------------------:|
+| `ModAddInc`, `ModSubDecNeg`  |            1.80 µs |      0.70 µs |                    0.74 µs |
+| `ModMul`, including a square |            4.81 µs |      4.81 µs |                    5.11 µs |
+| `ModMulN`                    |            3.42 µs |      3.42 µs |                    3.86 µs |
+| `ModMlac`                    |            4.89 µs |      4.89 µs |                    5.42 µs |
+
+The engine limit is the time in a loop in RAM that only polls `PKA_PIPE` and writes `OPCODE`.
+It is limited by the bus accesses for adds and subtracts, and by the engine for multiplies.
+An add is submitted while a multiply runs, so a formula takes less time than the sum of its rows.
+Formulas are submitted as a whole by a loop in RAM, which did not shorten X25519 or P-256 against one call per opcode.
+Their time is therefore engine time, and only fewer or faster multiplies reduce it.
 
 | Operation                      | Time    | Note                                                              |
 |--------------------------------|---------|-------------------------------------------------------------------|
-| any enqueued opcode            | ~3.1 µs | multiply and add take the same time, so it is issue-bound         |
 | `ModMul`, isolated one-shot    | 23 µs   | includes submission and the completion barrier                    |
 | `ModExp`, arbitrary exponent   | 1.30 ms |                                                                   |
 | `ModExp` by p−2 (an inversion) | 1.75 ms | p−2 is 255 bits nearly all set, so it takes longer than the above |
 | `ModInv` (same value)          | 0.51 ms | worst of eight inputs 0.52 ms                                     |
-| Edwards point double, 16 ops   | 50.2 µs |                                                                   |
-| Edwards point add, cached      | 53.1 µs | 15 ops, and the 18-op two-extended form took 56.1 µs              |
 
-Opcode submission function runs from RAM (`.data.nrf_cc310.enqueue`, ~100 B copied at boot) to avoid flash variance.
+A step of `ModExp` takes about 3.5 µs, and the exponent p−2 needs 505 of them.
+Inversion and square root mod 2^255−19 instead queue 265 and 262 multiplies, which take about 1.27 ms.
+The P-256 exponent p−2 has 128 bits set, so a multiply chain saves nothing there and `ModExp` is used.
+
+Opcode submission function runs from RAM (`.data.nrf_cc310.enqueue` and `.data.nrf_cc310.run`, copied at boot) to avoid flash variance.
 
 ## Hardware notes
 
@@ -79,8 +93,10 @@ needed.
 The partner is T0 or T1 in most deliveries, so those two entries are compared before the mirror is searched.
 
 Microcoded operations use the incremental refresh above, which takes one bus read per operation.
-Queued ALU operations use a full 32-entry refresh at the completion barrier, which spreads the 32 reads across the
-queue.
+The completion barrier after queued ALU operations only marks the mirror stale.
+While it is stale, loads and reads take the entry of their register from the engine.
+The next microcoded operation rereads all 32 entries first, because its incremental refresh needs the map from before
+the operation.
 
 **`Reduction` fails with operand sizes above 256 bits.**
 The threshold matches the eight-word operand field, while the failure mode depends on the modulus.
@@ -113,7 +129,9 @@ Opcode-level rules:
 - **Wait on `PKA_PIPE` before each `OPCODE` write.**
   Repeated identical opcodes can work without waiting, but a mixed sequence of multiplication, addition and fused
   multiply-add can lose the write following a slow operation.
-  This occurs even though sampled reads of the depth-1 pipeline report Ready.
+  The pipeline has a depth of one: it reads Ready while one operation runs and not Ready while another is queued
+  behind it.
+  In a chain of 4,096 multiplies, 67,236 polls read not Ready.
 - **One Completed read from `PKA_DONE` confirms that the whole queue has finished.**
   DONE is a level, and an `OPCODE` write clears it before a subsequent read, so polling immediately is safe.
   The opcode field in `PKA_STATUS` reports the last opcode written, not the last one executed.

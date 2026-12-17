@@ -90,15 +90,23 @@ pub fn poison_registers(cc: &mut Cc310) {
 
 /// Wait for room in the pipe before writing an opcode.
 ///
-/// `PKA_PIPE` reads Ready continuously on this part, so sampling it never shows that the wait is
-/// needed. The wait is still required, since a long dependent run issued without it loses a write.
+/// `PKA_PIPE` reads not Ready while an opcode is queued behind a running one, and a write in that state is lost.
 #[inline(always)]
 fn pipe_ready() -> bool {
+    !pipe_wait() || spin_until(|| CC_PKA.pka_pipe().read().status())
+}
+
+/// Whether an opcode write waits for pipe room, always `true` without the `probes` feature
+#[inline(always)]
+fn pipe_wait() -> bool {
     #[cfg(feature = "probes")]
-    if !PIPE_WAIT.load(Ordering::Relaxed) {
-        return true;
+    {
+        PIPE_WAIT.load(Ordering::Relaxed)
     }
-    spin_until(|| CC_PKA.pka_pipe().read().status())
+    #[cfg(not(feature = "probes"))]
+    {
+        true
+    }
 }
 
 /// Words per virtual register: the operand plus the 64 engine-internal bits, 64-bit aligned
@@ -178,8 +186,7 @@ const fn sram_addr(reg: u8) -> u32 {
 #[cfg(feature = "probes")]
 const N_NP_T0_T1_DEFAULT: u32 = 0x000F_F820;
 
-/// PKA SRAM word address a virtual register currently maps to, read from the engine, which only the
-/// mirror refresh does.
+/// PKA SRAM word address a virtual register currently maps to, read from the engine
 fn map_addr(reg: u8) -> u32 {
     CC_PKA.memory_map(reg as usize).read().0
 }
@@ -189,15 +196,59 @@ fn map_addr(reg: u8) -> u32 {
 /// dropped, so every caller waits on `PKA_PIPE` first.
 #[inline(always)]
 fn write_opcode(op: Opcode, len: u8, ops: Operands) {
-    CC_PKA.opcode().write(|w| {
-        w.set_opcode(op);
-        w.set_len(len);
-        w.set_reg_a(ops.a);
-        w.set_const_a(ops.const_a);
-        w.set_reg_b(ops.b);
-        w.set_reg_r(ops.r);
-        w.set_tag(ops.tag);
-    });
+    CC_PKA.opcode().write(|w| w.0 = opcode_word(op, len, ops));
+}
+
+/// The `OPCODE` word of one operation
+#[inline(always)]
+const fn opcode_word(op: Opcode, len: u8, ops: Operands) -> u32 {
+    let mut w = nrf_pac::cc_pka::regs::Opcode(0);
+    w.set_opcode(op);
+    w.set_len(len);
+    w.set_reg_a(ops.a);
+    w.set_const_a(ops.const_a);
+    w.set_reg_b(ops.b);
+    w.set_reg_r(ops.r);
+    w.set_tag(ops.tag);
+    w.0
+}
+
+/// One modular operation of a formula, packed as its `OPCODE` word
+#[derive(Clone, Copy)]
+pub(crate) struct Step(u32);
+
+impl Step {
+    /// r = a + b
+    pub const fn add(a: u8, b: u8, r: u8) -> Step {
+        Step(opcode_word(Opcode::ModAddInc, LEN_OP, Operands::tagged(a, b, r, 0)))
+    }
+    /// r = a - b
+    pub const fn sub(a: u8, b: u8, r: u8) -> Step {
+        Step(opcode_word(Opcode::ModSubDecNeg, LEN_OP, Operands::tagged(a, b, r, 0)))
+    }
+    /// r = a * b
+    pub const fn mul(a: u8, b: u8, r: u8) -> Step {
+        Step(opcode_word(Opcode::ModMul, LEN_OP, Operands::tagged(a, b, r, 0)))
+    }
+    /// r = a * b + c
+    pub const fn mla(a: u8, b: u8, c: u8, r: u8) -> Step {
+        Step(opcode_word(Opcode::ModMlac, LEN_OP, Operands::tagged(a, b, r, c)))
+    }
+
+    /// The step with its `b` and `r` register indices XORed with `b` and `r`
+    pub fn xor_registers(self, b: u8, r: u8) -> Step {
+        let mut mask = nrf_pac::cc_pka::regs::Opcode(0);
+        mask.set_reg_b(b);
+        mask.set_reg_r(r);
+        Step(self.0 ^ mask.0)
+    }
+
+    /// Opcode and registers `a`, `b`, `c` and `r`
+    #[cfg(any(test, feature = "probes"))]
+    pub fn unpack(self) -> (Opcode, [u8; 4]) {
+        let word = nrf_pac::cc_pka::regs::Opcode(self.0);
+        (word.opcode(), [word.reg_a(), word.reg_b(), word.tag(), word.reg_r()])
+    }
 }
 
 /// A modulus with its Barrett parameter `Np = floor(2^(bits + 64 + 8 - 1) / n)` (64 = the PKA
@@ -228,7 +279,7 @@ pub const P25519: Modulus = Modulus {
     bits: 255,
 };
 
-/// p - 2, the Fermat inversion exponent for the field above, which both curves on it take from here
+/// p - 2, the Fermat inversion exponent for the field above
 pub const P25519_MINUS_2: [u32; OPERAND_WORDS] = [
     0xFFFF_FFEB,
     0xFFFF_FFFF,
@@ -271,11 +322,90 @@ pub struct PipeArm {
     /// First word of a dependent chain's accumulator, `chain_adds + 1` times the addend
     pub chain: u32,
     pub chain_adds: u32,
-    /// The mirror is still a permutation of the 32 pages
+    /// The map is still a permutation of the 32 pages
     pub bijective: bool,
     /// `PKA_PIPE` still read Ready with a `ModExp` running under it, so this is the arm that would
     /// catch a part where it means something.
     pub pipe_ready_while_busy: bool,
+}
+
+/// One operation of a timed chain, with its registers from [`chain`]
+#[derive(Clone, Copy)]
+#[cfg(feature = "probes")]
+pub struct ChainOp {
+    pub op: Opcode,
+    pub a: u8,
+    pub b: u8,
+    pub r: u8,
+    /// Operand C of a fused multiply-add, else 0
+    pub c: u8,
+}
+
+/// Registers of a timed chain
+#[cfg(feature = "probes")]
+pub mod chain {
+    /// First operand, loaded by the probe and never written by a chain
+    pub const A: u8 = 12;
+    /// Second operand, loaded by the probe and never written by a chain
+    pub const B: u8 = 13;
+    /// Accumulator, which starts as a copy of `A` and is the result
+    pub const ACC: u8 = 14;
+    pub const ZERO: u8 = 15;
+    pub const X: u8 = 16;
+    pub const Y: u8 = 17;
+}
+
+/// Submission path of a timed chain
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "probes")]
+pub enum ChainIssue {
+    /// The driver's normal submission path
+    Driver,
+    /// A loop in RAM that polls `PKA_PIPE` and writes a packed word
+    PipeLoop,
+    /// The same loop polling `PKA_DONE` instead, so no operation is queued behind another
+    DoneLoop,
+}
+
+/// Outcome of a timed chain
+#[derive(Clone, Copy, Default)]
+#[cfg(feature = "probes")]
+pub struct ChainArm {
+    /// Time from the first opcode to completion of the last, in units of the caller's clock
+    pub ticks: u32,
+    /// Polls that read not Ready or not Completed, which the driver path does not count
+    pub waits: u32,
+    /// A poll ran out of attempts
+    pub timed_out: bool,
+    pub result: [u32; OPERAND_WORDS],
+}
+
+/// Issue `words` in order, `rounds` times, and return the number of polls that had to repeat, or `None` if one ran out.
+/// The loop runs from RAM without a call, so its own time is a few cycles and two bus accesses per opcode.
+#[cfg(feature = "probes")]
+#[cfg_attr(target_os = "none", unsafe(link_section = ".data.nrf_cc310.issue_chain"))]
+#[allow(unsafe_code, reason = "the RAM placement takes an unsafe link_section")]
+#[inline(never)]
+fn issue_chain(words: &[u32], rounds: u32, wait_done: bool) -> Option<u32> {
+    let mut waits = 0;
+    for _ in 0..rounds {
+        for &word in words {
+            let mut polls = 0;
+            while !(if wait_done {
+                CC_PKA.pka_done().read().status() == PkaDoneStatus::Completed
+            } else {
+                CC_PKA.pka_pipe().read().status()
+            }) {
+                polls += 1;
+                if polls == POLL_LIMIT {
+                    return None;
+                }
+            }
+            waits += polls;
+            CC_PKA.opcode().write(|w| w.0 = word);
+        }
+    }
+    Some(waits)
 }
 
 /// Changes a run of microcoded operations makes to the modulus context.
@@ -379,7 +509,7 @@ pub struct ClockGateArm {
     pub done: bool,
     /// A timeout latched before the reset
     pub latched: bool,
-    /// The mirror is still a permutation of the 32 pages
+    /// The map is still a permutation of the 32 pages
     pub bijective: bool,
     /// Destination register contents from the gated operation, making lost work directly observable
     pub in_flight: [u32; OPERAND_WORDS],
@@ -395,6 +525,8 @@ pub struct Pka<'a> {
     /// The engine's delivery permutation is tracked and not reverted, so the entries are a permutation of the same 32
     /// pages and no page is copied.
     map: [u32; 32],
+    /// The engine's map may differ from `map`, because queued operations finished after `map` was last read
+    stale: bool,
     _cc: &'a mut Cc310,
     /// The modulus in force, which only the context-restoring probes read back
     ctx: Option<Modulus>,
@@ -417,6 +549,7 @@ impl<'a> Pka<'a> {
         let mut pka = Pka {
             _cc: cc,
             map: core::array::from_fn(|i| sram_addr(i as u8)),
+            stale: false,
             ctx: None,
             pending: false,
         };
@@ -928,6 +1061,14 @@ impl<'a> Pka<'a> {
         // Anything already queued finishes first: this path's single-read map update names one
         // destination, and the microcoded operations must not share a pipeline with the ALU set.
         self.barrier();
+        // If the queue timed out, the engine accepts no operation and its map is not reliable until a reset
+        if timed_out() {
+            return;
+        }
+        // The update after this operation needs the map from before the operation runs
+        if self.stale {
+            self.reread_map();
+        }
         if !pipe_ready() {
             return;
         }
@@ -935,6 +1076,7 @@ impl<'a> Pka<'a> {
         // The opcode write deasserts DONE before it can be read back, so completion is a bare
         // single poll of the DONE level.
         if !spin_until(|| CC_PKA.pka_done().read().status() == PkaDoneStatus::Completed) {
+            self.stale = true;
             return;
         }
         // The delivery permutation is visible by the first map read once DONE reads Completed, so
@@ -952,6 +1094,7 @@ impl<'a> Pka<'a> {
             CC_PKA.memory_map(reg as usize).write(|w| w.0 = sram_addr(reg));
         }
         self.map = core::array::from_fn(|i| sram_addr(i as u8));
+        self.stale = false;
         // The reset discards anything queued, so nothing is left to wait for.
         // The SRAM content is preserved across this reset, so the defined-state guarantee from the session's start
         // applies.
@@ -1017,9 +1160,7 @@ impl<'a> Pka<'a> {
         out.dependent = self.read_reg(RS)[0];
 
         // A chain of dependent operations issued back to back, each reading the one before.
-        // `PKA_PIPE` reads Ready continuously here, so unless the write stalls until the engine can
-        // take it, a chain deeper than the pipe loses operations and the accumulator comes up
-        // short.
+        // A lost write leaves the accumulator short.
         self.load(R_A, a);
         self.load(ACC, a);
         for _ in 0..CHAIN {
@@ -1033,12 +1174,49 @@ impl<'a> Pka<'a> {
         out
     }
 
-    /// Every page accounted for exactly once, or the mirror has lost track of one
+    /// Time `ops`, up to eight of them, issued in order `rounds` times, with `now` as a free-running up-counter
+    #[cfg(feature = "probes")]
+    pub fn chain_probe(
+        &mut self,
+        ops: &[ChainOp],
+        rounds: u32,
+        issue: ChainIssue,
+        operands: [&[u32; OPERAND_WORDS]; 2],
+        now: impl Fn() -> u32,
+    ) -> ChainArm {
+        let [a, b] = operands;
+        for (reg, words) in [(chain::A, a), (chain::B, b), (chain::ACC, a), (chain::ZERO, &[0; 8])] {
+            self.load(reg, words);
+        }
+        let pack = |o: &ChainOp| opcode_word(o.op, LEN_OP, Operands::tagged(o.a, o.b, o.r, o.c));
+        let words: [u32; 8] = core::array::from_fn(|i| ops.get(i).map_or(0, pack));
+        let mut out = ChainArm::default();
+        let start = now();
+        if issue == ChainIssue::Driver {
+            for _ in 0..rounds {
+                for o in ops {
+                    self.queue(o.op, LEN_OP, o.a, o.b, o.r, o.c);
+                }
+            }
+        } else {
+            let waits = issue_chain(&words[..ops.len()], rounds, issue == ChainIssue::DoneLoop);
+            out.timed_out = waits.is_none();
+            out.waits = waits.unwrap_or(0);
+            self.pending = true;
+        }
+        self.barrier();
+        out.ticks = now().wrapping_sub(start);
+        out.timed_out |= timed_out();
+        out.result = self.read_reg(chain::ACC);
+        out
+    }
+
+    /// Whether the map assigns each page to exactly one register
     #[cfg(feature = "probes")]
     fn map_is_bijective(&self) -> bool {
         let mut seen = [false; 32];
-        for page in self.map {
-            let slot = (page / VREG_WORDS as u32) as usize;
+        for reg in 0..32 {
+            let slot = (self.at(reg) / VREG_WORDS as u32) as usize;
             if slot >= seen.len() || seen[slot] {
                 return false;
             }
@@ -1125,39 +1303,75 @@ impl<'a> Pka<'a> {
         }
     }
 
-    /// Write one opcode once the pipe has room, without waiting for it to finish.
+    /// Queue one operation without waiting for it to finish
+    #[inline(always)]
+    fn enqueue(&mut self, op: Opcode, len: u8, ops: Operands) {
+        let base = opcode_word(op, len, Operands { a: 0, b: 0, ..ops });
+        self.issue(base, ops.a, ops.b);
+    }
+
+    /// Write the opcode `base` with its operand registers once the pipe has room, without waiting for it to finish.
     ///
-    /// The wait is load-bearing: dropping it loses the write after a slow operation, and the ladder
-    /// comes out with `z2` zero from its first round.
+    /// The wait is required: without it the write after a slow operation is lost.
     ///
-    /// Runs from RAM, because this is once per field operation and everything algebraic is
-    /// issue-bound, so flash wait states here add to every algorithm's run time.
+    /// Runs from RAM and calls nothing in flash, because it runs once per field operation.
+    /// The destination is packed into `base` by the caller, so every argument fits in a register.
     #[cfg_attr(target_os = "none", unsafe(link_section = ".data.nrf_cc310.enqueue"))]
     #[allow(unsafe_code, reason = "the RAM placement takes an unsafe link_section")]
     #[inline(never)]
-    fn enqueue(&mut self, op: Opcode, len: u8, ops: Operands) {
-        if timed_out() {
+    fn issue(&mut self, base: u32, a: u8, b: u8) {
+        if timed_out() || !pipe_ready() {
             return;
         }
-        if !pipe_ready() {
-            return;
-        }
-        write_opcode(op, len, ops);
+        let mut word = nrf_pac::cc_pka::regs::Opcode(base);
+        word.set_reg_a(a);
+        word.set_reg_b(b);
+        CC_PKA.opcode().write_value(word);
         self.pending = true;
     }
 
-    /// Wait for everything queued and reread the map.
+    /// Write the opcodes of `steps` in order, each once the pipe has room, without waiting for the last to finish.
+    ///
+    /// Runs from RAM and calls into flash only on a timeout.
+    /// The engine runs one operation with another queued, so an add after a multiply is submitted while the multiply
+    /// runs, and the formulas alternate them where the operands allow.
+    #[cfg_attr(target_os = "none", unsafe(link_section = ".data.nrf_cc310.run"))]
+    #[allow(unsafe_code, reason = "the RAM placement takes an unsafe link_section")]
+    #[inline(never)]
+    pub(crate) fn run_steps(&mut self, steps: &[Step]) {
+        if timed_out() {
+            return;
+        }
+        let wait = pipe_wait();
+        let limit = if crate::fault::injected() { 0 } else { POLL_LIMIT };
+        self.pending = true;
+        let mut longest = 0;
+        for &Step(word) in steps {
+            let mut polls = 0;
+            while wait && (polls == limit || !CC_PKA.pka_pipe().read().status()) {
+                if polls == limit {
+                    crate::fault::latch(Engine::Pka);
+                    return;
+                }
+                polls += 1;
+            }
+            longest = longest.max(polls);
+            CC_PKA.opcode().write(|w| w.0 = word);
+        }
+        crate::fault::polled(Engine::Pka, longest);
+    }
+
+    /// Wait for everything queued and mark the map stale.
     /// DONE means completed *and* none waiting, so one level read covers a whole queue,
     /// which the swap rule for a single destination cannot.
+    /// The 32 entries are not reread here, since a load or a read needs only the entry of its register.
     fn barrier(&mut self) {
         if !self.pending {
             return;
         }
-        // The map is only read once DONE reads Completed, because a queue that never drained still has the
-        // engine writing entries, and the recovery rewrites them regardless.
-        if spin_until(|| CC_PKA.pka_done().read().status() == PkaDoneStatus::Completed) {
-            self.reread_map();
-        }
+        // A timeout leaves the map stale too, since the engine may still be writing entries until it is reset
+        spin_until(|| CC_PKA.pka_done().read().status() == PkaDoneStatus::Completed);
+        self.stale = true;
         self.pending = false;
     }
 
@@ -1202,11 +1416,17 @@ impl<'a> Pka<'a> {
         for (reg, entry) in self.map.iter_mut().enumerate() {
             *entry = map_addr(reg as u8);
         }
+        self.stale = false;
     }
 
-    /// Current page offset of a virtual register
+    /// Current page offset of a virtual register, read from the engine while `map` is stale.
+    /// Nothing may be queued, since the engine changes the map until DONE reads Completed.
     fn at(&self, reg: u8) -> u32 {
-        self.map[reg as usize]
+        if self.stale {
+            map_addr(reg)
+        } else {
+            self.map[reg as usize]
+        }
     }
 
     /// Read a virtual register through the auto-incrementing port, as many words as `out` holds, so

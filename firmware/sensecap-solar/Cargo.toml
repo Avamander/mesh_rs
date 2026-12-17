@@ -12,8 +12,11 @@ publish = false
 lora-phy = { path = "../../third_party/lora-phy" }
 
 [features]
-default = ["hwcrypto"]
+default = ["hwcrypto", "ed25519-comb", "sha512-unrolled"]
 hwcrypto = ["firmware-common/hwcrypto"]
+# Faster Ed25519 signing, dropped from `default` on a build short of flash
+ed25519-comb = ["firmware-common/ed25519-comb"]
+sha512-unrolled = ["firmware-common/sha512-unrolled"]
 firmware-debug = ["firmware-common/firmware-debug"]
 freq-sweep = ["firmware-common/freq-sweep"]
 

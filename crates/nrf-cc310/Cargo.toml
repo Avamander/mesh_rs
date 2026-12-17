@@ -10,6 +10,10 @@ description = "Driver for nRF52's CryptoCell CC310."
 [features]
 sha1 = []
 trng = []
+# 1.5 KB fixed-base table for Ed25519 signing and key derivation
+ed25519-comb = []
+# Faster SHA-512 rounds for Ed25519, in exchange for flash
+sha512-unrolled = ["sha512/unrolled"]
 probes = ["dep:num-bigint"]
 
 [dependencies]

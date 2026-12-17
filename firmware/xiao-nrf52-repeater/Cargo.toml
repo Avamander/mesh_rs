@@ -13,10 +13,13 @@ publish = false
 lora-phy = { path = "../../third_party/lora-phy" }
 
 [features]
-default = ["repeater", "hwcrypto"]
+default = ["repeater", "hwcrypto", "ed25519-comb", "sha512-unrolled"]
 # The repeater body and its run loop, off in a build that links only the board's pins under the SoftDevice
 repeater = ["mesh-core/repeater", "nrf52-common/repeater", "cortex-m/critical-section-single-core"]
 hwcrypto = ["firmware-common/hwcrypto"]
+# Faster Ed25519 signing, dropped from `default` on a build short of flash
+ed25519-comb = ["firmware-common/ed25519-comb"]
+sha512-unrolled = ["firmware-common/sha512-unrolled"]
 firmware-debug = ["firmware-common/firmware-debug"]
 freq-sweep = ["firmware-common/freq-sweep"]
 
