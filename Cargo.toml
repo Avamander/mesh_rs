@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/airoha", "crates/bq27220", "crates/casic", "crates/ch390", "crates/cw2217", "crates/firmware-build", "crates/firmware-common", "crates/lr11xx", "crates/lr20xx", "crates/mesh-companion-codec", "crates/mesh-core", "crates/mesh-lora-params", "crates/nmea", "crates/nrf-cc310", "crates/sha512", "crates/ssd1306"]
+members = ["crates/airoha", "crates/bq27220", "crates/casic", "crates/ch390", "crates/cw2217", "crates/firmware-build", "crates/firmware-common", "crates/lr11xx", "crates/lr20xx", "crates/mesh-companion-codec", "crates/mesh-core", "crates/mesh-lora-params", "crates/mesh-observer", "crates/nmea", "crates/nrf-cc310", "crates/sha512", "crates/ssd1306"]
 exclude = [
     "crates/esp-common",
     "crates/nrf52-common",

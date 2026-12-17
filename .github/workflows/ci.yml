@@ -34,6 +34,13 @@ jobs:
       - name: test
         run: cargo test --workspace
 
+      # Check mesh-observer's optional MQTT and WebSocket features (off in workspace defaults)
+      - name: clippy (mesh-observer features)
+        run: cargo clippy -p mesh-observer --all-targets --features ws --no-deps -- -D warnings
+
+      - name: test (mesh-observer features)
+        run: cargo test -p mesh-observer --features ws
+
       # Verify mesh-core compiles without std so a std-only dependency fails here instead of in firmware builds
       - name: nostd-guard
         run: cargo build -p mesh-core --no-default-features --features meshcore --target thumbv7em-none-eabihf

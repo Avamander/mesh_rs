@@ -1,0 +1,26 @@
+[package]
+name = "mesh-observer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "MeshCore observer feed: topic templates, status, packet and neighbours JSON, and a publish-only MQTT client."
+
+[features]
+default = []
+mqtt = ["dep:embedded-io-async"]
+ws = ["mqtt", "dep:sha1"]
+
+[dependencies]
+sha1 = { version = "0.10", default-features = false, optional = true }
+mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore"] }
+heapless = "0.9"
+embedded-io-async = { version = "0.7", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+embassy-futures = { workspace = true }
+
+[lints]
+workspace = true
