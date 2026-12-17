@@ -376,7 +376,7 @@ pub async fn panel_task(
     cmds: CompanionCmdSender,
 ) {
     let oled = Oled::new(panel, VextRail(vext));
-    let button = OneButton::with_sleep_gate(button, SleepGate::new());
+    let button = OneButton::with_sleep_gate(button, SleepGate::light_sleep());
     status_panel::run(oled, button, &POLICY, info, cmds, status_panel::NoHooks).await
 }
 
@@ -405,7 +405,7 @@ pub async fn room_panel_task(
     let mut last_active = Instant::now();
     let mut shown = Light::Lit;
     let mut seen_ts = newest_post_ts(state);
-    let mut gate = SleepGate::new();
+    let mut gate = SleepGate::light_sleep();
     let _ = panel.set_contrast(LIT_CONTRAST).await;
     render_room(&mut panel, page, &info, state).await;
 

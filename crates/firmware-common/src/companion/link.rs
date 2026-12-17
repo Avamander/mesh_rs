@@ -139,7 +139,7 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
     let mut deframer = Deframer::new(SYNC_TO_NODE);
     let mut buf = [0u8; 64];
     // Use a sleep-gate subscription to suspend the console driver when sleep is allowed
-    let mut gate = crate::power::SleepGate::new();
+    let mut gate = crate::power::SleepGate::light_sleep();
     // The driver opens its session on the first frame, not on attach, so a bus that is always up
     // (USB-Serial-JTAG) counts no live session while no host program has it open.
     loop {

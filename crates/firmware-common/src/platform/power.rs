@@ -136,12 +136,26 @@ const SLEEP_WATCHERS: usize = 14;
 /// A `Watch`, not a `Signal`, since several tasks follow it and a signal holds one waiter.
 static MAY_SLEEP: Watch<CriticalSectionRawMutex, bool, SLEEP_WATCHERS> = Watch::new();
 
+/// Maximum number of tasks that can subscribe to [`MAY_LIGHT_SLEEP`]: the wake-lock, console link, touch, GNSS and
+/// status panel tasks.
+const LIGHT_SLEEP_WATCHERS: usize = 6;
+/// Last published [`may_light_sleep`] result
+static MAY_LIGHT_SLEEP: Watch<CriticalSectionRawMutex, bool, LIGHT_SLEEP_WATCHERS> = Watch::new();
+/// Whether the chip has a light sleep that Battery mode uses
+static BATTERY_LIGHT_SLEEP: AtomicBool = AtomicBool::new(false);
+
 /// Panel hooks used by the power loop.
 /// Install once at boot with [`install`]. Every method defaults to a node with no panel.
 pub trait PowerHooks: Sync {
     /// Whether the panel is lit, which keeps the clocks a deeper idle would stop
     fn screen_lit(&self) -> bool {
         false
+    }
+
+    /// Whether the panel needs running clocks in Battery mode.
+    /// False for a panel that displays its image without them, such as an e-ink panel with no light.
+    fn panel_needs_clocks(&self) -> bool {
+        self.screen_lit()
     }
 
     /// Called for each operator power setting change.
@@ -219,27 +233,80 @@ pub fn may_sleep() -> bool {
         && !hooks().screen_lit()
 }
 
-/// Publish the current sleep eligibility to waiting tasks whenever an input changes
+/// Set whether the chip has a light sleep that Battery mode uses, once at boot.
+/// Every input then has to wake the MCU or hold it awake.
+pub fn set_battery_light_sleep(allowed: bool) {
+    BATTERY_LIGHT_SLEEP.store(allowed, Ordering::Relaxed);
+    WAKE.signal(());
+}
+
+/// Whether the node is in Battery mode on a chip that light-sleeps there
+#[must_use]
+pub fn battery_light_sleep() -> bool {
+    mode() == PowerMode::Battery && BATTERY_LIGHT_SLEEP.load(Ordering::Relaxed)
+}
+
+/// Whether `mode` permits MCU light sleep on this chip
+#[must_use]
+pub fn light_sleep_in(mode: PowerMode) -> bool {
+    match mode {
+        PowerMode::SleepListen => true,
+        PowerMode::Battery => BATTERY_LIGHT_SLEEP.load(Ordering::Relaxed),
+        PowerMode::Full => false,
+    }
+}
+
+/// Whether the MCU may light-sleep between events: whenever [`may_sleep`] allows it, and in Battery mode where
+/// [`set_battery_light_sleep`] allows it.
+/// Battery mode has the console and receiver conditions of [`may_sleep`], and also requires no USB host and a panel
+/// that needs no running clocks.
+#[must_use]
+pub fn may_light_sleep() -> bool {
+    may_sleep()
+        || (battery_light_sleep()
+            && console_idle()
+            && !usb_host_attached()
+            && !GNSS_WINDOW.load(Ordering::Relaxed)
+            && !GNSS_SUPPLY_HOLD.load(Ordering::Relaxed)
+            && !hooks().panel_needs_clocks())
+}
+
+/// Publish the current [`may_sleep`] and [`may_light_sleep`] results to waiting tasks whenever an input changes
 #[doc(hidden)]
 pub fn publish_may_sleep() {
     let may = may_sleep();
     if MAY_SLEEP.try_get() != Some(may) {
         MAY_SLEEP.sender().send(may);
     }
+    let may = may_light_sleep();
+    if MAY_LIGHT_SLEEP.try_get() != Some(may) {
+        MAY_LIGHT_SLEEP.sender().send(may);
+    }
+    update_cpu_speed();
 }
 
-/// Receiver for [`may_sleep`] changes, for tasks that wait on sleep eligibility rather than
+/// Receiver for [`may_sleep`] or [`may_light_sleep`] changes, for tasks that wait on sleep eligibility rather than
 /// polling it each pass.
 pub struct SleepGate(Option<DynReceiver<'static, bool>>);
 
 impl SleepGate {
-    /// The gate for one task.
+    /// The [`may_sleep`] gate for one task.
     /// Past [`SLEEP_WATCHERS`] the task continues without waiting rather than blocking,
     /// which only draws power.
     #[must_use]
     pub fn new() -> SleepGate {
         publish_may_sleep();
-        let receiver = MAY_SLEEP.dyn_receiver();
+        SleepGate::over(MAY_SLEEP.dyn_receiver())
+    }
+
+    /// The [`may_light_sleep`] gate for one task, for the wake lock and drivers that hold one for their lifetime
+    #[must_use]
+    pub fn light_sleep() -> SleepGate {
+        publish_may_sleep();
+        SleepGate::over(MAY_LIGHT_SLEEP.dyn_receiver())
+    }
+
+    fn over(receiver: Option<DynReceiver<'static, bool>>) -> SleepGate {
         if receiver.is_none() {
             defmt::error!("power: no sleep-gate slot left, this task will not wait");
         }
@@ -353,6 +420,113 @@ pub fn hold_awake() -> Awake {
     Awake(())
 }
 
+/// Number of active [`LongAwake`] guards
+static LONG_AWAKE_HOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// An [`Awake`] held for minutes or longer, such as for an associated Wi-Fi controller or an open receiver port.
+/// The CPU runs slow under it in Battery mode, since the MCU cannot light-sleep.
+#[must_use = "clocks are only held until the guard is dropped"]
+pub struct LongAwake(#[allow(dead_code, reason = "held for its drop")] Awake);
+
+impl Drop for LongAwake {
+    fn drop(&mut self) {
+        if LONG_AWAKE_HOLDERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            update_cpu_speed();
+        }
+    }
+}
+
+/// Hold the MCU's clocks up for minutes or longer, until the guard is dropped
+#[must_use = "clocks are only held until the guard is dropped"]
+pub fn hold_awake_long() -> LongAwake {
+    let awake = LongAwake(hold_awake());
+    if LONG_AWAKE_HOLDERS.fetch_add(1, Ordering::Relaxed) == 0 {
+        update_cpu_speed();
+    }
+    awake
+}
+
+/// Seconds after the last input for which the CPU runs at full speed behind a lit panel that needs no running clocks
+const PANEL_BUSY_SECS: u32 = 30;
+
+/// CPU clock switch, registered by a chip crate that has one. `true` requests full speed
+static CPU_SPEED_HOOK: BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>> =
+    BlockingMutex::new(Cell::new(None));
+/// Whether the board runs the CPU slow except under a [`CpuHold`] or [`LinkHold`]
+static SLOW_CPU_BOARD: AtomicBool = AtomicBool::new(false);
+/// Number of active [`CpuHold`] guards
+static CPU_HOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// Register the CPU clock switch, once at boot
+pub fn register_cpu_speed_hook(set_full: fn(bool)) {
+    CPU_SPEED_HOOK.lock(|hook| hook.set(Some(set_full)));
+}
+
+/// Run the CPU slow in every power mode, for a headless board that reports Full on any supply
+pub fn declare_slow_cpu() {
+    SLOW_CPU_BOARD.store(true, Ordering::Relaxed);
+    update_cpu_speed();
+}
+
+/// Guard that runs the CPU at full speed until dropped
+#[must_use = "the speed is only held until the guard is dropped"]
+pub struct CpuHold(());
+
+impl Drop for CpuHold {
+    fn drop(&mut self) {
+        if CPU_HOLDERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            update_cpu_speed();
+        }
+    }
+}
+
+/// Run the CPU at full speed until the guard is dropped. Counted, so several holders nest
+#[must_use = "the speed is only held until the guard is dropped"]
+pub fn hold_cpu_speed() -> CpuHold {
+    if CPU_HOLDERS.fetch_add(1, Ordering::Relaxed) == 0 {
+        update_cpu_speed();
+    }
+    CpuHold(())
+}
+
+/// Whether the CPU is to run at full speed.
+/// A node that can light-sleep between events runs at full speed, since it then returns to sleep sooner.
+fn full_cpu_speed() -> bool {
+    if CPU_HOLDERS.load(Ordering::Relaxed) > 0 || link_hold_taken() {
+        return true;
+    }
+    if SLOW_CPU_BOARD.load(Ordering::Relaxed) {
+        return false;
+    }
+    mode() == PowerMode::Full
+        || hooks().panel_needs_clocks()
+        || panel_busy_countdown_secs().is_some()
+        || (may_light_sleep() && LONG_AWAKE_HOLDERS.load(Ordering::Relaxed) == 0)
+}
+
+/// Seconds until a lit panel that needs no running clocks stops requiring full CPU speed, `None` when it does not
+fn panel_busy_countdown_secs() -> Option<u32> {
+    if mode() == PowerMode::Full || !hooks().screen_lit() || hooks().panel_needs_clocks() {
+        return None;
+    }
+    PANEL_BUSY_SECS.checked_sub(idle().secs).filter(|&secs| secs > 0)
+}
+
+/// Apply [`full_cpu_speed`] through the registered clock switch.
+/// The decision is read again after each switch, so the last of several concurrent callers applies the current one.
+fn update_cpu_speed() {
+    let Some(set_full) = CPU_SPEED_HOOK.lock(Cell::get) else {
+        return;
+    };
+    loop {
+        let full = full_cpu_speed();
+        set_full(full);
+        if full_cpu_speed() == full {
+            return;
+        }
+    }
+}
+
 /// Number of active [`LinkHold`] guards
 static LINK_HOLDERS: AtomicU32 = AtomicU32::new(0);
 
@@ -370,6 +544,7 @@ impl Drop for LinkHold {
     fn drop(&mut self) {
         // Wake the power loop on the last release to re-run the hold and power-save decisions
         if LINK_HOLDERS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            update_cpu_speed();
             WAKE.signal(());
         }
     }
@@ -379,6 +554,7 @@ impl Drop for LinkHold {
 #[must_use = "the link is only held until the guard is dropped"]
 pub fn hold_link() -> LinkHold {
     if LINK_HOLDERS.fetch_add(1, Ordering::Relaxed) == 0 {
+        update_cpu_speed();
         WAKE.signal(());
     }
     LinkHold(())
@@ -652,9 +828,11 @@ pub fn supply_sense() -> SupplySense {
 }
 
 /// Update USB host presence from the frame sampler.
-/// An attached host prevents the USB console from suspending.
+/// An attached host prevents the USB console from suspending and the MCU from light sleep in Battery mode.
 pub fn note_usb_host(attached: bool) {
-    USB_HOST.store(attached, Ordering::Relaxed);
+    if USB_HOST.swap(attached, Ordering::Relaxed) != attached {
+        publish_may_sleep();
+    }
 }
 
 /// Whether a USB host is on the console's bus right now
@@ -783,18 +961,15 @@ pub fn console_idle() -> bool {
 }
 
 /// Seconds until the console idle timeout expires.
-/// Return `None` outside SleepListen mode or after the timeout has expired.
+/// Return `None` in a mode without MCU light sleep or after the timeout has expired.
 #[must_use]
 pub fn console_countdown_secs() -> Option<u32> {
     console_countdown_at(mode(), console_quiet_secs())
 }
 
-/// Calculate the remaining console idle timeout for the current power mode
-const fn console_countdown_at(mode: PowerMode, quiet_secs: u32) -> Option<u32> {
-    match mode {
-        PowerMode::SleepListen if quiet_secs < CONSOLE_IDLE_SECS => Some(CONSOLE_IDLE_SECS - quiet_secs),
-        _ => None,
-    }
+/// Remaining console idle timeout in `mode`, `None` where `mode` does not permit MCU light sleep
+fn console_countdown_at(mode: PowerMode, quiet_secs: u32) -> Option<u32> {
+    (light_sleep_in(mode) && quiet_secs < CONSOLE_IDLE_SECS).then(|| CONSOLE_IDLE_SECS - quiet_secs)
 }
 
 /// Uptime in seconds, saturating rather than wrapping at the 136-year mark
@@ -1277,6 +1452,7 @@ pub async fn power_loop(channels: PowerChannels) -> ! {
             idle_countdown_secs(policy, source, idle),
             wifi_hold_countdown_secs(want, idle.secs),
             console_countdown_at(want, console_quiet_secs()),
+            panel_busy_countdown_secs(),
         ]
         .into_iter()
         .flatten()
@@ -1584,6 +1760,8 @@ pub(crate) fn reset_for_test() {
     SUPPLY_SENSE.store(SupplySense::Sensed.as_u8(), Ordering::Relaxed);
     USB_HOST.store(false, Ordering::Relaxed);
     CONSOLE_SUSPENDED.store(false, Ordering::Relaxed);
+    BATTERY_LIGHT_SLEEP.store(false, Ordering::Relaxed);
+    SLOW_CPU_BOARD.store(false, Ordering::Relaxed);
     WAKE.reset();
     CHANGED.iter().for_each(Signal::reset);
     ADV_CHANGED.reset();

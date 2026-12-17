@@ -37,6 +37,9 @@ tcp-companion = ["net"]
 hwcrypto-cc310 = ["dep:nrf-cc310"]
 
 hwcrypto = ["hwcrypto-cc310", "mesh-core/crypto-hw-only"]
+# Faster Ed25519 signing on the CC310 in exchange for flash, described in `nrf-cc310`
+ed25519-comb = ["nrf-cc310?/ed25519-comb"]
+sha512-unrolled = ["nrf-cc310?/sha512-unrolled"]
 
 [lib]
 test = false

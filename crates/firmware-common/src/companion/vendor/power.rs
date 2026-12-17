@@ -89,7 +89,7 @@ pub(super) fn power_saving(on: Option<bool>) {
 fn power_saving_report(sense: crate::power::SupplySense) {
     use core::fmt::Write;
 
-    use crate::power::{self, PowerMode, PowerPolicy};
+    use crate::power::{self, PowerPolicy};
 
     let policy = power::power_policy();
     let mut line = LogLine::new();
@@ -105,7 +105,7 @@ fn power_saving_report(sense: crate::power::SupplySense) {
         line: &mut line,
         any: false,
     };
-    if power::mode() != PowerMode::SleepListen {
+    if !power::light_sleep_in(power::mode()) {
         blockers.add(format_args!("not sleep-listening"));
     }
     super::hook().sleep_blockers(&mut blockers);

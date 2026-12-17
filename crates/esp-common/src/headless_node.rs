@@ -622,6 +622,7 @@ where
     // Declare `Unsensed` because the board lacks charger status sensing, so `powersaving on` selects `SleepListen`
     // instead of `Auto`.
     firmware_common::power::declare_supply(firmware_common::power::SupplySense::Unsensed);
+    firmware_common::power::declare_slow_cpu();
     firmware_common::power::power_loop(firmware_common::power::PowerChannels::default()).await
 }
 
