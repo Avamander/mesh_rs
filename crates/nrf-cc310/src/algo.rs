@@ -3,11 +3,12 @@
 //! The conditional swap exchanges register *indices* on the CPU, so the engine receives the same
 //! operation sequence regardless of the key bits.
 
+use core::hint::black_box;
+
 use nrf_pac::cc_pka::vals::Opcode;
 
 use crate::ctl::Cc310;
-use crate::pka::P25519_MINUS_2;
-use crate::pka::{LEN_OP, Modulus, OPERAND_WORDS, P25519, Pka};
+use crate::pka::{LEN_OP, Modulus, OPERAND_WORDS, P25519, Pka, Step};
 
 /// Field operations required by the algorithms, over virtual-register indices
 pub(crate) trait FieldOps {
@@ -18,6 +19,8 @@ pub(crate) trait FieldOps {
     fn mul(&mut self, a: u8, b: u8, r: u8);
     /// r = a*b + c
     fn mla(&mut self, a: u8, b: u8, c: u8, r: u8);
+    /// Run `steps` in order
+    fn run(&mut self, steps: &[Step]);
     /// r = a^e, e a full-width register operand
     fn exp(&mut self, a: u8, e: u8, r: u8);
     /// r = 1/a mod n by the engine's GCD, in a third of the Fermat exponentiation's time.
@@ -52,6 +55,9 @@ impl FieldOps for Pka<'_> {
     #[inline]
     fn mla(&mut self, a: u8, b: u8, c: u8, r: u8) {
         self.queue(Opcode::ModMlac, LEN_OP, a, b, r, c);
+    }
+    fn run(&mut self, steps: &[Step]) {
+        self.run_steps(steps);
     }
     // The microcoded set never shares a pipeline: `exec` barriers first and polls to completion
     fn exp(&mut self, a: u8, e: u8, r: u8) {
@@ -111,10 +117,88 @@ pub fn x25519(cc: &mut Cc310, scalar: &[u8; 32], peer_u: &[u8; 32]) -> [u8; 32] 
 
 /// Swap two register indices when `swap` is 1, branch-free
 fn cswap(swap: u8, a: &mut u8, b: &mut u8) {
-    let mask = swap.wrapping_neg();
+    let mask = select_mask(swap);
     let t = mask & (*a ^ *b);
     *a ^= t;
     *b ^= t;
+}
+
+/// Run `steps` one operation at a time, for an implementation that does not submit packed opcodes
+#[cfg(any(test, feature = "probes"))]
+pub(crate) fn run_each<F: FieldOps>(f: &mut F, steps: &[Step]) {
+    for step in steps {
+        let (op, [a, b, c, r]) = step.unpack();
+        match op {
+            Opcode::ModAddInc => f.add(a, b, r),
+            Opcode::ModSubDecNeg => f.sub(a, b, r),
+            Opcode::ModMul => f.mul(a, b, r),
+            Opcode::ModMlac => f.mla(a, b, c, r),
+            _ => unreachable!("not a step opcode"),
+        }
+    }
+}
+
+/// All ones if `bit` is 1, all zeros if it is 0.
+/// The compiler could branch on a mask known to be one of the two, so its range is hidden.
+#[inline(always)]
+pub(crate) fn select_mask(bit: u8) -> u8 {
+    black_box(bit.wrapping_neg())
+}
+
+/// Register `yes` if `set`, else `no`, without branching
+pub(crate) fn pick(set: bool, yes: u8, no: u8) -> u8 {
+    no ^ (select_mask(u8::from(set)) & (yes ^ no))
+}
+
+/// r = a^(2^n)
+fn square_times<F: FieldOps>(f: &mut F, a: u8, n: u32, r: u8) {
+    f.mul(a, a, r);
+    for _ in 1..n {
+        f.mul(r, r, r);
+    }
+}
+
+/// r = a^(2^250 - 1) and `tmp[0]` = a^11, by one fixed sequence of 249 squarings and 10 multiplies.
+/// `a`, `r` and `tmp` are five different registers.
+fn pow_2_250_minus_1<F: FieldOps>(f: &mut F, a: u8, r: u8, tmp: [u8; 3]) {
+    let [a11, b, c] = tmp;
+    f.mul(a, a, a11); // a^2
+    square_times(f, a11, 2, b); // a^8
+    f.mul(a, b, b); // a^9
+    f.mul(a11, b, a11);
+    f.mul(a11, a11, r); // a^22
+    f.mul(r, b, b); // 2^5 - 1
+    square_times(f, b, 5, r);
+    f.mul(r, b, b); // 2^10 - 1
+    square_times(f, b, 10, r);
+    f.mul(r, b, c); // 2^20 - 1
+    square_times(f, c, 20, r);
+    f.mul(r, c, r); // 2^40 - 1
+    square_times(f, r, 10, r);
+    f.mul(r, b, b); // 2^50 - 1
+    square_times(f, b, 50, r);
+    f.mul(r, b, c); // 2^100 - 1
+    square_times(f, c, 100, r);
+    f.mul(r, c, r); // 2^200 - 1
+    square_times(f, r, 50, r);
+    f.mul(r, b, r);
+}
+
+/// r = a^(p - 2) = 1/a mod p = 2^255 - 19, or 0 for a = 0.
+/// The operation sequence is the same for every `a`, so `a` may be secret.
+/// `a`, `r` and `tmp` are five different registers.
+pub(crate) fn invert_p25519<F: FieldOps>(f: &mut F, a: u8, r: u8, tmp: [u8; 3]) {
+    pow_2_250_minus_1(f, a, r, tmp);
+    square_times(f, r, 5, r);
+    f.mul(r, tmp[0], r);
+}
+
+/// r = a^((p - 5) / 8) mod p = 2^255 - 19, the exponentiation of a square root.
+/// `a`, `r` and `tmp` are five different registers.
+pub(crate) fn pow_p25519_root<F: FieldOps>(f: &mut F, a: u8, r: u8, tmp: [u8; 3]) {
+    pow_2_250_minus_1(f, a, r, tmp);
+    square_times(f, r, 2, r);
+    f.mul(r, a, r);
 }
 
 /// The clamp, setup and first `rounds` iterations of the ladder loop, returning the current
@@ -147,23 +231,25 @@ fn ladder_rounds<F: FieldOps>(f: &mut F, scalar: &[u8; 32], peer_u: &[u8; 32], r
         cswap(swap, &mut z2, &mut z3);
         swap = bit;
 
-        f.add(x2, z2, TA); // A = x2 + z2
-        f.sub(x2, z2, TB); // B = x2 - z2
-        f.add(x3, z3, TC); // C = x3 + z3
-        f.sub(x3, z3, TD); // D = x3 - z3
-        f.mul(TD, TA, TDA); // DA
-        f.mul(TC, TB, TCB); // CB
-        f.mul(TA, TA, TAA); // AA
-        f.mul(TB, TB, TBB); // BB
-        f.sub(TAA, TBB, TE); // E = AA - BB
-        f.mul(TAA, TBB, x2); // x2 = AA * BB
-        f.mla(A24, TE, TAA, TF); // AA + a24 * E
-        f.mul(TE, TF, z2); // z2 = E * (AA + a24 * E)
-        f.add(TDA, TCB, TG);
-        f.mul(TG, TG, x3); // x3 = (DA + CB)^2
-        f.sub(TDA, TCB, TH);
-        f.mul(TH, TH, TI); // (DA - CB)^2
-        f.mul(TI, X1, z3); // z3 = x1 * (DA - CB)^2
+        f.run(&[
+            Step::add(x2, z2, TA), // A = x2 + z2
+            Step::sub(x2, z2, TB), // B = x2 - z2
+            Step::mul(TA, TA, TAA), // AA
+            Step::add(x3, z3, TC), // C = x3 + z3
+            Step::mul(TB, TB, TBB), // BB
+            Step::sub(x3, z3, TD), // D = x3 - z3
+            Step::mul(TD, TA, TDA), // DA
+            Step::sub(TAA, TBB, TE), // E = AA - BB
+            Step::mul(TC, TB, TCB), // CB
+            Step::add(TDA, TCB, TG),
+            Step::mul(TG, TG, x3), // x3 = (DA + CB)^2
+            Step::sub(TDA, TCB, TH),
+            Step::mul(TH, TH, TI), // (DA - CB)^2
+            Step::mul(TAA, TBB, x2), // x2 = AA * BB
+            Step::mla(A24, TE, TAA, TF), // AA + a24 * E
+            Step::mul(TE, TF, z2), // z2 = E * (AA + a24 * E)
+            Step::mul(TI, X1, z3), // z3 = x1 * (DA - CB)^2
+        ]);
     }
     (x2, z2, x3, z3, swap)
 }
@@ -175,8 +261,7 @@ pub(crate) fn ladder<F: FieldOps>(f: &mut F, scalar: &[u8; 32], peer_u: &[u8; 32
 
     // u = x2 / z2 by Fermat inversion.
     // A low-order input has z2 = 0, and 0^(p-2) is 0, so the output is all-zero.
-    f.load(TCB, &P25519_MINUS_2);
-    f.exp(z2, TCB, TA);
+    invert_p25519(f, z2, TA, [TB, TC, TD]);
     f.mul(x2, TA, TG);
     le_from_words(&f.read(TG))
 }

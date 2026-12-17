@@ -5,8 +5,8 @@
 
 use num_bigint::BigUint;
 
-use crate::algo::FieldOps;
-use crate::pka::{Modulus, OPERAND_WORDS};
+use crate::algo::{FieldOps, run_each};
+use crate::pka::{Modulus, OPERAND_WORDS, Step};
 
 pub struct Model {
     regs: [BigUint; 32],
@@ -40,6 +40,9 @@ impl FieldOps for Model {
     }
     fn mla(&mut self, a: u8, b: u8, c: u8, r: u8) {
         self.regs[r as usize] = (&self.regs[a as usize] * &self.regs[b as usize] + &self.regs[c as usize]) % &self.n;
+    }
+    fn run(&mut self, steps: &[Step]) {
+        run_each(self, steps);
     }
     fn exp(&mut self, a: u8, e: u8, r: u8) {
         self.regs[r as usize] = self.regs[a as usize].modpow(&self.regs[e as usize], &self.n);

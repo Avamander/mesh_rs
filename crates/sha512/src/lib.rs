@@ -1,4 +1,5 @@
-//! SHA-512 (FIPS 180-4) with the 80 rounds rolled into a loop, trading throughput for flash
+//! SHA-512 (FIPS 180-4) with the 80 rounds rolled into a loop, trading throughput for flash.
+//! The `unrolled` feature unrolls eight rounds for throughput.
 
 #![no_std]
 
@@ -181,7 +182,55 @@ impl Default for Sha512 {
     }
 }
 
+/// One compression over a 128-byte block, eight rounds per iteration.
+/// The message schedule is computed in place, 16 words at a time.
+#[cfg(feature = "unrolled")]
+fn compress(state: &mut [u64; 8], block: &[u8; 128]) {
+    let mut w = [0u64; 16];
+    for (word, chunk) in w.iter_mut().zip(block.as_chunks::<8>().0) {
+        *word = u64::from_be_bytes(*chunk);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    // The variables rotate by name, so no values move between rounds
+    macro_rules! round {
+        ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $k:expr, $w:expr) => {
+            let s1 = $e.rotate_right(14) ^ $e.rotate_right(18) ^ $e.rotate_right(41);
+            let t1 = $h
+                .wrapping_add(s1)
+                .wrapping_add($g ^ ($e & ($f ^ $g)))
+                .wrapping_add($k)
+                .wrapping_add($w);
+            let s0 = $a.rotate_right(28) ^ $a.rotate_right(34) ^ $a.rotate_right(39);
+            $d = $d.wrapping_add(t1);
+            $h = t1.wrapping_add(s0).wrapping_add(($a & $b) | ($c & ($a | $b)));
+        };
+    }
+    for (i, k) in K.as_chunks::<8>().0.iter().enumerate() {
+        if i >= 2 && i % 2 == 0 {
+            for j in 0..16 {
+                let (x, y) = (w[(j + 1) % 16], w[(j + 14) % 16]);
+                let s0 = x.rotate_right(1) ^ x.rotate_right(8) ^ (x >> 7);
+                let s1 = y.rotate_right(19) ^ y.rotate_right(61) ^ (y >> 6);
+                w[j] = w[j].wrapping_add(s0).wrapping_add(w[(j + 9) % 16]).wrapping_add(s1);
+            }
+        }
+        let v = &w.as_chunks::<8>().0[i % 2];
+        round!(a, b, c, d, e, f, g, h, k[0], v[0]);
+        round!(h, a, b, c, d, e, f, g, k[1], v[1]);
+        round!(g, h, a, b, c, d, e, f, k[2], v[2]);
+        round!(f, g, h, a, b, c, d, e, k[3], v[3]);
+        round!(e, f, g, h, a, b, c, d, k[4], v[4]);
+        round!(d, e, f, g, h, a, b, c, k[5], v[5]);
+        round!(c, d, e, f, g, h, a, b, k[6], v[6]);
+        round!(b, c, d, e, f, g, h, a, k[7], v[7]);
+    }
+    for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+        *s = s.wrapping_add(v);
+    }
+}
+
 /// One compression over a 128-byte block
+#[cfg(not(feature = "unrolled"))]
 fn compress(state: &mut [u64; 8], block: &[u8; 128]) {
     let mut w = [0u64; 80];
     for (word, chunk) in w.iter_mut().zip(block.as_chunks::<8>().0) {

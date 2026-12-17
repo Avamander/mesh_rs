@@ -175,6 +175,40 @@ fn invalid_points_rejected() {
     }
 }
 
+/// Signatures that satisfy the verification equation with a small-order `R`, which only the order test rejects.
+/// The key is `[a]B + T` for each torsion point T, so with `s = k a` the recomputed `R` is `-[k]T`.
+#[test]
+fn small_order_r_rejected() {
+    use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+
+    let a = Scalar::from(0x1234_5678_9ABC_DEFFu64);
+    let mut forged = 0;
+    for torsion in EIGHT_TORSION {
+        let key = a * ED25519_BASEPOINT_POINT + torsion;
+        let pubkey = key.compress().to_bytes();
+        for n in 0..8u8 {
+            let msg = [n; 4];
+            for candidate in EIGHT_TORSION {
+                let mut sig = [0u8; 64];
+                sig[..32].copy_from_slice(candidate.compress().as_bytes());
+                let mut hasher = Sha512::new();
+                hasher.update(&sig[..32]);
+                hasher.update(pubkey);
+                hasher.update(msg);
+                let mut hash = [0u8; 64];
+                hash.copy_from_slice(&hasher.finalize());
+                let k = Scalar::from_bytes_mod_order_wide(&hash);
+                let s = k * a;
+                sig[32..].copy_from_slice(s.as_bytes());
+                forged += usize::from(s * ED25519_BASEPOINT_POINT - k * key == candidate);
+                agree(&pubkey, &msg, &sig, "small-order R");
+                assert_eq!(model_verify(&pubkey, &msg, &sig), Err(VerifyError::BadSignature));
+            }
+        }
+    }
+    assert!(forged > 0, "no case satisfied the equation");
+}
+
 /// The joint sparse form rebuilds both scalars exactly from signed columns, at the halved density
 /// the pass's addition count is sized for.
 #[test]
@@ -230,7 +264,6 @@ fn constants_match_definitions() {
     );
     assert_eq!(of(&consts::EDWARDS_D2), (&d * 2u8) % &p);
     assert_eq!((of(&consts::SQRT_M1)).modpow(&BigUint::from(2u8), &p), &p - 1u8);
-    assert_eq!(of(&consts::P_MINUS_5_DIV_8), (&p - 5u8) / 8u8);
     assert_eq!(of(&crate::pka::P25519_MINUS_2), &p - 2u8);
     assert_eq!(of(&consts::TWO_256_MOD_L), (BigUint::from(1u8) << 256) % &l);
     // The basepoint is on the curve and its extended coordinate is the product

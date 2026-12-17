@@ -6,27 +6,34 @@
 //! Its double-scalar pass uses joint sparse form over a four-entry cached table.
 //! Negating a cached point only relabels registers, so it uses the same addition.
 //! The fixed-base multiplication used for signing and key derivation has a
-//! secret scalar, so it avoids recoding and uses one operation sequence for every scalar.
+//! secret scalar, so it uses one operation sequence for every scalar.
+//! The `ed25519-comb` feature shortens it with a precomputed table.
 //! Projective Z is inverted by exponentiation rather than the GCD.
 //!
-//! Acceptance follows strict RFC 8032 rules: `s` is canonical and below the group order, `R` and the
-//! public key both decompress, neither has small order, and the recomputed `R` is compared as an
+//! Acceptance follows strict RFC 8032 rules: `s` is canonical and below the group order, the public
+//! key decompresses, neither it nor `R` has small order, and the recomputed `R` is compared as an
 //! encoding.
-//! A non-canonical y is still decompressed as its residue mod p, matching the software path.
+//! The comparison only accepts the canonical encoding of a point, so `R` itself is not decompressed.
+//! A non-canonical y of the key is decompressed as its residue mod p, matching the software path.
 
 use sha512::Sha512;
 
-use crate::algo::{FieldOps, le_from_words, words_from_le};
+use crate::algo::{FieldOps, invert_p25519, le_from_words, pick, pow_p25519_root, words_from_le};
 use crate::ctl::Cc310;
-use crate::pka::{ED25519_ORDER, P25519, P25519_MINUS_2};
+use crate::pka::{ED25519_ORDER, P25519, Step};
+
+#[cfg(feature = "ed25519-comb")]
+mod comb;
+#[cfg(feature = "ed25519-comb")]
+mod comb_table;
 
 /// Reason a signature was rejected, distinguishing an invalid public-key point from a bad signature
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
     /// The public key is not a curve point
     BadKey,
-    /// The signature does not verify: malleable `s`, undecodable `R`, a small-order input, or a
-    /// recomputed `R` that does not match.
+    /// The signature does not verify: malleable `s`, a small-order input, or a recomputed `R` that does not match,
+    /// which includes an `R` that is not a point.
     BadSignature,
 }
 
@@ -54,17 +61,6 @@ pub(crate) mod consts {
         0x198E_80F2,
         0x56DF_FCE7,
         0x2406_D9DC,
-    ];
-    /// (p-5)/8 = 2^252 - 3, the decompression square-root exponent
-    pub const P_MINUS_5_DIV_8: [u32; 8] = [
-        0xFFFF_FFFD,
-        0xFFFF_FFFF,
-        0xFFFF_FFFF,
-        0xFFFF_FFFF,
-        0xFFFF_FFFF,
-        0xFFFF_FFFF,
-        0xFFFF_FFFF,
-        0x0FFF_FFFF,
     ];
     /// sqrt(-1) = 2^((p-1)/4) mod p, the square-root sign correction
     pub const SQRT_M1: [u32; 8] = [
@@ -128,8 +124,6 @@ pub(crate) mod consts {
 // Table points are stored cached as (Y-X, Y+X, 2d*T, Z), the only form the addition reads,
 // and the two decompressed entries have Z = 1, so both share the ONE register.
 // Two constants, the accumulator, four table entries and eight field temporaries fill all 28 exactly.
-// Register 11 has a second role, the Fermat exponent of a secret point's compression,
-// which only a fixed-base multiplication reaches and which builds no table entry there.
 const ZERO: u8 = 2;
 const ONE: u8 = 3;
 const ACC: Pt = Pt::at(4);
@@ -180,6 +174,7 @@ const BX: Pt = Pt {
 };
 /// Destination that a fixed-base multiplication discards the addition into for a cleared scalar bit, over
 /// registers only verification's table uses.
+#[cfg(not(feature = "ed25519-comb"))]
 const TRASH: Pt = AX;
 
 /// A point in extended coordinates (X:Y:Z:T), as four register indices
@@ -255,11 +250,8 @@ pub(crate) fn verify_prehashed<F: FieldOps>(
     if !decompress(f, pubkey, AX) {
         return Err(VerifyError::BadKey);
     }
-    if !scalar_is_canonical(&sig_s) || !decompress(f, &sig_r, ACC) {
-        return Err(VerifyError::BadSignature);
-    }
-    // A small-order R or key makes the equation satisfiable without the private key
-    if is_small_order(f, ACC) || is_small_order(f, AX) {
+    // A small-order key makes the equation satisfiable without the private key
+    if !scalar_is_canonical(&sig_s) || is_small_order(f, AX) {
         return Err(VerifyError::BadSignature);
     }
 
@@ -272,9 +264,9 @@ pub(crate) fn verify_prehashed<F: FieldOps>(
     cache_neg(f, AX, NEG_A);
     load_base_ext(f);
     cache(f, BX, BASE);
-    add_cached(f, BX, NEG_A, false, AX);
+    Addition::new(BX, NEG_A, AX).run(f, false, true);
     cache(f, AX, SUM);
-    add_cached(f, BX, NEG_A, true, BX);
+    Addition::new(BX, NEG_A, BX).run(f, true, true);
     cache(f, BX, DIFF);
 
     // Both scalars are below l < 2^253, which 254 signed columns always cover
@@ -283,25 +275,28 @@ pub(crate) fn verify_prehashed<F: FieldOps>(
     // The leading all-zero columns would only double the identity, so the pass starts below them
     if let Some(top) = (0..digits.len()).rev().find(|&i| digits[i] != (0, 0)) {
         for i in (0..=top).rev() {
-            double(f, ACC, ACC);
             let (u1, u2) = digits[i];
-            if (u1, u2) == (0, 0) {
+            let adds = (u1, u2) != (0, 0);
+            double(f, &DOUBLE_ACC, adds);
+            if !adds {
                 continue;
             }
             // A column's sign goes into the addition, so four entries cover all eight nonzero pairs
             let neg = u1 < 0 || (u1 == 0 && u2 < 0);
             let (ub, ua) = if neg { (-u1, -u2) } else { (u1, u2) };
             let entry = match (ub, ua) {
-                (1, 0) => BASE,
-                (0, 1) => NEG_A,
-                (1, 1) => SUM,
-                _ => DIFF,
+                (1, 0) => &ADD_BASE,
+                (0, 1) => &ADD_NEG_A,
+                (1, 1) => &ADD_SUM,
+                _ => &ADD_DIFF,
             };
-            add_cached(f, ACC, entry, neg, ACC);
+            // A doubling or the encoding follows, and neither reads T
+            entry.run(f, neg, false);
         }
     }
 
-    if compress(f, ACC) == sig_r {
+    // If the encodings match, `R` is the recomputed point, so its order is tested on that point
+    if !is_small_order(f, ACC) && compress(f, ACC) == sig_r {
         Ok(())
     } else {
         Err(VerifyError::BadSignature)
@@ -364,14 +359,36 @@ pub(crate) fn sign_with<F: FieldOps>(f: &mut F, expanded: &[u8; 64], pubkey: &[u
 
 /// One of two destinations, chosen without branching on `set`: the addition runs either way and
 /// only the destination selection depends on the bit.
+#[cfg(not(feature = "ed25519-comb"))]
 fn destination(set: bool, live: Pt, discard: Pt) -> Pt {
-    let mask = u8::from(set).wrapping_neg();
-    let of = |l: u8, d: u8| d ^ (mask & (l ^ d));
     Pt {
-        x: of(live.x, discard.x),
-        y: of(live.y, discard.y),
-        z: of(live.z, discard.z),
-        t: of(live.t, discard.t),
+        x: pick(set, live.x, discard.x),
+        y: pick(set, live.y, discard.y),
+        z: pick(set, live.z, discard.z),
+        t: pick(set, live.t, discard.t),
+    }
+}
+
+/// `[scalar]B` into `ACC` for a scalar below l, from the precomputed comb table.
+/// The scalar is secret, so every scalar takes 32 doublings and 64 additions of scanned table entries.
+#[cfg(feature = "ed25519-comb")]
+fn base_mult<F: FieldOps>(f: &mut F, scalar: &[u8; 32]) {
+    f.set_modulus(&P25519);
+    f.load(ZERO, &consts::ZERO);
+    f.load(ONE, &consts::ONE);
+    load_identity(f, ACC);
+    let digits = comb::signed_digits(scalar);
+    let mut point = [[0; 8]; 3];
+    for row in (0..comb::ROWS).rev() {
+        double(f, &DOUBLE_ACC, true);
+        for (i, (digits, table)) in digits.iter().zip(&comb_table::TABLES).enumerate() {
+            let negative = comb::select(digits, table, row, &mut point);
+            for (reg, words) in [BASE.minus, BASE.plus, BASE.t2d].into_iter().zip(&point) {
+                f.load(reg, words);
+            }
+            // Only the next addition of the row reads T
+            ADD_BASE.run(f, negative, i + 1 < comb_table::TABLES.len());
+        }
     }
 }
 
@@ -380,6 +397,7 @@ fn destination(set: bool, live: Pt, discard: Pt) -> Pt {
 /// The scalar is secret here, so it is not recoded: every bit takes one doubling and one addition,
 /// and the sum of a cleared bit goes to a discard point.
 /// `add_cached` writes its destination without reading it, so that point needs no value.
+#[cfg(not(feature = "ed25519-comb"))]
 fn base_mult<F: FieldOps>(f: &mut F, scalar: &[u8; 32]) {
     f.set_modulus(&P25519);
     f.load(ZERO, &consts::ZERO);
@@ -388,8 +406,8 @@ fn base_mult<F: FieldOps>(f: &mut F, scalar: &[u8; 32]) {
     cache(f, BX, BASE);
     load_identity(f, ACC);
     for i in (0..253).rev() {
-        double(f, ACC, ACC);
-        add_cached(f, ACC, BASE, false, destination(bit(scalar, i), ACC, TRASH));
+        double(f, &DOUBLE_ACC, true);
+        Addition::new(ACC, BASE, destination(bit(scalar, i), ACC, TRASH)).run(f, false, false);
     }
 }
 
@@ -504,16 +522,16 @@ pub fn joint_loop_probe(cc: &mut Cc310, s: &[u8; 32], k: &[u8; 32]) -> [u8; 32] 
     load_base_ext(f);
     cache(f, BX, BASE);
     cache(f, BX, NEG_A);
-    add_cached(f, BX, NEG_A, false, AX);
+    Addition::new(BX, NEG_A, AX).run(f, false, true);
     cache(f, AX, SUM);
     load_identity(f, ACC);
     for i in (0..253).rev() {
-        double(f, ACC, ACC);
+        double(f, &DOUBLE_ACC, true);
         match (bit(s, i), bit(k, i)) {
             (false, false) => {}
-            (true, false) => add_cached(f, ACC, BASE, false, ACC),
-            (false, true) => add_cached(f, ACC, NEG_A, false, ACC),
-            (true, true) => add_cached(f, ACC, SUM, false, ACC),
+            (true, false) => ADD_BASE.run(f, false, false),
+            (false, true) => ADD_NEG_A.run(f, false, false),
+            (true, true) => ADD_SUM.run(f, false, false),
         }
     }
     compress(f, ACC)
@@ -608,6 +626,9 @@ impl FieldOps for Lockstep<'_> {
         FieldOps::mla(&mut self.pka, a, b, c, r);
         FieldOps::mla(&mut self.model, a, b, c, r);
         self.check("mla", a, b, r);
+    }
+    fn run(&mut self, steps: &[Step]) {
+        crate::algo::run_each(self, steps);
     }
     fn exp(&mut self, a: u8, e: u8, r: u8) {
         FieldOps::exp(&mut self.pka, a, e, r);
@@ -718,9 +739,7 @@ fn decompress<F: FieldOps>(f: &mut F, bytes: &[u8; 32], out: Pt) -> bool {
     f.mul(T[4], T[2], T[4]); // v⁷
     f.mul(T[1], T[3], T[5]); // u v³
     f.mul(T[1], T[4], T[6]); // u v⁷
-    // y² in T[0] is spent once v is formed, so the exponent takes its register
-    f.load(T[0], &consts::P_MINUS_5_DIV_8);
-    f.exp(T[6], T[0], T[7]);
+    pow_p25519_root(f, T[6], T[7], [T[0], T[3], T[4]]);
     f.mul(T[5], T[7], out.x); // candidate root r
     f.mul(out.x, out.x, T[5]);
     f.mul(T[5], T[2], T[6]); // v r²
@@ -753,12 +772,13 @@ fn decompress<F: FieldOps>(f: &mut F, bytes: &[u8; 32], out: Pt) -> bool {
     true
 }
 
-/// [8]P == identity, the small-order test, scratching over the registers the extended basepoint
-/// later occupies, which stand free until the table is built.
+/// [8]P == identity, the small-order test.
+/// It overwrites the registers of `DIFF`, which are unused before the table is built and after the last addition.
 fn is_small_order<F: FieldOps>(f: &mut F, p: Pt) -> bool {
-    double(f, p, BX);
-    double(f, BX, BX);
-    double(f, BX, BX);
+    double(f, &double_steps(p, BX), false);
+    let again = double_steps(BX, BX);
+    double(f, &again, false);
+    double(f, &again, false);
     // The identity is (0:1:1:0) up to the projective factor: x = 0 and y = 1
     f.read(BX.x) == consts::ZERO && f.read(BX.y) == f.read(BX.z)
 }
@@ -806,54 +826,96 @@ fn cache_neg<F: FieldOps>(f: &mut F, ext: Pt, out: Cached) {
     f.sub(ZERO, T[1], out.t2d); // 2d (-T)
 }
 
-/// Add a cached point, or its negation, to an extended one: the a = -1 complete addition with the
-/// addend's sum, difference and 2d*T pre-baked, three operations short of the two-extended form.
-/// `neg` is free: the two cached fields trade places, C changes sign, and a sign on C only
-/// swaps which of F and G receive the difference and the sum.
-///
-/// `out` may alias `p1`, whose reads all occur first, but never `p2`.
-fn add_cached<F: FieldOps>(f: &mut F, p1: Pt, p2: Cached, neg: bool, out: Pt) {
-    let (m, p) = if neg { (p2.plus, p2.minus) } else { (p2.minus, p2.plus) };
-    let (fr, gr) = if neg { (T[0], T[7]) } else { (T[7], T[0]) };
-    f.sub(p1.y, p1.x, T[0]);
-    f.mul(T[0], m, T[2]); // A = (Y1-X1)(Y2-X2)
-    f.add(p1.y, p1.x, T[0]);
-    f.mul(T[0], p, T[3]); // B = (Y1+X1)(Y2+X2)
-    f.mul(p1.t, p2.t2d, T[4]); // C = 2d T1 T2
-    f.mul(p1.z, p2.z, T[0]);
-    f.add(T[0], T[0], T[5]); // D = 2 Z1 Z2
-    f.sub(T[3], T[2], T[6]); // E = B - A
-    f.sub(T[5], T[4], fr); // F = D - C
-    f.add(T[5], T[4], gr); // G = D + C
-    f.add(T[3], T[2], T[1]); // H = B + A
-    f.mul(T[6], T[7], out.x); // X3 = E F
-    f.mul(T[0], T[1], out.y); // Y3 = G H
-    f.mul(T[6], T[1], out.t); // T3 = E H
-    f.mul(T[7], T[0], out.z); // Z3 = F G
+/// Additions of each table entry to the accumulator
+static ADD_BASE: Addition = Addition::new(ACC, BASE, ACC);
+static ADD_NEG_A: Addition = Addition::new(ACC, NEG_A, ACC);
+static ADD_SUM: Addition = Addition::new(ACC, SUM, ACC);
+static ADD_DIFF: Addition = Addition::new(ACC, DIFF, ACC);
+
+/// Operations that add a cached point, or its negation, to an extended one, by the complete addition for a = -1
+struct Addition {
+    /// The first step is the product of both Z and the last is the T product
+    steps: [Step; 15],
+    /// Index of the first step to run, 1 for a cached point with Z = 1
+    start: usize,
+    /// XOR of the two cached registers that a negation exchanges
+    exchange: u8,
 }
 
-/// Extended-coordinate doubling for a = -1, cheaper than feeding a point to `add` twice over
-fn double<F: FieldOps>(f: &mut F, p: Pt, out: Pt) {
-    f.mul(p.x, p.x, T[0]); // A = X²
-    f.mul(p.y, p.y, T[1]); // B = Y²
-    f.mul(p.z, p.z, T[2]);
-    f.add(T[2], T[2], T[3]); // C = 2Z²
-    f.sub(ZERO, T[0], T[4]); // D = -A
-    f.add(p.x, p.y, T[2]);
-    f.mul(T[2], T[2], T[5]);
-    f.sub(T[5], T[0], T[2]);
-    f.sub(T[2], T[1], T[5]); // E = (X+Y)² - A - B
-    f.add(T[4], T[1], T[6]); // G = D + B
-    f.sub(T[6], T[3], T[7]); // F = G - C
-    f.sub(T[4], T[1], T[2]); // H = D - B
-    f.mul(T[5], T[7], out.x);
-    f.mul(T[6], T[2], out.y);
-    f.mul(T[5], T[2], out.t);
-    f.mul(T[7], T[6], out.z);
+impl Addition {
+    /// `out = p1 + p2`, where `out` may be `p1` but shares no register with `p2`
+    const fn new(p1: Pt, p2: Cached, out: Pt) -> Addition {
+        let affine = p2.z == ONE;
+        let z = if affine { p1.z } else { T[5] };
+        Addition {
+            steps: [
+                Step::mul(p1.z, p2.z, T[5]),
+                Step::sub(p1.y, p1.x, T[0]),
+                Step::mul(p1.t, p2.t2d, T[4]), // C = 2d T1 T2
+                Step::add(p1.y, p1.x, T[1]),
+                Step::mul(T[0], p2.minus, T[2]), // A = (Y1-X1)(Y2-X2)
+                Step::add(z, z, T[5]),           // D = 2 Z1 Z2
+                Step::mul(T[1], p2.plus, T[3]),  // B = (Y1+X1)(Y2+X2)
+                Step::sub(T[5], T[4], T[7]),     // F = D - C
+                Step::add(T[5], T[4], T[0]),     // G = D + C
+                Step::mul(T[7], T[0], out.z),    // Z3 = F G
+                Step::sub(T[3], T[2], T[6]),     // E = B - A
+                Step::add(T[3], T[2], T[1]),     // H = B + A
+                Step::mul(T[6], T[7], out.x),    // X3 = E F
+                Step::mul(T[0], T[1], out.y),    // Y3 = G H
+                Step::mul(T[6], T[1], out.t),    // T3 = E H
+            ],
+            start: affine as usize,
+            exchange: p2.minus ^ p2.plus,
+        }
+    }
+
+    /// Run the addition, or the subtraction if `neg` is set, and write T only if `with_t` is set.
+    /// A negation exchanges the two cached fields and the sign of C, which exchanges F and G.
+    /// The registers are picked without branching, since the sign is secret in a fixed-base multiplication.
+    fn run<F: FieldOps>(&self, f: &mut F, neg: bool, with_t: bool) {
+        let mut steps = self.steps;
+        let cached = pick(neg, self.exchange, 0);
+        let result = pick(neg, T[0] ^ T[7], 0);
+        steps[4] = steps[4].xor_registers(cached, 0);
+        steps[6] = steps[6].xor_registers(cached, 0);
+        steps[7] = steps[7].xor_registers(0, result);
+        steps[8] = steps[8].xor_registers(0, result);
+        let end = steps.len() - usize::from(!with_t);
+        f.run(&steps[self.start..end]);
+    }
 }
 
-/// Back to affine and into the 32-byte encoding, inverting Z by the engine's GCD, which saves
-/// 1.24 ms over Fermat. Every Z reaching here descends from public inputs alone.
+static DOUBLE_ACC: [Step; 14] = double_steps(ACC, ACC);
+
+/// Extended-coordinate doubling for a = -1, which does not read `p.t`.
+/// The last step is the T product, which only an addition reads.
+const fn double_steps(p: Pt, out: Pt) -> [Step; 14] {
+    [
+        Step::mul(p.z, p.z, T[0]),
+        Step::add(p.x, p.y, T[1]),
+        Step::mul(p.x, p.x, T[2]),    // A = X²
+        Step::add(T[0], T[0], T[0]),  // C = 2Z²
+        Step::mul(p.y, p.y, T[3]),    // B = Y²
+        Step::add(T[2], T[3], T[4]),  // H = A + B
+        Step::mul(T[1], T[1], T[1]),  // (X+Y)²
+        Step::sub(T[2], T[3], T[5]),  // G = A - B
+        Step::mul(T[5], T[4], out.y), // Y3 = G H
+        Step::sub(T[4], T[1], T[1]),  // E = H - (X+Y)²
+        Step::add(T[0], T[5], T[0]),  // F = C + G
+        Step::mul(T[1], T[0], out.x), // X3 = E F
+        Step::mul(T[0], T[5], out.z), // Z3 = F G
+        Step::mul(T[1], T[4], out.t), // T3 = E H
+    ]
+}
+
+/// Run the doubling `steps`, which write T only if `with_t` is set
+fn double<F: FieldOps>(f: &mut F, steps: &[Step; 14], with_t: bool) {
+    f.run(&steps[..steps.len() - usize::from(!with_t)]);
+}
+
+/// Affine 32-byte encoding of a point computed from public inputs alone.
+/// Z is inverted by the engine's GCD, which saves 0.76 ms over the fixed sequence of `compress_secret`.
 fn compress<F: FieldOps>(f: &mut F, p: Pt) -> [u8; 32] {
     // The GCD overwrites `p.z`, so this runs last
     f.inv(p.z, T[0]);
@@ -863,9 +925,7 @@ fn compress<F: FieldOps>(f: &mut F, p: Pt) -> [u8; 32] {
 /// The same encoding for a point produced by a secret scalar, inverting Z by Fermat: a projective Z
 /// depends on the scalar's bits even where the affine point it represents is public.
 fn compress_secret<F: FieldOps>(f: &mut F, p: Pt) -> [u8; 32] {
-    // NEG_A's first register is untouched through a fixed-base multiply, so the exponent goes there
-    f.load(NEG_A.minus, &P25519_MINUS_2);
-    f.exp(p.z, NEG_A.minus, T[0]);
+    invert_p25519(f, p.z, T[0], [T[1], T[2], T[3]]);
     encode(f, p, T[0])
 }
 
