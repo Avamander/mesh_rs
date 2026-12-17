@@ -1,6 +1,6 @@
 //! SSD1306 status display task, including button input and idle power management.
 //!
-//! Pages from [`firmware_common::status_pages`] use bold 9x15 titles and 6x10 body text on a 128x64
+//! Pages from [`firmware_common::status_pages`] use bold 7x13 titles and 6x10 body text on a 128x64
 //! display.
 //! The image shifts between four positions to reduce burn-in.
 //! After inactivity, the panel dims, then blanks and releases its power rail.
@@ -19,7 +19,7 @@ use embassy_futures::select::{Either, select};
 use embassy_time::{Delay, Duration};
 #[cfg(feature = "status-panel-room")]
 use embassy_time::{Instant, Timer};
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_9X15_BOLD};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13_BOLD};
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use esp_hal::Async;
@@ -49,9 +49,9 @@ pub use firmware_common::status_pages::{Info, Page};
 /// Display layout with bold titles and body rows spaced 11 px apart.
 /// Rows wider than the display scroll horizontally.
 const STYLE: Style<BinaryColor> = Style {
-    title: &FONT_9X15_BOLD,
+    title: &FONT_7X13_BOLD,
     body: &FONT_6X10,
-    big: &FONT_9X15_BOLD,
+    big: &FONT_7X13_BOLD,
     left: 2,
     title_baseline: 12,
     first_row: 26,
