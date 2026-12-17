@@ -1,0 +1,352 @@
+//! Exact JSON of every message type, compared as whole strings
+
+use mesh_observer::message::{Position, Stats, Status, write_status};
+use mesh_observer::{
+    Direction, Neighbor, NeighborStatus, Neighbors, Origin, Packet, Timestamp, write_neighbors, write_packet,
+};
+
+use mesh_core::proto::meshcore::header::{Frame, Path, PayloadType, RouteType};
+
+/// Serialised frame and its parsed form
+fn frame(route: RouteType, hash_size: u8, hops: &[u8], payload: &[u8]) -> (Vec<u8>, Frame) {
+    let f = Frame::originate(
+        route,
+        PayloadType::TxtMsg,
+        Path::new(hash_size, hops.to_vec()).unwrap(),
+        payload.to_vec(),
+    );
+    (f.serialize().unwrap(), f)
+}
+
+fn origin_key() -> [u8; 32] {
+    let mut k = [0u8; 32];
+    for (i, b) in k.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    k
+}
+
+/// 2026-01-02T03:04:05.678901Z
+fn at() -> Timestamp {
+    Timestamp::from_unix(1_767_323_045, 678_901)
+}
+
+fn packet(p: &Packet<'_>) -> String {
+    let mut out = String::new();
+    write_packet(&mut out, p).unwrap();
+    serde_json::from_str::<serde_json::Value>(&out).expect("well-formed JSON");
+    out
+}
+
+const KEY_HEX: &str = "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F";
+
+/// A received direct packet with two-byte hops has string-typed numbers, uppercase `hash`, `raw` and `origin_id`,
+/// lowercase `path` hops and a score multiplied by 1000.
+#[test]
+fn a_received_direct_packet() {
+    let key = origin_key();
+    let (wire, header) = frame(RouteType::Direct, 2, &[0x09, 0x3e, 0x5e, 0x28], b"hello");
+    assert_eq!(wire.len(), 11, "wire length must match expected len field");
+
+    let json = packet(&Packet {
+        frame: &wire,
+        header: &header,
+        origin: Origin {
+            name: "obs",
+            public_key: &key,
+        },
+        at: at(),
+        direction: Direction::Rx,
+        // -5.0 dB is 5 dB above the SF8 floor, so the score is (-5 - -10) / 10 * (1 - 11 / 256) = 0.4785
+        snr_quarter_db: Some(-20),
+        rssi_dbm: Some(-65),
+        score: Some(mesh_observer::packet_score_qdb(-20, 8, wire.len())),
+    });
+
+    assert_eq!(
+        json,
+        format!(
+            concat!(
+                r#"{{"timestamp":"2026-01-02T03:04:05.678901+00:00","#,
+                r#""hash":"{hash}","origin":"obs","type":"PACKET","direction":"rx","#,
+                r#""time":"03:04:05","date":"02/01/2026","#,
+                r#""len":"11","packet_type":"2","route":"D","payload_len":"5","#,
+                r#""raw":"{raw}","origin_id":"{key}","#,
+                r#""SNR":"-5.0","RSSI":"-65","score":"478","#,
+                r#""path":["093e","5e28"]}}"#,
+            ),
+            hash = hex_upper(&header.packet_hash8()),
+            raw = hex_upper(&wire),
+            key = KEY_HEX,
+        )
+    );
+}
+
+/// A received flood packet has no `path`, and no `score` when the spreading factor is unknown
+#[test]
+fn received_flood_packet() {
+    let key = origin_key();
+    let (wire, header) = frame(RouteType::Flood, 1, &[0x11, 0x22], b"x");
+
+    let json = packet(&Packet {
+        frame: &wire,
+        header: &header,
+        origin: Origin {
+            name: "obs",
+            public_key: &key,
+        },
+        at: at(),
+        direction: Direction::Rx,
+        snr_quarter_db: Some(50),
+        rssi_dbm: Some(-80),
+        score: None,
+    });
+
+    assert_eq!(
+        json,
+        format!(
+            concat!(
+                r#"{{"timestamp":"2026-01-02T03:04:05.678901+00:00","#,
+                r#""hash":"{hash}","origin":"obs","type":"PACKET","direction":"rx","#,
+                r#""time":"03:04:05","date":"02/01/2026","#,
+                r#""len":"5","packet_type":"2","route":"F","payload_len":"1","#,
+                r#""raw":"{raw}","origin_id":"{key}","#,
+                r#""SNR":"12.5","RSSI":"-80"}}"#,
+            ),
+            hash = hex_upper(&header.packet_hash8()),
+            raw = hex_upper(&wire),
+            key = KEY_HEX,
+        )
+    );
+}
+
+/// A transmitted packet has no reception measurements, even if they are set
+#[test]
+fn transmitted_packet() {
+    let key = origin_key();
+    let (wire, header) = frame(RouteType::Flood, 1, &[], b"x");
+
+    let json = packet(&Packet {
+        frame: &wire,
+        header: &header,
+        origin: Origin {
+            name: "obs",
+            public_key: &key,
+        },
+        at: at(),
+        direction: Direction::Tx,
+        snr_quarter_db: Some(50),
+        rssi_dbm: Some(-80),
+        score: Some(1.0),
+    });
+
+    assert!(json.contains(r#""direction":"tx""#));
+    for absent in ["SNR", "RSSI", "score"] {
+        assert!(!json.contains(absent), "a transmission has no {absent}: {json}");
+    }
+}
+
+/// Counters without a value are omitted from `stats`, and a zero counter is written
+#[test]
+fn status_omits_unknowns() {
+    let key = origin_key();
+    let mut out = String::new();
+    write_status(
+        &mut out,
+        &Status {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            online: true,
+            model: "ThinkNode-M7",
+            firmware_version: "0.1.55",
+            radio: "869.618,62.5,8,8",
+            client_version: "mesh-rs/0.1.55",
+            repeat: Some(true),
+            stats: Stats {
+                uptime_secs: Some(3600),
+                packets_received: Some(128),
+                packets_sent: Some(0),
+                errors: Some(2),
+                noise_floor: Some(-110),
+                ..Stats::default()
+            },
+            position: Some(Position {
+                lat_micros: 59_437_000,
+                lon_micros: 24_753_600,
+            }),
+        },
+    )
+    .unwrap();
+    serde_json::from_str::<serde_json::Value>(&out).expect("well-formed JSON");
+
+    assert_eq!(
+        out,
+        format!(
+            concat!(
+                r#"{{"status":"online","timestamp":"2026-01-02T03:04:05.678901+00:00","#,
+                r#""origin":"obs","origin_id":"{key}","model":"ThinkNode-M7","#,
+                r#""firmware_version":"0.1.55","radio":"869.618,62.5,8,8","#,
+                r#""client_version":"mesh-rs/0.1.55","repeat":"on","#,
+                r#""stats":{{"uptime_secs":3600,"packets_sent":0,"packets_received":128,"#,
+                r#""errors":2,"noise_floor":-110}},"#,
+                r#""lat":59.437000,"lon":24.753600}}"#,
+            ),
+            key = KEY_HEX,
+        )
+    );
+}
+
+/// Without any counter the message has no `stats` object, as in a last will with the `offline` status
+#[test]
+fn status_without_stats() {
+    let key = origin_key();
+    let mut out = String::new();
+    write_status(
+        &mut out,
+        &Status {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            online: false,
+            model: "m",
+            firmware_version: "v",
+            radio: "r",
+            client_version: "c",
+            repeat: None,
+            stats: Stats::default(),
+            position: None,
+        },
+    )
+    .unwrap();
+    serde_json::from_str::<serde_json::Value>(&out).expect("well-formed JSON");
+
+    assert_eq!(
+        out,
+        format!(
+            concat!(
+                r#"{{"status":"offline","timestamp":"2026-01-02T03:04:05.678901+00:00","#,
+                r#""origin":"obs","origin_id":"{key}","model":"m","firmware_version":"v","#,
+                r#""radio":"r","client_version":"c"}}"#,
+            ),
+            key = KEY_HEX,
+        )
+    );
+}
+
+/// `snr` is a number in a `neighbors` message, unlike the `SNR` string of a `packets` message
+#[test]
+fn neighbour_snr_is_number() {
+    let key = origin_key();
+    let mut out = String::new();
+    write_neighbors(
+        &mut out,
+        &Neighbors {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            self_scopes: "Europe,UK",
+        },
+        [
+            Neighbor {
+                public_key: &[0xAAu8; 4],
+                // 8.5 dB
+                snr_quarter_db: 34,
+                heard_secs_ago: 120,
+                scopes: "*,Europe",
+                status: NeighborStatus::Responded,
+            },
+            Neighbor {
+                public_key: &[0xBBu8; 4],
+                snr_quarter_db: -20,
+                heard_secs_ago: 3_600,
+                scopes: "",
+                status: NeighborStatus::Timeout,
+            },
+        ],
+    )
+    .unwrap();
+    serde_json::from_str::<serde_json::Value>(&out).expect("well-formed JSON");
+
+    assert_eq!(
+        out,
+        format!(
+            concat!(
+                r#"{{"timestamp":"2026-01-02T03:04:05.678901+00:00","origin":"obs","#,
+                r#""origin_id":"{key}","self":{{"scopes":"Europe,UK"}},"neighbors":["#,
+                r#"{{"pubkey":"AAAAAAAA","snr":8.5,"heard_secs_ago":120,"#,
+                r#""scopes":"*,Europe","status":"responded"}},"#,
+                r#"{{"pubkey":"BBBBBBBB","snr":-5.0,"heard_secs_ago":3600,"#,
+                r#""scopes":"","status":"timeout"}}]}}"#,
+            ),
+            key = KEY_HEX,
+        )
+    );
+
+    // Types of the numeric fields
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["neighbors"][0]["snr"].is_number(), "snr is a number on this topic");
+    assert!(v["neighbors"][0]["heard_secs_ago"].is_number(), "so is the age");
+}
+
+/// A node without neighbours publishes an empty array rather than omitting the field
+#[test]
+fn empty_neighbour_list() {
+    let key = origin_key();
+    let mut out = String::new();
+    write_neighbors(
+        &mut out,
+        &Neighbors {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            self_scopes: "",
+        },
+        core::iter::empty(),
+    )
+    .unwrap();
+    serde_json::from_str::<serde_json::Value>(&out).expect("well-formed JSON");
+    assert!(out.ends_with(r#""self":{"scopes":""},"neighbors":[]}"#), "{out}");
+}
+
+/// Scope names are escaped as JSON strings
+#[test]
+fn scope_names_are_escaped() {
+    let key = origin_key();
+    let mut out = String::new();
+    write_neighbors(
+        &mut out,
+        &Neighbors {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            self_scopes: "say \"eu\"",
+        },
+        [Neighbor {
+            public_key: &[0x01],
+            snr_quarter_db: 0,
+            heard_secs_ago: 0,
+            scopes: "back\\slash",
+            status: NeighborStatus::SendFailed,
+        }],
+    )
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
+    assert_eq!(v["self"]["scopes"], "say \"eu\"");
+    assert_eq!(v["neighbors"][0]["scopes"], "back\\slash");
+    assert_eq!(v["neighbors"][0]["status"], "send_failed");
+}
+
+fn hex_upper(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}

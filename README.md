@@ -31,6 +31,7 @@ See [Add-ons and sensor sources](docs/addons.md).
 |-----------------------------------------------|----------------------------------------------------------------------------------------------------------|
 | [`mesh-core`](crates/mesh-core)               | I/O-free `no_std` node engine: protocol codec, routing, cryptography, and airtime model.                 |
 | [`mesh-companion-codec`](crates/mesh-companion-codec) | `no_std` companion message codec and framing for apps and nodes.                           |
+| [`mesh-observer`](crates/mesh-observer)       | `no_std` MQTT observer feed: topics, JSON messages, neighbour survey, and a publish-only client.         |
 | [`mesh-lora-params`](crates/mesh-lora-params) | Adapters converting MeshCore RF presets to `lora-phy` types.                                             |
 | [`firmware-common`](crates/firmware-common)   | Board-agnostic firmware logic: engine loop, radio scheduler, flash storage, node identity, and console.  |
 | [`esp-common`](crates/esp-common)             | ESP32-family chip support shared across the ESP boards.                                                  |
