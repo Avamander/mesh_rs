@@ -658,12 +658,13 @@ pub trait PageProvider: Sync {
     }
 }
 
+type UplinkRow = fn(&mut dyn core::fmt::Write);
+
 /// Writes the network page's uplink row, where a build runs an uplink
-static UPLINK_ROW: Mutex<CriticalSectionRawMutex, Cell<Option<fn(&mut dyn core::fmt::Write)>>> =
-    Mutex::new(Cell::new(None));
+static UPLINK_ROW: Mutex<CriticalSectionRawMutex, Cell<Option<UplinkRow>>> = Mutex::new(Cell::new(None));
 
 /// Install the writer of the network page's uplink row, once at boot before a panel draws
-pub fn set_uplink_row(row: fn(&mut dyn core::fmt::Write)) {
+pub fn set_uplink_row(row: UplinkRow) {
     UPLINK_ROW.lock(|slot| slot.set(Some(row)));
 }
 

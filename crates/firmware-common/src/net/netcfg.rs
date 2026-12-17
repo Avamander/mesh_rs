@@ -107,9 +107,10 @@ static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// never runs while the toggle reads Off.
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
+type PanelSwitch = BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>>;
+
 /// Request that routes a switch change to the panel's prefs, where the panel stores the switch
-static PANEL_SWITCH: BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>> =
-    BlockingMutex::new(Cell::new(None));
+static PANEL_SWITCH: PanelSwitch = BlockingMutex::new(Cell::new(None));
 
 /// Latest Wi-Fi link status published for the console and UI
 static LINK: BlockingMutex<CriticalSectionRawMutex, RefCell<Link>> = BlockingMutex::new(RefCell::new(Link::none()));
@@ -331,9 +332,13 @@ pub fn restore(record: Option<WifiRecord>) {
     note_change();
 }
 
+/// The `tcp_companion` and `tcp_allow` fields of a [`WifiRecord`]
+#[cfg(not(feature = "tcp-companion"))]
+type TcpFields = (Option<bool>, Option<[u8; 8]>);
+
 /// TCP companion fields of the restored record, written back unchanged on a build without the TCP companion
 #[cfg(not(feature = "tcp-companion"))]
-static TCP_STORED: BlockingMutex<CriticalSectionRawMutex, Cell<(Option<bool>, Option<[u8; 8]>)>> =
+static TCP_STORED: BlockingMutex<CriticalSectionRawMutex, Cell<TcpFields>> =
     BlockingMutex::new(Cell::new((None, None)));
 
 /// Switch Wi-Fi and keep it, the way the power policy is kept.
