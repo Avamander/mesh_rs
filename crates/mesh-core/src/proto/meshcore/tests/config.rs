@@ -196,6 +196,7 @@ fn manual_add_storage_gate() {
 }
 
 // The runtime forwarding kill-switch (`set repeat off`) stops a repeater from relaying floods
+#[cfg(feature = "repeater")]
 #[test]
 fn repeat_off_stops_relay() {
     let bob = ident(2, Role::Repeater);

@@ -29,7 +29,7 @@ mod hooks;
 mod persist;
 mod readings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use hooks::{EngineHooks, NoHooks};
 pub use persist::key_prefix;

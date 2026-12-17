@@ -19,9 +19,9 @@ fn query_round_trip_non_contact() {
         Region::from_name("usa").unwrap(),
         known,
     ];
-    let (mut server, mut s_st) = MeshCoreProto::new(server_id.clone(), cfg);
+    let (mut server, mut s_st) = resident_node(server_id.clone(), cfg);
     server.set_unix_time(3000);
-    let (mut client, mut c_st) = MeshCoreProto::new(ident(5, Role::Chat), Config::default());
+    let (mut client, mut c_st) = resident_node(ident(5, Role::Chat), Config::default());
     client.set_unix_time(1111);
 
     let mut out = Vec::new();

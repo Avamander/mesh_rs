@@ -663,6 +663,8 @@ pub fn settings_persist() -> bool {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     /// A value as the console passes one in

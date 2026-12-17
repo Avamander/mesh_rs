@@ -29,6 +29,13 @@ fn ident(seed: u8, role: Role) -> Identity {
     Identity::from_seed(&[seed; 32], role, vec![b'n', seed], 2).unwrap()
 }
 
+/// Create a node with the flash contact tier disabled, even when enabled by the build budget
+fn resident_node(identity: Identity, cfg: Config) -> (MeshCoreProto, State) {
+    let (mut proto, state) = MeshCoreProto::new(identity, cfg);
+    proto.set_cold_contacts(false);
+    (proto, state)
+}
+
 fn reply_bytes(out: &[Action<Event>]) -> Vec<u8> {
     out.iter()
         .find_map(|a| match a {

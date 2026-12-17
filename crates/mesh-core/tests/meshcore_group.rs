@@ -344,6 +344,7 @@ fn own_echo_suppressed() {
 
 // A repeater on the channel both surfaces a peer's group flood and re-floods it: group messages are
 // broadcasts, and only our own echo is held back.
+// Without the `repeater` feature, the message is surfaced without rebroadcasting.
 #[test]
 fn repeater_refloods_foreign() {
     let psk = [0x44u8; 16];
@@ -372,7 +373,11 @@ fn repeater_refloods_foreign() {
     rptr.ingest_first(frame, None, &mut r_state, 0, &mut r_out);
 
     assert!(group_event(&r_out).is_some(), "repeater surfaces the group text");
-    assert!(has_rebroadcast(&r_out), "repeater re-floods a foreign group broadcast");
+    assert_eq!(
+        has_rebroadcast(&r_out),
+        cfg!(feature = "repeater"),
+        "repeater re-floods a foreign group broadcast"
+    );
 }
 
 // Golden vector: a GRP_TXT relayed over two hops on a made-up channel, with a multi-byte UTF-8

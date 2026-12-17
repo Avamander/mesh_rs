@@ -7,7 +7,7 @@ use core::num::NonZeroU32;
 // out of it, both local queries with no wire packet.
 #[test]
 fn get_contacts_snapshot() {
-    let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());
+    let (mut proto, mut state) = resident_node(ident(1, Role::Chat), Config::default());
     state.contacts.push(ContactInfo {
         public_key: [0x22; 32],
         name: contact_name(b"bob"),
@@ -343,8 +343,8 @@ fn advert_payload_cap() {
 #[test]
 fn stale_contact_evicted() {
     let alice = ident(1, Role::Chat);
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
-    let (mut b_proto, mut b_state) = MeshCoreProto::new(ident(2, Role::Chat), Config::default());
+    let (mut a_proto, mut a_state) = resident_node(alice.clone(), Config::default());
+    let (mut b_proto, mut b_state) = resident_node(ident(2, Role::Chat), Config::default());
 
     // Bob learns Alice from an advert received at t = 1000, so last_seen = 1000
     a_proto.set_unix_time(50);
@@ -462,8 +462,8 @@ fn dm_defers_expiry() {
     let bob = ident(2, Role::Chat);
 
     for (label, inbound) in [("alice DMs bob", true), ("bob DMs alice", false)] {
-        let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
-        let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+        let (mut a_proto, mut a_state) = resident_node(alice.clone(), Config::default());
+        let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
         a_proto.set_unix_time(1000);
 
         // Bob learns Alice from an advert at t = 1_000 (last_seen, and her cached shared secret)
@@ -590,7 +590,7 @@ fn inbound_text_lastmod() {
 // route, remove deletes, and each reports NOT_FOUND for an unknown key.
 #[test]
 fn table_commands() {
-    let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());
+    let (mut proto, mut state) = resident_node(ident(1, Role::Chat), Config::default());
     proto.set_unix_time(1_000);
     let run = |proto: &mut MeshCoreProto, state: &mut State, cmd| {
         let mut out = Vec::new();
@@ -824,7 +824,7 @@ fn table_commands() {
 // TABLE_FULL is reported only when every slot is a favourite, and an update of a known key always applies in place.
 #[test]
 fn add_update_full_table() {
-    let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());
+    let (mut proto, mut state) = resident_node(ident(1, Role::Chat), Config::default());
     for i in 0..state::HOT_CONTACTS {
         let mut pk = [0u8; 32];
         pk[0] = (i & 0xFF) as u8;
@@ -990,8 +990,8 @@ fn add_update_full_table() {
 fn export_import_share() {
     let a_ident = ident(1, Role::Chat);
     let a_pk = a_ident.public_key();
-    let (mut a, mut sa) = MeshCoreProto::new(a_ident, Config::default());
-    let (mut b, mut sb) = MeshCoreProto::new(ident(2, Role::Chat), Config::default());
+    let (mut a, mut sa) = resident_node(a_ident, Config::default());
+    let (mut b, mut sb) = resident_node(ident(2, Role::Chat), Config::default());
     a.set_unix_time(9_000);
 
     // A exports itself: a raw advert packet
@@ -1100,7 +1100,7 @@ fn export_import_share() {
     );
 
     // A forged import (flipped signature byte) reports ILLEGAL_ARG and learns nothing
-    let (mut d, mut sd) = MeshCoreProto::new(ident(3, Role::Chat), Config::default());
+    let (mut d, mut sd) = resident_node(ident(3, Role::Chat), Config::default());
     let mut forged = advert;
     forged[40] ^= 1; // inside the advert signature
     let mut out = Vec::new();
@@ -1583,8 +1583,8 @@ fn cold_sender_dm_resumes() {
 
     // With cold contacts off the undecryptable DM is a genuine non-match and is simply dropped
     {
-        let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
-        let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+        let (mut a_proto, mut a_state) = resident_node(alice.clone(), Config::default());
+        let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
         a_proto.set_unix_time(1000);
 
         let mut a_out = Vec::new();
@@ -1629,8 +1629,8 @@ fn cold_sender_dm_resumes() {
         ));
     }
 
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
-    let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+    let (mut a_proto, mut a_state) = resident_node(alice.clone(), Config::default());
+    let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
     a_proto.set_unix_time(1000);
     b_proto.set_cold_contacts(true); // cold contacts live only in flash
 
@@ -1985,7 +1985,7 @@ fn key_fault_miss() {
     };
 
     // Cold contacts off: the miss is reported at once
-    let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());
+    let (mut proto, mut state) = resident_node(ident(1, Role::Chat), Config::default());
     proto.set_unix_time(1000);
     let mut out = Vec::new();
     proto.build(remove(), &mut state, 30_000, &mut out).unwrap();
@@ -2188,7 +2188,7 @@ fn restored_activity_lru() {
 /// the last one evicted. `lastmod` cannot provide that: it moves on content and edits, not contact.
 #[test]
 fn restored_eviction_by_activity() {
-    let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());
+    let (mut proto, mut state) = resident_node(ident(1, Role::Chat), Config::default());
     const NOW: u32 = 1_700_000_000;
     proto.unix_time = NOW;
 

@@ -8,7 +8,7 @@ use super::*;
 fn anon_req_tag_prefix() {
     let me = ident(1, Role::Chat);
     let server_id = ident(9, Role::Repeater);
-    let (mut proto, mut state) = MeshCoreProto::new(me, Config::default());
+    let (mut proto, mut state) = resident_node(me, Config::default());
     proto.set_unix_time(1_700_000_777);
 
     let mut out = Vec::new();
@@ -33,7 +33,7 @@ fn anon_req_tag_prefix() {
         "the caller receives the folded tag back"
     );
 
-    let (mut server, mut st) = MeshCoreProto::new(server_id, Config::default());
+    let (mut server, mut st) = resident_node(server_id, Config::default());
     // The tag doubles as the request timestamp, so the receiver's replay window checks it
     server.set_unix_time(1_700_000_775);
     let mut got = Vec::new();
@@ -68,10 +68,10 @@ fn client_with_peer(peer: &Identity, contact: Option<Option<Path>>) -> (MeshCore
         origin_scope: Some([7; 16]),
         ..Config::default()
     };
-    let (mut client, mut cst) = MeshCoreProto::new(ident(1, Role::Chat), cfg);
+    let (mut client, mut cst) = resident_node(ident(1, Role::Chat), cfg);
     client.set_unix_time(5000);
     if let Some(out_path) = contact {
-        let (mut server, mut sst) = MeshCoreProto::new(peer.clone(), Config::default());
+        let (mut server, mut sst) = resident_node(peer.clone(), Config::default());
         server.set_unix_time(5000);
         learn_each_other(&mut server, &mut sst, &mut client, &mut cst);
         if let Some(path) = out_path {
@@ -87,7 +87,9 @@ fn client_with_peer(peer: &Identity, contact: Option<Option<Path>>) -> (MeshCore
 fn anon_req_route() {
     let peer = ident(9, Role::Repeater);
     let two_hops = Path::new(1, vec![0x42, 0x43]).unwrap();
-    let cases: [(&str, Option<Option<Path>>, RouteType, &[u8]); 3] = [
+    // Label, the contact for `client_with_peer`, then the expected route and hops
+    type Case = (&'static str, Option<Option<Path>>, RouteType, &'static [u8]);
+    let cases: [Case; 3] = [
         ("routed contact", Some(Some(two_hops)), RouteType::Direct, &[0x42, 0x43]),
         ("pathless contact", Some(None), RouteType::TransportFlood, &[]),
         ("non-contact", None, RouteType::Direct, &[]),
@@ -1495,13 +1497,19 @@ fn anon_info_request_layout() {
     owner_body.push(b'\n');
     owner_body.extend_from_slice(b"owner@example");
 
+    // The wildcard is listed only by a build that can relay
+    let regions: &[u8] = if cfg!(feature = "repeater") {
+        b"*,nl-li,usa"
+    } else {
+        b"nl-li,usa"
+    };
     // (client seed, sub-type, request ts, expected body after the clock)
     let cases: [(u8, u8, u32, &[u8]); 3] = [
         (1, ANON_REQ_TYPE_OWNER, 4321, &owner_body),
         // BASIC features byte: not a bridge, forwarding enabled
         (3, ANON_REQ_TYPE_BASIC, 7, &[0]),
         // REGIONS: wildcard for relayed plain flood, then names comma-joined, '#' stripped
-        (5, ANON_REQ_TYPE_REGIONS, 11, b"*,nl-li,usa"),
+        (5, ANON_REQ_TYPE_REGIONS, 11, regions),
     ];
     let mut now = 0;
     for (seed, subtype, ts, body) in cases {

@@ -212,7 +212,7 @@ fn replay_and_unix_time() {
 
 // Our own echo (a self-contact would cache a useless ECDH(self,self) secret), a forged signature,
 // and ADVERT-tagged garbage are neither learned nor re-flooded.
-// A valid nameless advert is relayed but never learned.
+// A valid nameless advert is never learned, and is relayed only when the `repeater` feature is enabled.
 #[test]
 fn bad_or_nameless_not_learned() {
     let me = ident(7, Role::Repeater); // repeater: forwarding is otherwise enabled
@@ -291,7 +291,7 @@ fn bad_or_nameless_not_learned() {
             s3,
             nameless_frame,
             Some(nameless.public_key()),
-            true,
+            cfg!(feature = "repeater"),
             2000,
         ),
     ];

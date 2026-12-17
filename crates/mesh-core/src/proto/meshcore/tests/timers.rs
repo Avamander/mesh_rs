@@ -28,7 +28,7 @@ fn next_deadline_soonest() {
     // (role, the only deadline while idle)
     let cases = [(Role::Chat, None), (Role::Repeater, Some(SELF_ADVERT_INTERVAL_MS))];
     for (role, idle_deadline) in cases {
-        let (mut proto, mut state) = MeshCoreProto::new(ident(1, role), test_cfg());
+        let (mut proto, mut state) = resident_node(ident(1, role), test_cfg());
         // Disable the zero-hop local-advert timer so the flood advert is the only one scheduled
         state.last_local_advert = Instant::MAX - LOCAL_ADVERT_INTERVAL_MS;
         assert_eq!(proto.next_deadline(&state), idle_deadline, "idle deadline for {role:?}");
@@ -118,7 +118,7 @@ fn next_deadline_skips_favourite() {
 fn unacked_dm_retransmits() {
     let alice = ident(1, Role::Chat);
     let bob = ident(2, Role::Chat);
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice, test_cfg());
+    let (mut a_proto, mut a_state) = resident_node(alice, test_cfg());
     a_proto.set_unix_time(1000);
 
     // Alice sends to Bob (she derives the DM secret on the fly, no advert needed)
@@ -223,7 +223,7 @@ fn unacked_dm_retransmits() {
 fn unacked_dm_max_attempts() {
     let alice = ident(1, Role::Chat);
     let bob = ident(2, Role::Chat);
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice, test_cfg());
+    let (mut a_proto, mut a_state) = resident_node(alice, test_cfg());
     a_proto.set_unix_time(1000);
 
     let mut out = Vec::new();
@@ -316,7 +316,7 @@ fn direct_multihop_deadline() {
 
     let mut flood_deadline = None;
     for (label, out_path, path_bytes, hops) in cases {
-        let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), test_cfg());
+        let (mut proto, mut state) = resident_node(ident(1, Role::Chat), test_cfg());
         let is_flood = out_path.is_none();
         if out_path.is_some() {
             state.contacts.push(ContactInfo {
@@ -486,7 +486,7 @@ fn send_text(proto: &mut MeshCoreProto, state: &mut State, to: [u8; 32], now: In
 // completion arms nothing while the new frame's does. Once anchored, no later completion moves it.
 #[test]
 fn attempt_key_up_anchor() {
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(ident(1, Role::Chat), test_cfg());
+    let (mut a_proto, mut a_state) = resident_node(ident(1, Role::Chat), test_cfg());
     a_proto.set_unix_time(1000);
     let first = send_text(&mut a_proto, &mut a_state, ident(2, Role::Chat).public_key(), 0);
     let est = a_proto.est_ack_timeout_ms(first.len(), true, 0);
@@ -544,6 +544,7 @@ fn engine_tx_done_arms_timer() {
     };
     let (eng, mut state) = NodeEngine::<MeshCoreProto>::new(ident(1, Role::Chat), test_cfg());
     let mut eng = eng.with_radio(radio.into());
+    eng.set_cold_contacts(false);
     assert_eq!(
         eng.radio(),
         Some(radio.into()),

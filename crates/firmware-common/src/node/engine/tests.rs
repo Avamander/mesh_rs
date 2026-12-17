@@ -1,5 +1,7 @@
 //! Contact persistence gates and self-telemetry refresh under the engine loop
 
+extern crate std;
+
 use super::*;
 use alloc::boxed::Box;
 use alloc::vec;
@@ -8,6 +10,12 @@ use mesh_core::proto::meshcore::header::Path;
 use mesh_core::proto::meshcore::state::{ContactInfo, GpsLocation, contact_name};
 use mesh_core::proto::meshcore::transport::RxScope;
 use mesh_core::records::{ACTIVITY_QUANTUM_SECS, PersistFp, contact_fingerprint};
+
+/// Held by a test that uses the write queue or the mount state, which are global to the binary
+pub(crate) fn store_guard() -> std::sync::MutexGuard<'static, ()> {
+    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Take everything the write queue holds, so each step of a sequence checks its own writes alone
 fn drain() -> Vec<StorageWrite> {
@@ -68,7 +76,7 @@ fn blob_payload(writes: &[StorageWrite]) -> &[u8] {
 
 #[test]
 fn write_gating() {
-    let _guard = crate::store_guard();
+    let _guard = store_guard();
     let _ = drain();
     // Evictions queue their flash removal only where a store is mounted, as on a board
     crate::flash_store::set_mount_state(crate::flash_store::MountState::Mounted);

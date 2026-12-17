@@ -26,8 +26,11 @@ static PENDING: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Whether a link pump is serving an attached USB session
 static LINK_SERVING: AtomicBool = AtomicBool::new(false);
 
+/// Slot for the board's switch driver, empty until [`install`]
+type DriveSlot = Mutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>>;
+
 /// Drives the board's switch, high for connected
-static DRIVE: Mutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>> = Mutex::new(Cell::new(None));
+static DRIVE: DriveSlot = Mutex::new(Cell::new(None));
 
 /// Install the board's switch driver and drive the switch to the current state
 pub fn install(drive: fn(bool)) {
