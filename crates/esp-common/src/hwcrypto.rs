@@ -1,7 +1,7 @@
 //! Hardware AES and SHA-256 acceleration for `mesh_core::crypto::CryptoBackend`.
 //!
 //! Accelerates packet hashing, channel and direct-message HMACs, and AES-128-ECB payload encryption.
-//! X25519 and Ed25519 use `mesh-core`'s software implementations because
+//! X25519 and Ed25519 run at full CPU speed and use `mesh-core`'s software implementations because
 //! the ESP32-S3 and ESP32-P4 public-key accelerators do not support Curve25519.
 //!
 //! Both hardware engines are single-user.
@@ -16,6 +16,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_hal::aes::Aes;
 use esp_hal::peripherals::{AES, SHA};
 use esp_hal::sha::{Sha, Sha256};
+use firmware_common::power::hold_cpu_speed;
 use mesh_core::crypto::{CryptoBackend, Direction};
 use mesh_core::types::ProtoError;
 
@@ -85,6 +86,21 @@ impl CryptoBackend for Sw {}
 struct EspBackend;
 
 impl CryptoBackend for EspBackend {
+    fn ed25519_verify(&self, pubkey: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> Result<(), ProtoError> {
+        let _full = hold_cpu_speed();
+        Sw.ed25519_verify(pubkey, msg, sig)
+    }
+
+    fn ed25519_sign(&self, expanded: &[u8; 64], pubkey: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+        let _full = hold_cpu_speed();
+        Sw.ed25519_sign(expanded, pubkey, msg)
+    }
+
+    fn x25519(&self, scalar: &[u8; 32], peer_u: &[u8; 32]) -> [u8; 32] {
+        let _full = hold_cpu_speed();
+        Sw.x25519(scalar, peer_u)
+    }
+
     fn sha256(&self, frags: &[&[u8]], out: &mut [u8; 32]) {
         match with_engines(|engines| sha256(engines, frags)) {
             Some(digest) => *out = digest,

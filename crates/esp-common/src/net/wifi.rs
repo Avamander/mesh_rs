@@ -201,7 +201,7 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
             continue;
         }
         // Keep clocks running while the radio controller is active
-        let awake = power::hold_awake();
+        let awake = power::hold_awake_long();
         // Measure controller heap use before startup and after shutdown
         let before = crate::census::heap_stats().0;
         // Persistent links use the larger aggregation profile when memory permits

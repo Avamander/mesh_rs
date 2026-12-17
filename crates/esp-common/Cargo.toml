@@ -22,6 +22,7 @@ esp32s3 = [
     "dep:esp-backtrace",
     "esp-backtrace/esp32s3",
     "esp-radio?/esp32s3",
+    "esp-phy?/esp32s3",
     "dep:bq27220",
     "dep:lora-phy",
     "dep:embedded-hal",
@@ -53,9 +54,9 @@ esp32p4 = [
 hwcrypto = []
 firmware-debug = []
 psram = ["firmware-common/budget-psram"]
-ble = ["dep:esp-radio", "esp-radio/ble"]
+ble = ["dep:esp-radio", "dep:esp-phy", "esp-radio/ble"]
 net = ["dep:embassy-net", "dep:heapless", "dep:embassy-futures"]
-wifi = ["net", "dep:esp-radio", "esp-radio/wifi", "esp-rtos/esp-radio", "firmware-common/net", "dep:embassy-sync"]
+wifi = ["net", "dep:esp-radio", "dep:esp-phy", "esp-radio/wifi", "esp-rtos/esp-radio", "firmware-common/net", "dep:embassy-sync"]
 panic-stash = []
 status-panel = [
     "firmware-common/status-panel",
@@ -117,3 +118,4 @@ all = { level = "warn", priority = -1 }
 
 [target.'cfg(target_arch = "xtensa")'.dependencies]
 esp-radio = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "esp-alloc", "unstable"], optional = true }
+esp-phy = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt"], optional = true }

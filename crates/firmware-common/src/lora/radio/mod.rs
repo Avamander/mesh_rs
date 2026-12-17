@@ -441,7 +441,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
     let mut sweep = Sweep::default();
     #[cfg(feature = "freq-sweep")]
     let mut last_rx_ms = Instant::now().as_millis();
-    // Held until this loop exits and released only across the sniff waits below.
+    // Held until this loop exits and released only across the sniff waits and the Battery receive waits below.
     // A bus transfer is not woken by its own peripheral once the clocks are off, so a platform idle that sleeps
     // mid-transaction stalls the chip until an unrelated timer comes due.
     // The hold has no effect on a platform whose idle is a plain WFI.
@@ -762,6 +762,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             &mut gate,
                             effective,
                             cfg.lbt_rssi_threshold,
+                            None,
                         )
                         .await
                         {
@@ -1084,6 +1085,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             &mut gate,
             effective,
             cfg.lbt_rssi_threshold,
+            crate::power::battery_light_sleep().then_some(&awake),
         )
         .await
         {
@@ -1409,6 +1411,9 @@ enum RxOutcome {
 /// Only the wait is ever cancelled, never a read, so the chip's state is never left mid-transaction.
 /// A frame that comes due while a transmission is on the air waits out the busy jitter, and the window is open to take
 /// the packet.
+/// `sleepable` is the loop's wake guard, released during each IRQ wait so the MCU can light-sleep.
+/// The chip receives without the MCU, and DIO1 is high until its IRQ is cleared, so it wakes the MCU or prevents the
+/// sleep.
 #[allow(clippy::too_many_arguments, reason = "the flat set of loop state one window touches")]
 async fn rx_window<RK: RadioKind, DLY: DelayNs>(
     transport: usize,
@@ -1418,6 +1423,7 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
     gate: &mut LbtGate,
     mode: LbtMode,
     rssi_threshold: i16,
+    sleepable: Option<&crate::power::Awake>,
 ) -> RxOutcome {
     let started = Instant::now();
     let guard_ms = rx_guard.as_millis();
@@ -1436,7 +1442,10 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
         if state.pending.is_some() && state.pending_scheduled {
             bound_ms = bound_ms.min(state.pending_after_ms.saturating_sub(now_ms).max(1));
         }
-        match with_timeout(Duration::from_millis(bound_ms), state.lora.wait_for_irq()).await {
+        let released = sleepable.map(crate::power::Awake::sleepable);
+        let irq = with_timeout(Duration::from_millis(bound_ms), state.lora.wait_for_irq()).await;
+        drop(released);
+        match irq {
             Ok(Ok(())) => match state.lora.process_irq_event_clearing().await {
                 Ok(Some(IrqState::Done)) => {
                     state.receiving_until_ms = 0;

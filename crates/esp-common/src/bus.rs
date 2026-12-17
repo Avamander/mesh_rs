@@ -9,6 +9,7 @@ use embassy_sync::mutex::Mutex;
 use esp_hal::Async;
 use esp_hal::gpio::Output;
 use esp_hal::i2c::master::I2c;
+use esp_hal::rtc_cntl::WakeLock;
 use esp_hal::spi::master::SpiDma;
 
 /// Mutex-protected SPI bus with DMA support.
@@ -48,6 +49,8 @@ impl embedded_hal_async::spi::SpiDevice for SpiDev {
         &mut self,
         operations: &mut [embedded_hal_async::spi::Operation<'_, u8>],
     ) -> Result<(), Self::Error> {
+        // A transmit-only DMA transfer does not hold a wake lock in esp-hal, and light sleep stops its clock
+        let _awake = WakeLock::new();
         self.0.transaction(operations).await
     }
 }
