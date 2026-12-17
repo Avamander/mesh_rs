@@ -21,8 +21,8 @@ fn multipart_frag(remaining: u8, inner: u8, chunk: &[u8]) -> Frame {
 fn txt_reassembles() {
     let alice = ident(1, Role::Chat);
     let bob = ident(2, Role::Chat);
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
-    let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+    let (mut a_proto, mut a_state) = resident_node(alice.clone(), Config::default());
+    let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
     a_proto.set_unix_time(1000);
 
     // Bob ingests Alice's advert, which resolves her 1-byte source hash and caches the DM secret

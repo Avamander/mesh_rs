@@ -361,8 +361,8 @@ fn signed_plain_rejected() {
 fn cli_data_restamped() {
     let alice = ident(1, Role::Chat);
     let bob = ident(2, Role::Chat);
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice, Config::default());
-    let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+    let (mut a_proto, mut a_state) = resident_node(alice, Config::default());
+    let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
     a_proto.set_unix_time(9999); // node clock, which replaces the app timestamp for CLI_DATA
 
     // Bob learns Alice so he can resolve her src hash and DM secret

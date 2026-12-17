@@ -349,6 +349,7 @@ fn stranger_fails_no_contact() {
 
     for cmd in commands(Some(4)) {
         let (_a, _a_st, mut b, mut b_st, _alice, _bob) = pair();
+        b.set_cold_contacts(false);
         let mut out = Vec::new();
         let cmd_name = alloc::format!("{cmd:?}");
         b.build(cmd, &mut b_st, 30, &mut out).unwrap();

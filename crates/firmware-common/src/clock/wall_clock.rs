@@ -227,13 +227,13 @@ pub fn aiding_clock_unix() -> Option<u32> {
 }
 
 /// Serializes tests that share the process-global clock state
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_LOCKED: portable_atomic::AtomicBool = portable_atomic::AtomicBool::new(false);
 
-#[cfg(test)]
-pub(crate) struct TestGuard;
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestGuard;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestGuard {
     fn drop(&mut self) {
         TEST_LOCKED.store(false, Ordering::Release);
@@ -241,8 +241,8 @@ impl Drop for TestGuard {
 }
 
 /// Acquire the shared no-std test lock
-#[cfg(test)]
-pub(crate) fn test_guard() -> TestGuard {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_guard() -> TestGuard {
     while TEST_LOCKED
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -252,8 +252,8 @@ pub(crate) fn test_guard() -> TestGuard {
     TestGuard
 }
 
-#[cfg(test)]
-pub(crate) fn reset_for_test() {
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_for_test() {
     WALL_EPOCH_BASE.store(0, Ordering::Relaxed);
     CLOCK_SOURCE.store(ClockSource::Unset as u8, Ordering::Relaxed);
     GNSS_SYNC.store(false, Ordering::Relaxed);

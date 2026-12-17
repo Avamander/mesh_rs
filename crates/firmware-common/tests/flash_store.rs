@@ -20,14 +20,23 @@ use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
 use flash_store::{
-    ARCHIVE, CONFIG, CONTACTS, ChipContents, FORMAT_MAGIC, ITEM_BUF, MountState, Quarantine, QueuePart, RESERVED,
-    SingleKey, StoreError, Stores, channel_key, contact_key,
+    ARCHIVE, CONFIG, CONTACTS, ChipContents, FORMAT_MAGIC, HISTORY, INTERNAL_256K, INTERNAL_256K_AGNSS, ITEM_BUF,
+    MANAGED_FLASH_BYTES, MountState, QSPI_2M, Quarantine, QueuePart, RESERVED, SingleKey, StoreError, Stores,
+    channel_key, contact_key,
 };
 use records::{ConfigKey, LayoutRecord, RECORD_VERSION};
 
-const CHIP: usize = 2 * 1024 * 1024;
+/// Span of the active layout, so an access past its last partition panics
+const CHIP: usize = MANAGED_FLASH_BYTES as usize;
 
-/// The board's QSPI, in RAM: byte reads, word writes that only clear bits, 4 KiB sector erases.
+/// Second sector of the contacts partition
+const IN_CONTACTS: usize = CONTACTS.start as usize + 4096;
+/// Second sector of the history partition
+const IN_HISTORY: usize = HISTORY.start as usize + 4096;
+/// Last sector of the reserved partition, past the format marker's sector
+const IN_RESERVED: usize = RESERVED.end as usize - 4096;
+
+/// The store's flash, in RAM: byte reads, word writes that only clear bits, 4 KiB sector erases.
 /// `cut_after_writes` arms a power cut: that many writes succeed, the next lands only its first
 /// word and errors, everything after fails outright.
 struct MockFlash {
@@ -139,6 +148,12 @@ fn formatted() -> (MockFlash, Stores) {
     (flash, stores)
 }
 
+/// A layout number above that of every layout in the source
+fn unknown_layout() -> u16 {
+    let known = [QSPI_2M, INTERNAL_256K_AGNSS, INTERNAL_256K].map(|layout| layout.version);
+    known.into_iter().max().unwrap() + 1
+}
+
 // Mount classification, and the no-write guarantee for chips that are not ours
 
 #[test]
@@ -168,13 +183,16 @@ fn foreign_chip_not_written() {
         (
             |flash| {
                 flash.cells[40..48].copy_from_slice(b"littlefs");
-                flash.cells[0x9000..0x9020].fill(0xA5);
-                flash.cells[0x160000..0x160010].fill(0x5A);
+                flash.cells[IN_CONTACTS..IN_CONTACTS + 0x20].fill(0xA5);
+                flash.cells[IN_RESERVED..IN_RESERVED + 0x10].fill(0x5A);
             },
             ChipContents::StockLfs1,
         ),
         // Data matching no layout of this build
-        (|flash| flash.cells[0x41000..0x41040].fill(0x33), ChipContents::Unknown),
+        (
+            |flash| flash.cells[IN_HISTORY..IN_HISTORY + 0x40].fill(0x33),
+            ChipContents::Unknown,
+        ),
     ];
     for (seed, contents) in cases {
         let mut flash = MockFlash::blank();
@@ -235,19 +253,19 @@ fn old_epoch_needs_format() {
 fn format_wipes_stock_data() {
     let mut flash = MockFlash::blank();
     flash.cells[40..48].copy_from_slice(b"littlefs");
-    flash.cells[0x9000..0x9020].fill(0xA5);
-    flash.cells[0x160000..0x160010].fill(0x5A);
+    flash.cells[IN_CONTACTS..IN_CONTACTS + 0x20].fill(0xA5);
+    flash.cells[IN_RESERVED..IN_RESERVED + 0x10].fill(0x5A);
 
     let mut stores = block_on(Stores::mount(&mut flash)).expect("mounts");
     block_on(stores.format(&mut flash)).expect("formats");
     assert_eq!(stores.state(), MountState::Mounted);
 
     assert!(
-        flash.cells[0x9000..0x9020].iter().all(|&b| b == 0xFF),
+        flash.cells[IN_CONTACTS..IN_CONTACTS + 0x20].iter().all(|&b| b == 0xFF),
         "stock data in our partitions is gone"
     );
     assert!(
-        flash.cells[0x160000..0x160010].iter().all(|&b| b == 0xFF),
+        flash.cells[IN_RESERVED..IN_RESERVED + 0x10].iter().all(|&b| b == 0xFF),
         "stale stock data in the reserved region is erased"
     );
     let marker = RESERVED.start as usize;
@@ -439,9 +457,11 @@ fn queue_rejects_oversized() {
 #[test]
 fn full_queue_rolls_over_oldest() {
     let (mut flash, mut stores) = formatted();
-    // ~200 B each, an archive-sized record. The 512 KiB partition holds a couple thousand
+    // ~200 B each, an archive-sized record
     let record = [0x42u8; 200];
-    let writes = (ARCHIVE.end - ARCHIVE.start) as usize / record.len() + 200;
+    // Upper bound on the records the partition holds, before item and page headers
+    let capacity = (ARCHIVE.end - ARCHIVE.start) as usize / record.len();
+    let writes = capacity + 200;
     for i in 0..writes {
         let mut item = record;
         item[..8].copy_from_slice(&(i as u64).to_le_bytes());
@@ -462,7 +482,10 @@ fn full_queue_rolls_over_oldest() {
 
     assert_eq!(last, Some(writes as u64 - 1), "the newest entry is kept");
     assert!(first.unwrap() > 0, "the oldest entries were rolled away");
-    assert!(count > 1000, "and the bulk of the partition is retained");
+    assert!(
+        count > capacity * 3 / 4,
+        "and the bulk of the partition is retained: {count} of at most {capacity}"
+    );
 }
 
 #[test]
@@ -490,7 +513,7 @@ fn torn_write_keeps_previous() {
 #[test]
 fn format_cut_on_first_write() {
     let mut flash = MockFlash::blank();
-    flash.cells[0x41000..0x41040].fill(0x33);
+    flash.cells[IN_HISTORY..IN_HISTORY + 0x40].fill(0x33);
     let mut stores = block_on(Stores::mount(&mut flash)).expect("mounts");
 
     flash.cut_after_writes = Some(0);
@@ -562,7 +585,7 @@ fn layout_mismatch_quarantines() {
     // A future build re-files the layout record with a layout number this build does not support
     let moved = LayoutRecord {
         version: RECORD_VERSION,
-        layout: 2,
+        layout: unknown_layout(),
     };
     let mut bytes = [0u8; 16];
     let n = records::to_slice(&moved, &mut bytes).expect("encodes");
@@ -585,7 +608,9 @@ fn layout_mismatch_quarantines() {
     let mut rebooted = block_on(Stores::mount(&mut flash)).expect("remounts");
     assert_eq!(
         rebooted.state(),
-        MountState::Quarantined(Quarantine::LayoutMismatch { found: 2 })
+        MountState::Quarantined(Quarantine::LayoutMismatch {
+            found: unknown_layout()
+        })
     );
 
     assert!(matches!(
@@ -690,7 +715,7 @@ fn read_keeps_corrupt_page() {
     // A future build's layout record: the chip is ours by marker, and not ours to use
     let moved = LayoutRecord {
         version: RECORD_VERSION,
-        layout: 2,
+        layout: unknown_layout(),
     };
     let mut bytes = [0u8; 16];
     let n = records::to_slice(&moved, &mut bytes).expect("encodes");
@@ -713,7 +738,9 @@ fn read_keeps_corrupt_page() {
     let mut rebooted = block_on(Stores::mount(&mut flash)).expect("remounts");
     assert_eq!(
         rebooted.state(),
-        MountState::Quarantined(Quarantine::LayoutMismatch { found: 2 }),
+        MountState::Quarantined(Quarantine::LayoutMismatch {
+            found: unknown_layout()
+        }),
         "the chip is ours, and not ours to use"
     );
 

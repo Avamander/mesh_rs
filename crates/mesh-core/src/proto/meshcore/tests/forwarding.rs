@@ -1,6 +1,7 @@
 //! Forwarding tests: REQ reply routing, repeater relay policy, and flood scoping
 
 use super::*;
+#[cfg(feature = "repeater")]
 use crate::engine::{Input, NodeEngine, Output};
 
 // Build a REQ DM from `sender` to `recipient`: encrypt [ts(4 LE) || req_type(1)] and DM-frame it.
@@ -126,6 +127,7 @@ fn direct_req_reply_route() {
 
 // A flood we cannot decode (a DM for another node, or a future payload version) yields no reply and
 // no event, and a repeater relays it opaquely rather than black-holing it.
+// Builds without `repeater` do not relay the flood.
 #[test]
 fn undecodable_flood_relayed() {
     // (payload type, payload version)
@@ -160,8 +162,9 @@ fn undecodable_flood_relayed() {
             deliver(&out).is_none() && !out.iter().any(|a| matches!(a, Action::Reply(_))),
             "an undecodable flood produces neither delivery nor reply"
         );
-        assert!(
+        assert_eq!(
             out.iter().any(|a| matches!(a, Action::Rebroadcast(_))),
+            cfg!(feature = "repeater"),
             "a repeater relays it opaquely"
         );
     }
@@ -187,10 +190,11 @@ fn empty_payload_dropped() {
 
 // Forwarding a DIRECT frame we are the next hop for is role-gated: a repeater advances the path
 // (removing itself) and re-emits, a companion never repeats.
+// Builds without `repeater` do not forward in either role.
 #[test]
 fn direct_next_hop_role_gate() {
     // (role, whether the frame is forwarded)
-    let cases = [(Role::Repeater, true), (Role::Chat, false)];
+    let cases = [(Role::Repeater, cfg!(feature = "repeater")), (Role::Chat, false)];
     for (role, expect_forward) in cases {
         let me = ident(5, role);
         let (mut proto, mut state) = MeshCoreProto::new(me.clone(), Config::default());
@@ -215,7 +219,7 @@ fn direct_next_hop_role_gate() {
             _ => None,
         });
         if !expect_forward {
-            assert!(fwd.is_none(), "a companion never repeats");
+            assert!(fwd.is_none(), "{role:?} must not repeat in this build");
             continue;
         }
         let g = Frame::parse(&fwd.expect("repeater rebroadcasts the DIRECT frame").bytes).unwrap();
@@ -229,8 +233,8 @@ fn direct_next_hop_role_gate() {
 fn endpoint_dm_not_reflooded() {
     let alice = ident(1, Role::Chat);
     let bob = ident(2, Role::Repeater); // repeater: would otherwise forward
-    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice, Config::default());
-    let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+    let (mut a_proto, mut a_state) = resident_node(alice, Config::default());
+    let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
     a_proto.set_unix_time(1000);
 
     // Bob learns Alice's identity (caches the DM secret and resolves the 1-byte source hash)
@@ -378,6 +382,7 @@ fn app_scope_override() {
 // relays through us.
 // The packet hash ignores route and path, so recording it would suppress both the relay that names us
 // and the sender's FLOOD fallback.
+#[cfg(feature = "repeater")]
 #[test]
 fn released_direct_not_seen() {
     let rptr = ident(5, Role::Repeater);
@@ -460,6 +465,7 @@ fn released_direct_not_seen() {
 // so a later copy on a passable path relays.
 // Dispatch and forward use separate rings, so a group text a subscribed repeater can decrypt is
 // dispatched exactly once across the two copies, and an undecryptable one never.
+#[cfg(feature = "repeater")]
 #[test]
 fn gated_flood_relays_better_copy() {
     let ch = GroupChannel::from_psk(&[0x55u8; 16]).unwrap();

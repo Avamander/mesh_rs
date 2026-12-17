@@ -469,6 +469,7 @@ fn multipart_inner_crc() {
 // nibbles counting down, each a distinct packet hash, for plain and MULTIPART ACK next hops.
 // The first copy waits one random direct retransmit delay, every later one 300 ms more, the plain ACK
 // last.
+#[cfg(feature = "repeater")]
 #[test]
 fn relayed_direct_multi_copies() {
     let rptr = ident(5, Role::Repeater);

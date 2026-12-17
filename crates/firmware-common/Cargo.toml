@@ -12,6 +12,8 @@ hardware-cad = []
 defmt-serial = ["dep:critical-section"]
 link-io = ["dep:embedded-io-async"]
 firmware-debug = []
+# Expose test locks and state resets for shared globals to dependent crate tests
+test-support = []
 freq-sweep = []
 status-pages = ["dep:embedded-graphics"]
 status-panel = ["status-pages", "dep:ssd1306"]

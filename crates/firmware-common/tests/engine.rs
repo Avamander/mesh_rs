@@ -6,12 +6,15 @@
 
 extern crate alloc;
 
-/// Discards every log line, so a test can call code that logs
+/// Discards every log line, so a test can call code that logs.
+/// A `defmt-serial` build links the library's logger instead.
+#[cfg(not(feature = "defmt-serial"))]
 #[defmt::global_logger]
 struct HostSink;
 
 // SAFETY: the sink does not store state and writes nothing, so there is no buffer to race over and
 // no acquire/release pairing to get wrong.
+#[cfg(not(feature = "defmt-serial"))]
 #[allow(unsafe_code)]
 unsafe impl defmt::Logger for HostSink {
     fn acquire() {}
@@ -28,13 +31,6 @@ fn defmt_panic() -> ! {
     panic!("defmt panic")
 }
 
-/// Held by a test that uses the write queue or the mount state, which are global to the binary
-#[allow(dead_code)]
-pub fn store_guard() -> std::sync::MutexGuard<'static, ()> {
-    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Bring-up diagnostics, off here as on a board that does not enable them
 #[allow(unused_macros)]
 macro_rules! diag {
@@ -44,9 +40,9 @@ macro_rules! diag {
 // The channel actions the loop awaits and runs. The real module is host-safe, so it resolves here
 pub use firmware_common::channel_scan;
 pub use firmware_common::{
-    BoardConfig, CadTune, CompanionCmdReceiver, EgressSender, IngressReceiver, RadioControl, RadioCtrlSender,
-    TxDoneReceiver, battery,
-    client_repeat, config, discovery, durable, identity_key, maintenance, node_name, position, random, readings, sx1262, tz,
+    BoardConfig, CadTune, CompanionCmdReceiver, EgressChannel, EgressSender, IngressChannel, IngressReceiver,
+    RadioControl, RadioCtrlSender, RxFrame, TxDoneChannel, TxDoneReceiver, battery, client_repeat, config, discovery,
+    durable, identity_key, maintenance, node_name, position, random, readings, sx1262, tz,
 };
 
 #[path = "../src/store/records/mod.rs"]

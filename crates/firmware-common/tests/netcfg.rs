@@ -17,6 +17,10 @@ mod flash_store;
 #[allow(dead_code, unused_imports)]
 mod netcfg;
 
+// Credential names used by the `login` commands
+#[cfg(feature = "login")]
+pub use firmware_common::login;
+
 // The command set is wider than any one board dispatches, so most variants are unused here
 #[path = "../src/companion/console.rs"]
 #[allow(dead_code)]

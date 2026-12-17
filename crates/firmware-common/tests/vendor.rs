@@ -3,12 +3,15 @@
 
 extern crate alloc;
 
-/// Discards every log line, so a test can call code that logs
+/// Discards every log line, so a test can call code that logs.
+/// A `defmt-serial` build links the library's logger instead.
+#[cfg(not(feature = "defmt-serial"))]
 #[defmt::global_logger]
 struct HostSink;
 
 // SAFETY: the sink does not store state and writes nothing, so there is no buffer to race over and
 // no acquire/release pairing to get wrong.
+#[cfg(not(feature = "defmt-serial"))]
 #[allow(unsafe_code)]
 unsafe impl defmt::Logger for HostSink {
     fn acquire() {}

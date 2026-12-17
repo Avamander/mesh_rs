@@ -159,7 +159,7 @@ fn cli(engine: &mut Engine<Filter>, state: &mut State, line: &str) -> (bool, Str
 /// A record saved by a line is passed to `restore` on the next boot.
 #[test]
 fn admin_lines_and_record() {
-    let _guard = crate::store_guard();
+    let _guard = crate::engine::tests::store_guard();
     set_mount_state(MountState::Mounted);
     while try_next_write().is_some() {}
     let (mut engine, mut state) = node::<Filter>(2, Role::Repeater, 1_000);
@@ -191,11 +191,11 @@ fn admin_lines_and_record() {
 /// On the running loop, a command sent from `on_event` leaves as a frame, and `next_due` wakes the idle loop on time
 #[test]
 fn loop_sends_and_wakes() {
-    static INGRESS: firmware_common::IngressChannel = firmware_common::IngressChannel::new();
-    static EGRESS: firmware_common::EgressChannel = firmware_common::EgressChannel::new();
-    static TX_DONE: firmware_common::TxDoneChannel = firmware_common::TxDoneChannel::new();
+    static INGRESS: crate::IngressChannel = crate::IngressChannel::new();
+    static EGRESS: crate::EgressChannel = crate::EgressChannel::new();
+    static TX_DONE: crate::TxDoneChannel = crate::TxDoneChannel::new();
 
-    let _guard = crate::store_guard();
+    let _guard = crate::engine::tests::store_guard();
     // Without a store the loop requests no contact from flash
     set_mount_state(MountState::NeedsFormat(ChipContents::Blank));
     let cfg = BoardConfig::eu_narrow("node", Role::Repeater);
@@ -240,7 +240,7 @@ fn loop_sends_and_wakes() {
             snr_db: 5.0,
             freq_err_hz: 0,
         };
-        let frame = firmware_common::RxFrame::from_slice(&advert).unwrap();
+        let frame = crate::RxFrame::from_slice(&advert).unwrap();
         INGRESS.send((frame, meta)).await;
         assert_eq!(posted().await.0, b"advert");
         let (text, at) = posted().await;
@@ -311,6 +311,8 @@ fn alert_delivery() {
     ];
     for (priority, then, want) in cases {
         let (mut sender, mut state) = node::<NoFilter>(2, Role::Repeater, 1_000);
+        // No loop runs here to answer a contact fault from flash
+        sender.set_cold_contacts(false);
         let (mut peer, mut peer_state) = node::<NoFilter>(1, Role::Chat, 1_000);
         for advert in command(&mut sender, &mut state, Command::Advertise) {
             receive(&mut peer, &mut peer_state, &advert, 0);

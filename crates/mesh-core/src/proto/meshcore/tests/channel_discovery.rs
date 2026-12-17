@@ -16,9 +16,9 @@ fn queries_resolve_separately() {
         ..Config::default()
     };
     cfg.add_advertised_channel(b"#MeshCore-RS".to_vec()).unwrap();
-    let (mut server, mut s_st) = MeshCoreProto::new(server_id.clone(), cfg);
+    let (mut server, mut s_st) = resident_node(server_id.clone(), cfg);
     server.set_unix_time(3000);
-    let (mut client, mut c_st) = MeshCoreProto::new(ident(5, Role::Chat), Config::default());
+    let (mut client, mut c_st) = resident_node(ident(5, Role::Chat), Config::default());
 
     let mut requests = Vec::new();
     for (command, at) in [

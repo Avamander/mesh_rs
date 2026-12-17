@@ -546,7 +546,7 @@ fn arrival_scope() {
     let pinned_key = transport::derive_region_key("test");
     let node_id = ident(2, Role::Chat);
 
-    let (mut sender, mut s_state) = MeshCoreProto::new(
+    let (mut sender, mut s_state) = resident_node(
         ident(1, Role::Chat),
         Config {
             channels: vec![ch.clone(), test_ch.clone()],
@@ -555,7 +555,7 @@ fn arrival_scope() {
     );
     let mut pinned_ch = test_ch;
     pinned_ch.scope = FloodScope::Pinned(pinned_key);
-    let (mut node, mut n_state) = MeshCoreProto::new(
+    let (mut node, mut n_state) = resident_node(
         node_id.clone(),
         Config {
             channels: vec![ch, pinned_ch],
@@ -705,14 +705,14 @@ fn arrival_scope() {
 fn received_path_len_byte() {
     let ch = GroupChannel::from_psk(&[0x11u8; 16]).unwrap();
     let node_id = ident(2, Role::Chat);
-    let (mut sender, mut s_state) = MeshCoreProto::new(
+    let (mut sender, mut s_state) = resident_node(
         ident(1, Role::Chat),
         Config {
             channels: vec![ch.clone()],
             ..Config::default()
         },
     );
-    let (mut node, mut n_state) = MeshCoreProto::new(
+    let (mut node, mut n_state) = resident_node(
         node_id.clone(),
         Config {
             channels: vec![ch],

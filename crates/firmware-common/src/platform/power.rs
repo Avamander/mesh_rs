@@ -1526,14 +1526,14 @@ fn reconcile_window(
 /// Serialises tests that mutate the process-global settings: each holds [`test_guard`] for its
 /// duration.
 /// A spin-lock keeps it no_std-clean, freed on drop so a panic never wedges the other.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_LOCKED: portable_atomic::AtomicBool = portable_atomic::AtomicBool::new(false);
 
 /// RAII holder for the shared test lock, releasing it on drop
-#[cfg(test)]
-pub(crate) struct TestGuard;
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestGuard;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestGuard {
     fn drop(&mut self) {
         TEST_LOCKED.store(false, Ordering::Release);
@@ -1541,8 +1541,8 @@ impl Drop for TestGuard {
 }
 
 /// Acquires the shared test lock, spinning until it is free
-#[cfg(test)]
-pub(crate) fn test_guard() -> TestGuard {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_guard() -> TestGuard {
     while TEST_LOCKED
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -1553,9 +1553,9 @@ pub(crate) fn test_guard() -> TestGuard {
 }
 
 /// Whether the loop was woken since the last look, for tests outside this module
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code, reason = "only the tests of crates that build this file in call it")]
-pub(crate) fn take_wake_for_test() -> bool {
+pub fn take_wake_for_test() -> bool {
     WAKE.try_take().is_some()
 }
 

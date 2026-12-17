@@ -6,6 +6,10 @@
 
 extern crate alloc;
 
+// Credential names used by the `login` commands
+#[cfg(feature = "login")]
+pub use firmware_common::login;
+
 #[path = "../src/companion/console.rs"]
 // The command set is wider than any one board dispatches, so most variants are unused here
 #[allow(dead_code)]
