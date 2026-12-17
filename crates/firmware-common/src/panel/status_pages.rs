@@ -54,10 +54,6 @@ pub type Line = heapless::String<48>;
 /// Adverts the Recent page keeps, the newest first
 const RECENT_ADVERT_CAP: usize = 12;
 
-/// Size of the square page markers, with the current page's marker filled
-const MARKER_SIZE: u32 = 5;
-/// Distance between the left edges of two markers
-const MARKER_PITCH: i32 = 8;
 /// Gap between the last marker and the right edge of the display
 const MARKER_MARGIN: i32 = 2;
 /// Fill height in pixels above and below the text of the warning region
@@ -84,10 +80,30 @@ pub enum Fit {
 /// Placement of the page markers
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Markers {
-    /// Along the title row, ending at the right edge
+    /// Along the title row, ending at the right edge: a filled square for the current page and a dot for every other
     Row,
-    /// Down the right edge from the title row, beside the body rows, which stop short of it
+    /// Down the right edge from the title row, beside the body rows, which stop short of it: a filled square for the
+    /// current page and an outlined square for each other page.
     Column,
+}
+
+impl Markers {
+    /// Width and height in pixels of the current page's marker.
+    /// The title row shares its width with the markers, so they are smaller there.
+    const fn size(self) -> u32 {
+        match self {
+            Markers::Row => 3,
+            Markers::Column => 5,
+        }
+    }
+
+    /// Distance in pixels between the same edge of two adjacent markers
+    const fn pitch(self) -> i32 {
+        match self {
+            Markers::Row => 5,
+            Markers::Column => 8,
+        }
+    }
 }
 
 /// Status a row reports, which selects its ink
@@ -1148,8 +1164,8 @@ fn markers_at<D: Dimensions, C: PixelColor>(d: &D, style: &Style<C>, pages: &[Pa
     }
     let width = d.bounding_box().size.width as i32;
     Some(match style.markers {
-        Markers::Row => width - MARKER_MARGIN - count * MARKER_PITCH,
-        Markers::Column => width - MARKER_MARGIN - MARKER_SIZE as i32,
+        Markers::Row => width - MARKER_MARGIN - count * style.markers.pitch(),
+        Markers::Column => width - MARKER_MARGIN - style.markers.size() as i32,
     })
 }
 
@@ -1199,8 +1215,8 @@ where
     Ok(())
 }
 
-/// Draw one marker per page from the title row, along it or down the right edge, filling the
-/// current page's square. The first marker is centred half a title height above the title baseline.
+/// Draw one marker per page from the title row, along it or down the right edge.
+/// The first marker is centred half a title height above the title baseline.
 fn draw_marker<D, C>(
     d: &mut D,
     style: &Style<C>,
@@ -1216,23 +1232,22 @@ where
     let count = pages.len() as i32;
     let shown = index_of(pages, page).unwrap_or(0) as i32;
     let half_title = style.title.character_size.height as i32 / 2;
-    let top = style.title_baseline - half_title - MARKER_SIZE as i32 / 2;
+    let size = style.markers.size();
+    let top = style.title_baseline - half_title - size as i32 / 2;
     let step = match style.markers {
-        Markers::Row => Point::new(MARKER_PITCH, 0),
-        Markers::Column => Point::new(0, MARKER_PITCH),
+        Markers::Row => Point::new(style.markers.pitch(), 0),
+        Markers::Column => Point::new(0, style.markers.pitch()),
     };
     for i in 0..count {
-        let ink = if i == shown {
-            PrimitiveStyle::with_fill(style.accent)
-        } else {
-            PrimitiveStyle::with_stroke(style.accent, 1)
-        };
-        Rectangle::new(
-            offset + Point::new(left, top) + step * i,
-            Size::new(MARKER_SIZE, MARKER_SIZE),
-        )
-        .into_styled(ink)
-        .draw(d)?;
+        let square = Rectangle::new(offset + Point::new(left, top) + step * i, Size::new(size, size));
+        match style.markers {
+            _ if i == shown => d.fill_solid(&square, style.accent)?,
+            // The centre pixel of the 3 px square
+            Markers::Row => d.fill_solid(&square.offset(-1), style.accent)?,
+            Markers::Column => square
+                .into_styled(PrimitiveStyle::with_stroke(style.accent, 1))
+                .draw(d)?,
+        }
     }
     Ok(())
 }
