@@ -59,6 +59,8 @@ psram = ["firmware-common/budget-psram"]
 ble = ["dep:esp-radio", "dep:esp-phy", "esp-radio/ble"]
 net = ["dep:embassy-net", "dep:heapless", "dep:embassy-futures"]
 wifi = ["net", "dep:esp-radio", "dep:esp-phy", "esp-radio/wifi", "esp-rtos/esp-radio", "firmware-common/net", "dep:embassy-sync"]
+# Time from 802.11 Time Advertisement elements, received by a promiscuous channel sweep
+wifi-time = ["wifi", "esp-radio/sniffer", "firmware-common/wifi-time"]
 panic-stash = []
 status-panel = [
     "firmware-common/status-panel",

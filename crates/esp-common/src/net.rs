@@ -6,6 +6,8 @@
 
 #[cfg(feature = "wifi")]
 pub mod wifi;
+#[cfg(feature = "wifi-time")]
+pub mod wifi_time;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 

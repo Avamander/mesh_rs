@@ -16,7 +16,7 @@ default = ["eth"]
 firmware-debug = ["firmware-common/firmware-debug", "esp-common/firmware-debug"]
 
 eth = ["dep:ch390", "esp-common/net"]
-wifi = ["esp-common/wifi"]
+wifi = ["esp-common/wifi", "esp-common/wifi-time"]
 
 [lib]
 test = false

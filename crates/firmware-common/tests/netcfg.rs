@@ -17,6 +17,10 @@ mod flash_store;
 #[allow(dead_code, unused_imports)]
 mod netcfg;
 
+// The scheduler woken by link state changes
+#[cfg(feature = "wifi-time")]
+pub use firmware_common::ambient;
+
 // Credential names used by the `login` commands
 #[cfg(feature = "login")]
 pub use firmware_common::login;
@@ -49,6 +53,7 @@ fn record_decodes_older() {
         enabled: None,
         tcp_companion: None,
         tcp_allow: None,
+        wifi_time: None,
     };
     let n = to_slice(&record, &mut buf).expect("fits");
     let read: WifiRecord = from_slice(&buf[..n]).expect("reads back");

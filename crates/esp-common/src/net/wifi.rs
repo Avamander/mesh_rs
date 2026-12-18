@@ -5,7 +5,7 @@
 //! The controller and clocks run only while Wi-Fi is needed.
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{select, select3, select4};
+use embassy_futures::select::{Either3, Either4, select, select3, select4};
 use embassy_net::{Stack, StackResources};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
@@ -19,6 +19,7 @@ use esp_radio::wifi::{
     DisconnectReason, Interface, PowerSaveMode, Protocol, Protocols, WifiController, WifiError,
 };
 use firmware_common::addr_fmt::Mac;
+use firmware_common::ambient::{self, Method};
 use firmware_common::netcfg::{self, Link, LinkState, SECRET_MAX, SSID_MAX, SavedNetwork, Ssid};
 use firmware_common::power;
 use firmware_common::wifiscan::{self, Ap, Aps, Reselect, ScanState, Security, WIFI_SCAN_CAP};
@@ -178,16 +179,27 @@ pub fn stack_on<const N: usize>(
 /// With no saved network, or while the power mode has dropped the link, waits with the controller
 /// stopped but still handles scan requests.
 pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'static>) -> ! {
+    // Set when a wait below started a beacon time turn
+    let mut time_turn = false;
     loop {
         netcfg::set_link(Link::none());
-        // Surveys run on a fresh, unassociated controller, so any association stops first
+        let sweep_turn = core::mem::take(&mut time_turn) || ambient::take_turn(Method::Wifi);
+        // Surveys run on a fresh, unassociated controller and also feed beacon time.
+        // If a survey ran during a beacon time turn without setting the clock, end the turn here.
         if H::SURVEY && wifisurvey::requested() {
             H::serve_survey(&mut wifi).await;
+            if sweep_turn {
+                ambient::end_turn(Method::Wifi, false);
+            }
             continue;
         }
-        // Allow configuration scans without saved credentials, and serve one requested while the
-        // power mode has dropped the link, since the request is itself the activity that brings it
-        // back up. A reselection still performs the scan, and both requests are cleared together.
+        // Beacon time sweeps also run on a fresh, unassociated controller
+        if sweep_turn {
+            serve_time(&mut wifi).await;
+            continue;
+        }
+        // Allow scans without saved credentials or while power saving dropped the link.
+        // Reselection also runs a scan, and both requests clear together.
         if !configured_and_enabled() || !power::wifi_link_held() {
             if wifiscan::take_request() | wifiscan::take_reselect().is_some() {
                 if netcfg::enabled() {
@@ -196,7 +208,7 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
                     wifiscan::abandoned(ScanState::Off);
                 }
             } else {
-                wait_until_needed::<H>().await;
+                time_turn = wait_until_needed::<H>().await;
             }
             continue;
         }
@@ -213,16 +225,16 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
                     esp_radio::last_calibration_result(),
                 );
                 let changed = Signal::new();
-                // Drop the association when a survey is requested or the power mode stops keeping
-                // the link up.
-                // The outer loop then waits or serves the survey on a fresh controller.
+                // Drop the association attempt for a survey, a beacon time turn, or power saving.
+                // The outer loop then waits or serves the survey or sweep on a fresh controller.
                 let link = associate_on(&mut radio, stack, &changed);
                 let power = power_changes(&changed, true);
-                if H::SURVEY {
-                    let _ = select3(link, H::survey_requested(), power).await;
+                let time = ambient::wait_turn(Method::Wifi);
+                time_turn = if H::SURVEY {
+                    matches!(select4(link, H::survey_requested(), power, time).await, Either4::Fourth(()))
                 } else {
-                    let _ = select(link, power).await;
-                }
+                    matches!(select3(link, power, time).await, Either3::Third(()))
+                };
                 drop(radio);
                 defmt::info!(
                     "wifi: stopped ({=usize} B retained)",
@@ -239,15 +251,22 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
     }
 }
 
-/// Wait with the controller stopped until the radio is needed: a credential change,
-/// a scan, a selected network, the survey tab opening, or the power mode moving back to one
-/// that holds the link.
-async fn wait_until_needed<H: LinkHooks>() {
+/// Wait with the controller stopped until a credential change, scan, survey, beacon time turn, or
+/// power mode change needs the radio, returning whether a beacon time turn started.
+async fn wait_until_needed<H: LinkHooks>() -> bool {
+    let time = ambient::wait_turn(Method::Wifi);
     if H::SURVEY {
-        let _ = select3(disturbed(), H::survey_requested(), power::wait_network_change()).await;
+        let woke = select4(disturbed(), H::survey_requested(), power::wait_network_change(), time);
+        matches!(woke.await, Either4::Fourth(()))
     } else {
-        let _ = select(disturbed(), power::wait_network_change()).await;
+        matches!(select3(disturbed(), power::wait_network_change(), time).await, Either3::Third(()))
     }
+}
+
+/// Run a beacon time sweep in a started turn, on the network window buffer profile
+async fn serve_time(_wifi: &mut WIFI<'static>) {
+    #[cfg(feature = "wifi-time")]
+    super::wifi_time::serve(_wifi, window_profile()).await;
 }
 
 /// Raise `changed` after each [`power::wait_network_change`] wake, so [`associate_on`] re-reads

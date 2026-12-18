@@ -181,7 +181,12 @@ impl Link {
 
 /// Publish the current Wi-Fi status
 pub fn set_link(link: Link) {
-    LINK.lock(|cell| *cell.borrow_mut() = link);
+    let state = link.state;
+    let previous = LINK.lock(|cell| core::mem::replace(&mut *cell.borrow_mut(), link).state);
+    // A beacon time sweep is available only while no association is held
+    if previous != state {
+        notify_beacon_time();
+    }
 }
 
 /// Latest Wi-Fi status reported by the Wi-Fi task
@@ -224,7 +229,15 @@ pub fn panel_owns_switch() -> bool {
 pub fn set_enabled(on: bool) {
     if ENABLED.swap(on, Ordering::Relaxed) != on {
         CHANGED.signal(());
+        notify_beacon_time();
     }
+}
+
+/// Wake the beacon time waiter, since the Wi-Fi switch, the link state and the restored setting decide whether a
+/// sweep can run.
+fn notify_beacon_time() {
+    #[cfg(feature = "wifi-time")]
+    crate::ambient::notify();
 }
 
 /// Wait for the credentials to change.
@@ -250,6 +263,7 @@ fn defaults() -> WifiRecord {
         enabled: None,
         tcp_companion: None,
         tcp_allow: None,
+        wifi_time: None,
     }
 }
 
@@ -291,6 +305,7 @@ fn to_record(networks: &[SavedNetwork]) -> WifiRecord {
     {
         (record.tcp_companion, record.tcp_allow) = TCP_STORED.lock(Cell::get);
     }
+    record.wifi_time = WIFI_TIME.lock(Cell::get);
     let Some((first, rest)) = networks.split_first() else {
         return record;
     };
@@ -329,7 +344,25 @@ pub fn restore(record: Option<WifiRecord>) {
     }
     #[cfg(not(feature = "tcp-companion"))]
     TCP_STORED.lock(|slot| slot.set(record.as_ref().map_or((None, None), |r| (r.tcp_companion, r.tcp_allow))));
+    WIFI_TIME.lock(|slot| slot.set(record.as_ref().and_then(|r| r.wifi_time)));
     note_change();
+    notify_beacon_time();
+}
+
+/// Stored beacon time setting, kept on every build so a build without beacon time writes it back unchanged
+static WIFI_TIME: BlockingMutex<CriticalSectionRawMutex, Cell<Option<[u8; 7]>>> = BlockingMutex::new(Cell::new(None));
+
+/// Stored beacon time setting
+#[must_use]
+pub fn wifi_time() -> Option<[u8; 7]> {
+    WIFI_TIME.lock(Cell::get)
+}
+
+/// Set and persist the beacon time setting
+pub fn set_wifi_time(bytes: [u8; 7]) {
+    if WIFI_TIME.lock(|slot| slot.replace(Some(bytes))) != Some(bytes) {
+        persist(CONFIG.lock(|cell| to_record(cell.borrow().as_slice())));
+    }
 }
 
 /// The `tcp_companion` and `tcp_allow` fields of a [`WifiRecord`]
@@ -885,6 +918,7 @@ mod tests {
                 enabled: None,
                 tcp_companion: Some(true),
                 tcp_allow: field,
+            wifi_time: None,
             }));
             assert_eq!(tcp_allow(), want, "restored from {field:?}");
         }
@@ -924,6 +958,7 @@ mod tests {
             enabled: None,
             tcp_companion: None,
             tcp_allow: None,
+            wifi_time: None,
         };
         let folded = from_record(&old);
         assert_eq!(folded.len(), 1);
@@ -943,6 +978,7 @@ mod tests {
             enabled: None,
             tcp_companion: None,
             tcp_allow: None,
+            wifi_time: None,
         };
         let folded = from_record(&blank);
         assert_eq!(folded.len(), 1);

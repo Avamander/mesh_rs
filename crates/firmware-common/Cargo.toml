@@ -36,6 +36,8 @@ client-repeat = ["mesh-core/client-repeat", "repeater"]
 net = []
 # The companion app over TCP: its setting, allowed network, console properties and status line.
 tcp-companion = ["net"]
+# Time from 802.11 Time Advertisement elements in access point beacons.
+wifi-time = ["net"]
 
 # Shared LR11xx radio bring-up
 lr11xx = ["dep:lr11xx"]
@@ -61,6 +63,11 @@ required-features = ["net"]
 name = "wifisurvey"
 path = "tests/wifisurvey.rs"
 required-features = ["net"]
+
+[[test]]
+name = "wifi_time"
+path = "tests/wifi_time.rs"
+required-features = ["wifi-time"]
 
 [dependencies]
 mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore", "defmt", "records"] }

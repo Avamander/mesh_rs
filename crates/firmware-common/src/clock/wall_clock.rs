@@ -10,9 +10,8 @@ use portable_atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 /// Notifies checkpoint writers whenever the clock changes
 static CLOCK_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// A second clock-change notification, for a receiver task re-seeding a GNSS module's coarse clock.
-/// Separate from [`CLOCK_CHANGED`] because an `embassy` `Signal` wakes only its one registered
-/// waker, and that one is the checkpoint writer's, so a second consumer sharing it would race.
+/// Clock-change signal for GNSS coarse-time aiding.
+/// Separate from [`CLOCK_CHANGED`] because an `embassy` `Signal` holds only one waker.
 static CLOCK_CHANGED_AID: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// Notifies a board's external RTC writer whenever a [`ClockSource::is_synced`] source sets the clock.
@@ -32,9 +31,50 @@ static CLOCK_SOURCE: AtomicU8 = AtomicU8::new(ClockSource::Unset as u8);
 /// Set by `gps sync`, so the receiver's next time report is written whatever the drift
 static GNSS_SYNC: AtomicBool = AtomicBool::new(false);
 
-/// Set while the [`ClockSource::Ambient`] clock came from a GNSS receiver rather than a tower, so
-/// aiding never sends a receiver its own time back. Cleared by every other write.
-static AMBIENT_FROM_RECEIVER: AtomicBool = AtomicBool::new(false);
+/// [`AmbientOrigin`] of the [`ClockSource::Ambient`] clock as a `u8`.
+/// Zero when the clock is not `Ambient` or was claimed through [`claim`] without an origin.
+static AMBIENT_ORIGIN: AtomicU8 = AtomicU8::new(0);
+
+/// Origin of a [`ClockSource::Ambient`] time
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AmbientOrigin {
+    /// External RTC calendar read at boot
+    Rtc = 1,
+    /// GNSS receiver time before a fix
+    Receiver = 2,
+    /// Clock tower reply over the mesh
+    Tower = 3,
+    /// Cellular system information broadcast
+    Cell = 4,
+    /// 802.11 Time Advertisement element in an access point beacon
+    Wifi = 5,
+}
+
+impl AmbientOrigin {
+    fn from_u8(raw: u8) -> Option<AmbientOrigin> {
+        match raw {
+            1 => Some(AmbientOrigin::Rtc),
+            2 => Some(AmbientOrigin::Receiver),
+            3 => Some(AmbientOrigin::Tower),
+            4 => Some(AmbientOrigin::Cell),
+            5 => Some(AmbientOrigin::Wifi),
+            _ => None,
+        }
+    }
+
+    /// Origin name for logs and the console
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            AmbientOrigin::Rtc => "external RTC",
+            AmbientOrigin::Receiver => "GNSS before fix",
+            AmbientOrigin::Tower => "clock tower",
+            AmbientOrigin::Cell => "cell network",
+            AmbientOrigin::Wifi => "Wi-Fi",
+        }
+    }
+}
 
 /// Clock source in increasing priority order
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,8 +86,7 @@ pub enum ClockSource {
     Manual = 1,
     /// Restored from a retained-RAM checkpoint
     Restored = 2,
-    /// Obtained without local verification: a clock tower's reply over the mesh, or a GNSS
-    /// receiver's decoded time before a fix.
+    /// Obtained without local verification, from one of the [`AmbientOrigin`] sources
     Ambient = 3,
     /// Set by a companion command or the Current Time Service
     App = 4,
@@ -65,8 +104,8 @@ impl ClockSource {
     }
 
     /// Whether this source is a user entry or a time reference.
-    /// An external RTC is set from these sources only, never from a restored checkpoint, a mesh clock tower or a
-    /// receiver's time before a fix.
+    /// An external RTC is set from these sources only, never from a restored checkpoint or an
+    /// [`Ambient`](ClockSource::Ambient) source.
     #[must_use]
     pub fn is_synced(self) -> bool {
         matches!(self, ClockSource::Manual | ClockSource::App | ClockSource::Network | ClockSource::Gnss)
@@ -104,7 +143,8 @@ pub enum Correction {
 
 #[must_use]
 pub fn clock_source() -> ClockSource {
-    match CLOCK_SOURCE.load(Ordering::Relaxed) {
+    // Acquire pairs with the Release store in `write`, so an `Ambient` source is read with its origin
+    match CLOCK_SOURCE.load(Ordering::Acquire) {
         1 => ClockSource::Manual,
         2 => ClockSource::Restored,
         3 => ClockSource::Ambient,
@@ -120,11 +160,14 @@ pub fn uptime_secs() -> u32 {
     u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX)
 }
 
-/// Apply `now_unix` according to `source` priority.
-/// A higher-priority source replaces a lower one,
-/// and the current source corrects drift only past [`STEP_THRESHOLD_SECS`],
-/// or at any drift on the first receiver report after [`request_gnss_sync`].
+/// Apply `now_unix` according to `source` priority, replacing lower-priority sources or stepping
+/// the active source past [`STEP_THRESHOLD_SECS`] (and at any drift on [`request_gnss_sync`]).
 pub fn claim(now_unix: u32, source: ClockSource) -> Correction {
+    claim_from(now_unix, source, 0)
+}
+
+/// [`claim`] that records `origin` as the [`AmbientOrigin`] byte when it writes the clock
+fn claim_from(now_unix: u32, source: ClockSource, origin: u8) -> Correction {
     let held = clock_source();
     let forced = source == ClockSource::Gnss && GNSS_SYNC.swap(false, Ordering::Relaxed);
     let decision = if source > held {
@@ -137,24 +180,40 @@ pub fn claim(now_unix: u32, source: ClockSource) -> Correction {
         Correction::Hold
     };
     if decision != Correction::Hold {
-        write(now_unix, source);
+        write(now_unix, source, origin);
     }
     decision
 }
 
-/// Claim a GNSS receiver's decoded time before a fix as [`ClockSource::Ambient`], marked as the
-/// receiver's own so aiding leaves it out.
-/// A time before this firmware's build is a receiver's lost clock, whatever validity it reports,
-/// so it is never claimed.
+/// Claim a pre-fix GNSS receiver time as [`AmbientOrigin::Receiver`] so aiding skips it.
+/// Rejects timestamps earlier than the firmware build epoch, which indicate a lost receiver clock.
 pub fn claim_receiver_time(now_unix: u32) -> Correction {
     if build_epoch().is_some_and(|build| now_unix < build) {
         return Correction::Hold;
     }
-    let decision = claim(now_unix, ClockSource::Ambient);
-    if decision != Correction::Hold {
-        AMBIENT_FROM_RECEIVER.store(true, Ordering::Relaxed);
+    claim_ambient(now_unix, AmbientOrigin::Receiver)
+}
+
+/// Claim `now_unix` as [`ClockSource::Ambient`] from `origin`.
+/// `origin` becomes the clock's origin only when the claim writes the clock.
+pub fn claim_ambient(now_unix: u32, origin: AmbientOrigin) -> Correction {
+    claim_from(now_unix, ClockSource::Ambient, origin as u8)
+}
+
+/// Claim `now_unix` through [`claim_ambient`].
+/// Returns whether the claim set the clock or confirmed an `Ambient` clock within [`STEP_THRESHOLD_SECS`].
+#[must_use]
+pub fn claim_or_confirm_ambient(now_unix: u32, origin: AmbientOrigin) -> bool {
+    claim_ambient(now_unix, origin) != Correction::Hold || clock_source() == ClockSource::Ambient
+}
+
+/// Origin of the clock while its source is [`ClockSource::Ambient`]
+#[must_use]
+pub fn ambient_origin() -> Option<AmbientOrigin> {
+    match clock_source() {
+        ClockSource::Ambient => AmbientOrigin::from_u8(AMBIENT_ORIGIN.load(Ordering::Relaxed)),
+        _ => None,
     }
-    decision
 }
 
 /// Have the receiver's next time report set the clock even inside [`STEP_THRESHOLD_SECS`]
@@ -170,13 +229,14 @@ pub fn gnss_sync_pending() -> bool {
 
 /// Set the wall clock without applying source-priority rules
 pub fn set_wall_clock_unix(now_unix: u32, source: ClockSource) {
-    write(now_unix, source);
+    write(now_unix, source, 0);
 }
 
-fn write(now_unix: u32, source: ClockSource) {
+/// Write the clock and its origin byte, both before the change signals so a woken waiter reads the new origin
+fn write(now_unix: u32, source: ClockSource, origin: u8) {
     WALL_EPOCH_BASE.store(now_unix.saturating_sub(uptime_secs()), Ordering::Relaxed);
-    CLOCK_SOURCE.store(source as u8, Ordering::Relaxed);
-    AMBIENT_FROM_RECEIVER.store(false, Ordering::Relaxed);
+    AMBIENT_ORIGIN.store(origin, Ordering::Relaxed);
+    CLOCK_SOURCE.store(source as u8, Ordering::Release);
     CLOCK_CHANGED.signal(());
     CLOCK_CHANGED_AID.signal(());
     if source.is_synced() {
@@ -234,14 +294,13 @@ pub fn seeded_wall_clock_unix() -> Option<u32> {
     }
 }
 
-/// Return the current Unix time for GNSS coarse-time aiding, or `None` when unseeded or when the
-/// active clock already came from the GNSS receiver.
-/// Time obtained from a mesh clock tower is still returned.
+/// Return the current Unix time for GNSS coarse-time aiding, or `None` when unset or sourced from
+/// GNSS ([`ClockSource::Gnss`] or [`AmbientOrigin::Receiver`]).
 #[must_use]
 pub fn aiding_clock_unix() -> Option<u32> {
     match clock_source() {
         ClockSource::Unset | ClockSource::Gnss => None,
-        ClockSource::Ambient if AMBIENT_FROM_RECEIVER.load(Ordering::Relaxed) => None,
+        ClockSource::Ambient if ambient_origin() == Some(AmbientOrigin::Receiver) => None,
         _ => seeded_wall_clock_unix(),
     }
 }
@@ -277,7 +336,7 @@ pub fn reset_for_test() {
     WALL_EPOCH_BASE.store(0, Ordering::Relaxed);
     CLOCK_SOURCE.store(ClockSource::Unset as u8, Ordering::Relaxed);
     GNSS_SYNC.store(false, Ordering::Relaxed);
-    AMBIENT_FROM_RECEIVER.store(false, Ordering::Relaxed);
+    AMBIENT_ORIGIN.store(0, Ordering::Relaxed);
 }
 
 #[cfg(test)]

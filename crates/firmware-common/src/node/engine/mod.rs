@@ -402,9 +402,11 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
     let mut scan_until: Option<u64> = None;
     let mut scan_queried: Vec<[u8; 32]> = Vec::new();
     let mut scan_next_wave: u64 = 0;
-    // Periodically queries designated clock-tower contacts while the wall clock source ranks below `Mesh`, starting
-    // after a boot hold-off delay.
+    // Queries designated clock-tower contacts in turns granted by the ambient acquisition scheduler, starting after a
+    // boot hold-off delay.
     let mut tower = crate::clock_tower::Scheduler::new(now_ms());
+    // Monotonic deadline of the tower turn waiting for its reply
+    let mut tower_turn_until: Option<u64> = None;
     // Last published self-telemetry readings, so a refresh only steps the engine on a change
     let mut last_self_readings: Option<SelfReadings> = None;
 
@@ -513,10 +515,11 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                 login_changed(),
                 crate::vendor::wait_config_report(),
             ),
-            select3(
+            select4(
                 crate::vendor::wait_cli(),
                 crate::channel_scan::wait_action(),
                 crate::readings::wait_changed(),
+                crate::ambient::wait_changed(crate::ambient::Method::Tower),
             ),
         )
         .await;
@@ -631,7 +634,7 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             // No companion server sends the reply, so this loop steps the engine, sends the one RESP_CODE_CLI_REPLY
             // frame itself, then continues to the tail dispatch so an advert the line raised still reaches the
             // radio.
-            Either3::Third(Either3::First(line)) => {
+            Either3::Third(Either4::First(line)) => {
                 let text = core::str::from_utf8(&line).unwrap_or("");
                 let (prefix, bare) = mesh_core::proto::meshcore::cli::split_reply_prefix(text);
                 let prefix = prefix.as_bytes().to_vec();
@@ -661,9 +664,11 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                     crate::vendor::push_cli_reply(&prefix, handled, &text, &bare).await;
                 }
             }
+            // The tower turn and wake time below are recomputed from the changed rotation
+            Either3::Third(Either4::Fourth(())) => {}
             // A published reading changed or was withdrawn, or the power source changed.
             // The telemetry is refreshed at once, so the next reply has the change and the history has its time.
-            Either3::Third(Either3::Third(())) => {
+            Either3::Third(Either4::Third(())) => {
                 let now = stamp_clocks(&mut engine, &cfg);
                 refresh_self_readings(
                     &mut engine,
@@ -677,7 +682,7 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             // A companion requested a public-channel scan or an add by name.
             // Both need the command dispatch and neighbour table this loop owns, and both fall through to the tail
             // dispatch so the probe or the channel's own advert reaches the radio.
-            Either3::Third(Either3::Second(action)) => {
+            Either3::Third(Either4::Second(action)) => {
                 let now = stamp_clocks(&mut engine, &cfg);
                 match action {
                     crate::channel_scan::Action::Scan => {
@@ -779,14 +784,31 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                 app_command(&mut engine, state, &cfg, cmd, &mut hooks, &mut outputs);
             }
         }
-        // Apply any incoming clock-tower reply before draining outputs
+        // Apply any incoming clock-tower reply before draining outputs.
+        // A reply that sets or confirms the clock stops the ambient rotation, also when it arrives after its turn.
         for out in &outputs {
-            if let Output::Deliver(Event::TimeReply { from, unix_time, tier }) = out {
-                let _moved = tower.on_reply(from, *unix_time, *tier);
+            if let Output::Deliver(Event::TimeReply { from, unix_time, tier }) = out
+                && tower.on_reply(from, *unix_time, *tier)
+            {
+                tower_turn_until = None;
+                crate::ambient::end_turn(crate::ambient::Method::Tower, true);
             }
         }
-        // Issue the next clock-tower time request when its interval is due
-        if now_ms() >= tower.due_at_ms() {
+        if !crate::ambient::finished() {
+            // The tower can run from its next due time while a candidate and randomness exist
+            let ready = {
+                let st = state.borrow();
+                (crate::random::installed() && crate::clock_tower::has_candidate(&st.contacts))
+                    .then_some(tower.due_at_ms())
+            };
+            crate::ambient::set_ready(crate::ambient::Method::Tower, ready);
+        }
+        if tower_turn_until.is_some_and(|until| now_ms() >= until) {
+            tower_turn_until = None;
+            crate::ambient::end_turn(crate::ambient::Method::Tower, false);
+        }
+        // Issue a clock-tower time request in a granted turn
+        if crate::ambient::take_turn(crate::ambient::Method::Tower) {
             let now = stamp_clocks(&mut engine, &cfg);
             let ask = {
                 let st = state.borrow();
@@ -797,8 +819,12 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                     crate::random::draw_u32(),
                 )
             };
-            if let Some(cmd) = ask {
-                engine.handle(&mut *state.borrow_mut(), Input::AppCmd { cmd, now }, &mut outputs);
+            match ask {
+                Some(cmd) => {
+                    engine.handle(&mut *state.borrow_mut(), Input::AppCmd { cmd, now }, &mut outputs);
+                    tower_turn_until = Some(now_ms() + crate::clock_tower::REPLY_WAIT_MS);
+                }
+                None => crate::ambient::end_turn(crate::ambient::Method::Tower, false),
             }
         }
         CLOCK_TOWER.lock(|cell| cell.set(tower.status()));
@@ -1217,9 +1243,10 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             let wake = scan_next_wave.min(until);
             next_wake = Some(next_wake.map_or(wake, |n| n.min(wake)));
         }
-        // Also clamp the wake time to the next scheduled clock-tower check
-        let due = tower.due_at_ms();
-        next_wake = Some(next_wake.map_or(due, |n| n.min(due)));
+        // Also clamp the wake time to the next ambient scheduling change and the tower turn's reply deadline
+        for due in [crate::ambient::wake_ms(), tower_turn_until].into_iter().flatten() {
+            next_wake = Some(next_wake.map_or(due, |n| n.min(due)));
+        }
         clamp_to_hooks(&mut next_wake, &mut hooks);
     }
 }
