@@ -165,11 +165,12 @@ pub fn decode(buf: &[u8]) -> Decoded<'_> {
     }
 }
 
-/// The acknowledged message ID if this frame is an acknowledgement (Table 12)
+/// The acknowledged message ID if this frame is an acknowledgement (Table 12).
+/// The reserved bytes after the ID number two in the note and three from AG3335M firmware V3.3.0.
 #[must_use]
 pub fn acknowledged(message_id: u16, payload: &[u8]) -> Option<u16> {
     match payload {
-        [low, high, _, _] if message_id == msg::ACK => Some(u16::from_le_bytes([*low, *high])),
+        [low, high, _, _, ..] if message_id == msg::ACK => Some(u16::from_le_bytes([*low, *high])),
         _ => None,
     }
 }
