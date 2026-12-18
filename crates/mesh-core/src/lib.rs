@@ -6,6 +6,9 @@
 //! or firmware supplies all I/O.
 
 extern crate alloc;
+// `derive(RecordDecode)` expands to `::mesh_core::records::cbor` paths, which resolve here too
+#[cfg(feature = "records")]
+extern crate self as mesh_core;
 
 pub mod airtime;
 pub mod battery;

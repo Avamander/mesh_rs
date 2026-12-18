@@ -1440,6 +1440,7 @@ dependencies = [
  "heapless 0.9.4",
  "hmac",
  "mesh-qos",
+ "mesh-record-derive",
  "mesh-rs-sha512",
  "minicbor",
  "sha2",
@@ -1460,6 +1461,15 @@ name = "mesh-qos"
 version = "0.8.0"
 dependencies = [
  "defmt 1.2.0",
+]
+
+[[package]]
+name = "mesh-record-derive"
+version = "0.9.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

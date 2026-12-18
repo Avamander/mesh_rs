@@ -1,0 +1,19 @@
+[package]
+name = "mesh-record-derive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Compact CBOR Decode derive for on-flash records, reading the minicbor Encode field attributes."
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"
+
+[lints]
+workspace = true
