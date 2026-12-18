@@ -1,8 +1,9 @@
 //! Wall-clock persistence across warm reboots using RTC memory and the RTC timer.
 //!
-//! On ESP32, the Unix epoch is periodically checkpointed into `rtc_fast` memory.
-//! On ESP32-S3 and ESP32-P4, the epoch is read from the hardware RTC timer while `rtc_fast` memory stores the
-//! validation magic and warm-boot counter.
+//! The Unix epoch is periodically checkpointed into `rtc_fast` memory on every chip.
+//! On ESP32-S3 and ESP32-P4 the hardware RTC timer is set as well, which runs through deep sleep, and a boot takes
+//! the later of the timer and the checkpoint.
+//! The RWDT system reset clears the S3's RTC timer and its boot-time STORE registers, as measured on the MeshPager X2.
 
 // Accesses the persistent boot record in `rtc_fast` memory through volatile pointers
 #![allow(unsafe_code)]
@@ -67,36 +68,30 @@ pub fn reset_cause() -> ResetCause {
 }
 
 /// Persistent 8-byte checkpoint record in `rtc_fast` RAM (magic, warm-boot count, and Unix epoch)
-#[cfg(feature = "esp32")]
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut CLOCK_RECORD: Record = Record { bytes: [0; LEN] };
 
 /// 4-byte aligned wrapper so epoch updates can write a single aligned `u32` word
-#[cfg(feature = "esp32")]
 #[repr(C, align(4))]
 struct Record {
     bytes: [u8; LEN],
 }
 
 // SAFETY: `Record` contains only a byte array valid for any bit pattern
-#[cfg(feature = "esp32")]
 unsafe impl esp_hal::Persistable for Record {}
 
-#[cfg(feature = "esp32")]
 fn load_record() -> Option<Checkpoint> {
     // SAFETY: read once at boot on a single core before any tasks are spawned
     let bytes = unsafe { core::ptr::read_volatile(&raw const CLOCK_RECORD.bytes) };
     Checkpoint::decode(&bytes)
 }
 
-#[cfg(feature = "esp32")]
 fn save_record(cp: &Checkpoint) {
     let bytes = cp.encode();
     // SAFETY: single-core access to the persistent `rtc_fast` record
     unsafe { core::ptr::write_volatile(&raw mut CLOCK_RECORD.bytes, bytes) };
 }
 
-#[cfg(feature = "esp32")]
 fn checkpoint_epoch(epoch: u32) {
     // SAFETY: single-core aligned `u32` write to the epoch field at byte offset 4
     unsafe {
@@ -138,17 +133,7 @@ pub async fn refresh_task(build_epoch: u32) -> ! {
 }
 
 /// Checkpoint cadence (1 s when active, 10 s when power-trimmed)
-#[cfg(feature = "esp32")]
 const CHECKPOINT: firmware_common::power::Cadence = firmware_common::power::Cadence::new(1_000, 10_000, 10_000);
-
-/// Interval between RTC timer resynchronizations from the system wall clock
-#[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
-const REFRESH: embassy_time::Duration = embassy_time::Duration::from_secs(60);
-
-/// Persistent 8-byte boot record in `rtc_fast` RAM (magic, warm-boot count, and boot epoch)
-#[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
-#[esp_hal::ram(unstable(rtc_fast, persistent))]
-static mut CLOCK_RECORD: [u8; LEN] = [0; LEN];
 
 /// Warm-boot count restored at startup
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
@@ -161,29 +146,14 @@ pub fn warm_boots() -> u16 {
     WARM_BOOTS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Read and decode the persistent boot record, returning `None` on a cold boot
-#[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
-fn load_record() -> Option<Checkpoint> {
-    // SAFETY: read once at boot before any tasks run
-    let bytes = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CLOCK_RECORD)) };
-    Checkpoint::decode(&bytes)
-}
-
-/// Encode and write `cp` to the persistent boot record
-#[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
-fn save_record(cp: &Checkpoint) {
-    let bytes = cp.encode();
-    // SAFETY: written once at boot before any tasks run
-    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(CLOCK_RECORD), bytes) };
-}
-
 /// Read the current RTC timer value in whole seconds
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 fn timer_epoch(rtc: &esp_hal::rtc_cntl::Rtc<'_>) -> u32 {
     u32::try_from(rtc.current_time_us() / 1_000_000).unwrap_or(0)
 }
 
-/// Restore the wall clock from the RTC timer at boot and update the persistent boot record.
+/// Restore the wall clock from the later of the RTC timer and the `rtc_fast` checkpoint at boot, and update the
+/// persistent boot record.
 ///
 /// Call after [`crate::reset::reboot_if_post_flash`] so post-flash reboots do not read an
 /// uninitialized RTC timer or double-count warm boots.
@@ -193,26 +163,33 @@ pub fn restore(rtc: &esp_hal::rtc_cntl::Rtc<'_>, build_epoch: u32) -> BootFacts 
     // Register the hardware RNG before any task starts
     crate::random::install();
 
-    // When the `rtc_fast` magic is valid, the RTC timer in the same power domain also survived reset
     let loaded = load_record().map(|record| Checkpoint {
         warm_boots: record.warm_boots,
-        epoch: timer_epoch(rtc),
+        epoch: timer_epoch(rtc).max(record.epoch),
     });
     let facts = clock_persist::restore(loaded, build_epoch);
     WARM_BOOTS.store(facts.warm_boots, core::sync::atomic::Ordering::Relaxed);
     save_record(&facts.plant);
+
+    defmt::info!(
+        "clock: {=str} ({=str}), warm boots {=u16}",
+        facts.verb(),
+        facts.cause.label(),
+        facts.warm_boots
+    );
     facts
 }
 
-/// Periodically update the hardware RTC timer when the system wall clock is synchronized from an
-/// external time source.
+/// Periodically checkpoint the seeded wall clock, and set the hardware RTC timer from a clock synchronized during
+/// this boot.
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 #[embassy_executor::task]
 pub async fn refresh_task(rtc: esp_hal::rtc_cntl::Rtc<'static>) -> ! {
     clock_persist::refresh_loop(
-        || REFRESH,
+        || firmware_common::power::period(CHECKPOINT),
         RefreshSource::Seeded,
         move |epoch| {
+            checkpoint_epoch(epoch);
             if firmware_common::engine::clock_source().is_fresh() {
                 rtc.set_current_time_us(u64::from(epoch) * 1_000_000);
             }
