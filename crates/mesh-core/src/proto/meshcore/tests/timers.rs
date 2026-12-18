@@ -583,6 +583,7 @@ fn engine_tx_done_arms_timer() {
             now: 4_000,
             tx_tag: Some(tx_tag(&bytes)),
             is_flood: true,
+            is_local: true,
         },
         &mut done_out,
     );

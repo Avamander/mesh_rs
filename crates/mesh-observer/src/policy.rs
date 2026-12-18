@@ -20,6 +20,9 @@ pub enum TxPublish {
 pub struct PublishPolicy {
     /// Publish `status` messages
     pub status: bool,
+    /// Include QoS telemetry in `status` messages (opt-in per observer slot)
+    #[cfg(feature = "repeater")]
+    pub qos: bool,
     /// Publish `packets` messages, without which `rx` and `tx` have no effect
     pub packets: bool,
     /// Publish received frames
@@ -35,6 +38,8 @@ impl Default for PublishPolicy {
     fn default() -> PublishPolicy {
         PublishPolicy {
             status: true,
+            #[cfg(feature = "repeater")]
+            qos: false,
             packets: true,
             rx: true,
             tx: TxPublish::AdvertOnly,

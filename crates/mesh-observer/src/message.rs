@@ -140,6 +140,9 @@ pub struct Status<'a> {
     pub stats: Stats,
     /// Observer position, written as `lat` and `lon` in degrees, which the observer firmware does not send
     pub position: Option<Position>,
+    /// Repeater QoS telemetry snapshot, included only when enabled for this observer slot
+    #[cfg(feature = "repeater")]
+    pub qos: Option<mesh_core::mesh_qos::QosSnapshot>,
 }
 
 /// Write a `status` message.
@@ -194,7 +197,46 @@ pub fn write_status<W: Write>(w: &mut W, s: &Status<'_>) -> fmt::Result {
         w.write_str(",\"lon\":")?;
         write_micros(w, pos.lon_micros)?;
     }
+    #[cfg(feature = "repeater")]
+    if let Some(qos) = &s.qos {
+        write_qos(w, qos)?;
+    }
     w.write_char('}')
+}
+
+/// Write the optional `"qos":{...}` telemetry block without allocating
+#[cfg(feature = "repeater")]
+fn write_qos<W: Write>(w: &mut W, q: &mesh_core::mesh_qos::QosSnapshot) -> fmt::Result {
+    write!(
+        w,
+        ",\"qos\":{{\"mode\":\"{}\",\"flags\":{},\"profile\":{},\"budget_ms\":{},\"chutil_pm\":{},\"classes\":{{",
+        q.mode.as_str(),
+        q.flags.bits(),
+        q.profile_version,
+        q.budget_ms_per_min,
+        q.chutil_permille,
+    )?;
+    for (i, class) in mesh_core::mesh_qos::QosClass::ALL.iter().enumerate() {
+        if i > 0 {
+            w.write_char(',')?;
+        }
+        let c = &q.classes[class.index()];
+        write!(
+            w,
+            "\"{}\":{{\"adm\":{},\"brw_ms\":{},\"sc\":{},\"sg\":{},\"sf\":{},\"su\":{},\"exp\":{},\"adm_ms\":{},\"shd_ms\":{}}}",
+            class.as_str(),
+            c.admitted,
+            c.borrowed_ms,
+            c.shed_ceil,
+            c.shed_cong,
+            c.shed_fair,
+            c.shed_chutil,
+            c.expired,
+            c.admitted_air_ms,
+            c.shed_air_ms,
+        )?;
+    }
+    w.write_str("}}")
 }
 
 /// Write one `stats` field when `value` is `Some`, prefixing it with `sep`

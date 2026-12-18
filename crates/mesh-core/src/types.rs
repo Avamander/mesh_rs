@@ -24,8 +24,9 @@ pub struct RxMeta {
 /// [`MeshProtocol::set_channel_readback`].
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
 pub struct ChannelReadback {
-    /// The chip can run channel activity detection at all
-    pub hardware_cad: bool,
+    /// Hardware CAD support exposed by this driver: `None` when CAD admin readback and tuning are unsupported,
+    /// `Some(false)` when compiled without hardware CAD, and `Some(true)` when hardware CAD is enabled.
+    pub hardware_cad: Option<bool>,
     /// The ambient CAD calibration, `None` until a radio loop has published one
     pub cad: Option<CadReadback>,
     /// The noise floor estimate in dBm, `None` before it converged
@@ -44,6 +45,12 @@ pub struct ChannelReadback {
     pub recoveries: u32,
     /// Frames keyed up past the force cap
     pub forced: u32,
+    /// Bitmask (`1 << class_idx`) of QoS relay classes currently backlogged in the radio TX queue
+    #[cfg(feature = "repeater")]
+    pub qos_queued_mask: u8,
+    /// Ambient channel utilization (`0..=1000` per-mille) measured over the radio loop's rolling 60 s window
+    #[cfg(feature = "repeater")]
+    pub chutil_permille: u16,
 }
 
 /// The ambient CAD calibration as a radio loop last published it
@@ -412,6 +419,22 @@ pub enum TxPacing {
     Hold { ms: u16 },
 }
 
+/// Relay QoS metadata carried on an [`OutFrame`] for class-aware queueing, adaptive pacing, and refunds
+#[cfg(feature = "repeater")]
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub struct OutQos {
+    /// Transmit queue band (`Local` for frames originated by this node)
+    pub band: mesh_qos::TxBand,
+    /// Hop count of the forwarded frame, used for hop-ordered flood tie-breaking
+    pub hops: u8,
+    /// Path hash byte width (`1..=3`), used by Direct fast turnaround pacing
+    pub hash_size: u8,
+    /// Frame admitted via HTB surplus borrowing, triggering pacing stretch when adaptive pacing is active
+    pub borrowed: bool,
+    /// True when QoS admission debited class tokens for this frame and may refund them if dropped before TX
+    pub admitted: bool,
+}
+
 /// A frame ready to transmit, with `prio` ordering the transport's TX queue
 #[derive(Clone, Debug)]
 pub struct OutFrame {
@@ -421,6 +444,9 @@ pub struct OutFrame {
     /// The flood dedup key to record so this frame's echo is suppressed, when the emitter has it.
     /// `None` means the engine derives it from the bytes, always `None` for DIRECT frames.
     pub dedup_key: Option<DedupKey>,
+    /// Class-aware scheduling and adaptive pacing metadata (`TxBand::Local` by default)
+    #[cfg(feature = "repeater")]
+    pub qos: OutQos,
 }
 
 impl OutFrame {
@@ -431,6 +457,8 @@ impl OutFrame {
             prio,
             pacing: TxPacing::Origin,
             dedup_key: None,
+            #[cfg(feature = "repeater")]
+            qos: OutQos::default(),
         }
     }
 
@@ -444,6 +472,14 @@ impl OutFrame {
     #[must_use]
     pub fn with_dedup_key(mut self, key: DedupKey) -> OutFrame {
         self.dedup_key = Some(key);
+        self
+    }
+
+    /// Attach relay QoS band, hop count, hash width, borrowing hint, and refund eligibility
+    #[cfg(feature = "repeater")]
+    #[must_use]
+    pub fn with_qos(mut self, qos: OutQos) -> OutFrame {
+        self.qos = qos;
         self
     }
 }

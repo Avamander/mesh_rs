@@ -27,8 +27,11 @@ store-agnss = []
 
 login = []
 
+# Repeater airtime QoS scheduling, telemetry and control channel wiring.
+repeater = ["mesh-core/repeater"]
+
 # Repeat mode of a companion node and its carrier change.
-client-repeat = ["mesh-core/client-repeat"]
+client-repeat = ["mesh-core/client-repeat", "repeater"]
 
 net = []
 # The companion app over TCP: its setting, allowed network, console properties and status line.

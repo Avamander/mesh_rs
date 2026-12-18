@@ -211,6 +211,8 @@ impl EventTag {
             Event::Extension(_) => defmt::intern!("Extension"),
             Event::LbtChanged { .. } => defmt::intern!("LbtChanged"),
             Event::CadTune(_) => defmt::intern!("CadTune"),
+            #[cfg(feature = "repeater")]
+            Event::QosRadioChanged(_) => defmt::intern!("QosRadioChanged"),
             Event::UnknownScopeRx { .. } => defmt::intern!("UnknownScopeRx"),
             Event::UnknownChannelRx { .. } => defmt::intern!("UnknownChannelRx"),
             Event::Text { .. } => defmt::intern!("Text"),

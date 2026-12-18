@@ -10,13 +10,25 @@ use embedded_hal_async::delay::DelayNs;
 use lora_phy::LoRa;
 use lora_phy::mod_params::{DutyCycleParams, ModulationParams, PacketParams, PacketStatus, RadioError, RxMode};
 use lora_phy::mod_traits::{IrqState, RadioKind};
+#[cfg(feature = "repeater")]
+use mesh_core::airtime::ChUtilWindow;
+#[cfg(feature = "repeater")]
+use mesh_core::mesh_qos::{QosRadioConfig, TxBand};
 #[cfg(feature = "firmware-debug")]
 use mesh_core::proto::meshcore::header::Frame;
 use mesh_core::proto::meshcore::header::RouteType;
 use mesh_core::proto::meshcore::status::{ERR_EVENT_CAD_TIMEOUT, ERR_EVENT_FULL, ERR_EVENT_STARTRX_TIMEOUT};
+#[cfg(feature = "repeater")]
+use mesh_core::schedule::{
+    DutyCycleBudget, QosTxQueue, QueuePush, QueuedFrame, Rng, cad_retry_jitter_ms, compute_release_delay_ms,
+};
+#[cfg(not(feature = "repeater"))]
 use mesh_core::schedule::{DutyCycleBudget, Rng, TxPlan, TxQueue, cad_retry_jitter_ms, plan_transmit};
 use mesh_core::sniff::SniffPlan;
+#[cfg(not(feature = "repeater"))]
 use mesh_core::{RadioConfig, RxMeta, TxPacing};
+#[cfg(feature = "repeater")]
+use mesh_core::{RadioConfig, RxMeta};
 
 #[cfg(feature = "firmware-debug")]
 use crate::diag::RadioDiag;
@@ -28,6 +40,8 @@ use crate::noise::{AmbientCad, CadTune, LbtDecision, LbtGate, NoRssi, NoiseFloor
 use crate::power::PowerMode;
 use crate::radiodiag::{DiagCadence, radio_interest};
 use crate::radiodiag::{NoDiag, RadioDiagSource};
+#[cfg(feature = "repeater")]
+use crate::transport::{note_qos_expired, note_qos_refund, note_qos_state};
 use crate::transport::{
     mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_forced, note_lbt_recovery,
     note_noise_floor, note_rx, note_rx_error, note_rx_signal, note_sniff_guard_rearm, note_sniff_reinit, note_tx,
@@ -114,15 +128,31 @@ pub struct RadioSched<RK: RadioKind, DLY: DelayNs> {
     sniff_timed: bool,
     budget: DutyCycleBudget,
     rng: Rng,
+    /// Radio-side QoS configuration updated live via [`RadioControl::SetQos`]
+    #[cfg(feature = "repeater")]
+    qos_cfg: QosRadioConfig,
+    /// Fixed-ring 60 s receive + transmit airtime window for ambient channel utilization
+    #[cfg(feature = "repeater")]
+    chutil_air: ChUtilWindow,
+    /// Earliest time another transmit may attempt the duty-cycle budget after a deferral
+    #[cfg(feature = "repeater")]
+    budget_defer_until_ms: u64,
+    /// Earliest release time of any queued outbound frame, bounding RX windows and sniff waits
+    #[cfg(feature = "repeater")]
+    next_due_ms: Option<u64>,
     /// Frame deferred for its contention delay, a busy channel or the duty-cycle budget, released ahead of the queue
+    #[cfg(not(feature = "repeater"))]
     pending: Option<Vec<u8>>,
     /// The pending frame's pre-transmit wait, which a budget deferral draws again on release
+    #[cfg(not(feature = "repeater"))]
     pending_pacing: TxPacing,
     /// Earliest time the pending frame may be released.
     /// The contention delay and a busy-channel hold both apply here, so the receiver is on until then.
+    #[cfg(not(feature = "repeater"))]
     pending_after_ms: u64,
     /// The pending frame already drew its contention delay, so its release consults the channel and keys up without
     /// drawing another.
+    #[cfg(not(feature = "repeater"))]
     pending_scheduled: bool,
     /// Until when a preamble or header the receiver detected counts as someone keying up.
     /// Zero once a packet arrives, the window elapses, or the grace runs out.
@@ -217,9 +247,21 @@ where
         sniff_timed: false,
         budget: DutyCycleBudget::new(max_airtime_per_minute_ms),
         rng: Rng::new(jitter_seed),
+        #[cfg(feature = "repeater")]
+        qos_cfg: QosRadioConfig::default(),
+        #[cfg(feature = "repeater")]
+        chutil_air: ChUtilWindow::default(),
+        #[cfg(feature = "repeater")]
+        budget_defer_until_ms: 0,
+        #[cfg(feature = "repeater")]
+        next_due_ms: None,
+        #[cfg(not(feature = "repeater"))]
         pending: None,
+        #[cfg(not(feature = "repeater"))]
         pending_pacing: TxPacing::Origin,
+        #[cfg(not(feature = "repeater"))]
         pending_after_ms: 0,
+        #[cfg(not(feature = "repeater"))]
         pending_scheduled: false,
         receiving_until_ms: 0,
         sniff_guard_streak: 0,
@@ -421,6 +463,11 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         publish_modulation(cfg.freq_hz, state.preset);
     }
     let mut buffer = [0u8; crate::MAX_FRAME];
+    #[cfg(feature = "repeater")]
+    let mut queue = QosTxQueue::default();
+    #[cfg(feature = "repeater")]
+    let mut expired_qos = Vec::new();
+    #[cfg(not(feature = "repeater"))]
     let mut queue = TxQueue::default();
     // RX-window guard against IRQ wedge hangs, recomputed on retune to match the modulation length
     let mut rx_guard = Duration::from_micros(state.preset.rx_guard_us(cfg.rx_window_symbols));
@@ -549,6 +596,10 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         );
                         publish_cad_state(transport, &ambient);
                     }
+                    #[cfg(feature = "repeater")]
+                    RadioControl::SetQos(qcfg) => {
+                        state.qos_cfg = qcfg;
+                    }
                     // The node is powering off.
                     // Cold sleep rather than warm, since no configuration is retained and cold sleep draws less.
                     // The loop stops here, so nothing re-arms the receiver after the sleep.
@@ -584,109 +635,267 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         }
         let effective = effective_lbt_mode(&cfg);
         let now_ms = Instant::now().as_millis();
-        // A frame takes its contention delay when it is popped and waits it out with the receiver up, so the
-        // channel is assessed when the frame comes due and not before.
-        // The gate runs only on a release, and a clear result transmits at once.
-        let due = match next_outbound(transport, &mut state, &egress, &mut queue, now_ms) {
-            Some((frame, true)) => Some(frame),
-            Some((frame, false)) => schedule_frame(&mut state, &cfg, frame, now_ms),
-            None => None,
+        #[cfg(feature = "repeater")]
+        {
+        let chutil_pm = state.chutil_air.permille(now_ms);
+        // Drain newly emitted frames into the multi-band queue, drawing each frame's release delay on enqueue
+        // so a delayed flood never head-of-line blocks a higher-priority frame.
+        drain_egress(transport, &mut state, &cfg, &egress, &mut queue, chutil_pm, now_ms);
+        expired_qos.clear();
+        let sched_active = state.qos_cfg.scheduler_active();
+        let due = if now_ms >= state.budget_defer_until_ms {
+            queue.pop_ready(now_ms, &state.qos_cfg, &mut expired_qos)
+        } else {
+            queue.purge_expired(now_ms, &state.qos_cfg, &mut expired_qos);
+            None
         };
-        if let Some(frame) = due {
-            if state.receiving_until_ms > now_ms {
-                // A transmission started while the frame waited, which marks the channel busy.
-                // The receiver stays on to receive the packet.
-                gate.note_window(
-                    WindowObs {
-                        rssi_dbm: None,
-                        preamble_without_packet: true,
-                    },
-                    effective,
-                    cfg.lbt_rssi_threshold,
-                );
-            } else if effective == LbtMode::Cad {
-                // The consult CAD for the gate.
-                // Errors fail open, and the bound inside the probe limits the wait, since lora-phy forbids
-                // cancelling a CAD mid-read.
-                match cad_probe(&mut state, ambient.offset(), CONSULT_CAD_SYMBOLS).await {
-                    Ok(busy) => {
-                        gate.note_cad(busy);
-                        // The gate's CAD scanned this channel at this detPeak, so when a probe was due it counts as
-                        // that probe, and it is the sample taken during traffic.
-                        note_cad_tune::<H>(primary, ambient.note_consult(busy, now_ms), &ambient);
-                        publish_cad_state(transport, &ambient);
-                    }
-                    Err(err) => defmt::warn!("lbt cad probe failed, no evidence: {}", err),
-                }
-            } else if sniff.is_some() && effective == LbtMode::Rssi && RS::AVAILABLE {
-                // Sniffing pauses the noise sampler, so window evidence has aged out.
-                // On a chip whose gate runs carrier sense the consult is one fresh reading with the receiver up.
-                // An arm failure leaves no evidence and the gate fails open.
-                let armed = match state
-                    .lora
-                    .prepare_for_rx(
-                        RxMode::Single(cfg.rx_window_symbols),
-                        &state.modulation,
-                        &state.rx_packet,
-                    )
-                    .await
+        for &(class, airtime_us, _) in &expired_qos {
+            note_tx_settled(transport);
+            note_qos_expired(transport, class as u8, airtime_us);
+        }
+        note_qos_state(transport, queue.queued_class_mask(), chutil_pm);
+        if let Some(mut frame) = due {
+            // Drop frames whose airtime cannot be modelled so they never wedge the transmit queue
+            if frame.airtime_us == 0 {
+                defmt::warn!("tx dropped: airtime not modelled for a {=usize} B frame", frame.frame.len());
+                note_tx_settled(transport);
+                queue.arm_hold_after_tx(frame.prio, frame.qos.band, sched_active, now_ms);
+            } else if !state.budget.can_send(frame.airtime_us, now_ms) {
+                diag!("tx deferred: duty-cycle budget exhausted ({} us frame)", frame.airtime_us);
+                #[cfg(feature = "firmware-debug")]
                 {
-                    Ok(()) => state.lora.start_rx().await,
-                    Err(err) => Err(err),
-                };
-                match armed {
-                    Ok(()) => {
-                        rx_arm.armed();
-                        Timer::after_millis(2).await;
-                        if let Some(dbm) = rssi.rssi_dbm().await {
-                            gate.note_window(
-                                WindowObs {
-                                    rssi_dbm: Some(dbm),
-                                    preamble_without_packet: false,
-                                },
-                                effective,
-                                cfg.lbt_rssi_threshold,
-                            );
+                    state.stats.tx_defer += 1;
+                }
+                state.budget_defer_until_ms = now_ms.saturating_add(250);
+                frame.ready_at_ms = frame.ready_at_ms.max(state.budget_defer_until_ms);
+                queue.push_front(frame, sched_active);
+            } else {
+                if state.receiving_until_ms > now_ms {
+                    // A transmission started while the frame waited, which marks the channel busy.
+                    // The receiver stays on to receive the packet.
+                    gate.note_window(
+                        WindowObs {
+                            rssi_dbm: None,
+                            preamble_without_packet: true,
+                        },
+                        effective,
+                        cfg.lbt_rssi_threshold,
+                    );
+                } else if effective == LbtMode::Cad {
+                    // The consult CAD for the gate.
+                    // Errors fail open, and the bound inside the probe limits the wait, since lora-phy forbids
+                    // cancelling a CAD mid-read.
+                    match cad_probe(&mut state, ambient.offset(), CONSULT_CAD_SYMBOLS).await {
+                        Ok(busy) => {
+                            gate.note_cad(busy);
+                            // The gate's CAD scanned this channel at this detPeak, so when a probe was due it counts
+                            // as that probe, and it is the sample taken during traffic.
+                            note_cad_tune::<H>(primary, ambient.note_consult(busy, now_ms), &ambient);
+                            publish_cad_state(transport, &ambient);
+                        }
+                        Err(err) => defmt::warn!("lbt cad probe failed, no evidence: {}", err),
+                    }
+                } else if sniff.is_some() && effective == LbtMode::Rssi && RS::AVAILABLE {
+                    // Sniffing pauses the noise sampler, so window evidence has aged out.
+                    // On a chip whose gate runs carrier sense the consult is one fresh reading with the receiver up.
+                    // An arm failure does not produce fresh evidence, so the gate fails open.
+                    let armed = match state
+                        .lora
+                        .prepare_for_rx(
+                            RxMode::Single(cfg.rx_window_symbols),
+                            &state.modulation,
+                            &state.rx_packet,
+                        )
+                        .await
+                    {
+                        Ok(()) => state.lora.start_rx().await,
+                        Err(err) => Err(err),
+                    };
+                    match armed {
+                        Ok(()) => {
+                            rx_arm.armed();
+                            Timer::after_millis(2).await;
+                            if let Some(dbm) = rssi.rssi_dbm().await {
+                                gate.note_window(
+                                    WindowObs {
+                                        rssi_dbm: Some(dbm),
+                                        preamble_without_packet: false,
+                                    },
+                                    effective,
+                                    cfg.lbt_rssi_threshold,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            defmt::warn!("lbt rssi consult failed, no evidence: {}", err);
+                            rx_arm.failed(Instant::now().as_millis());
                         }
                     }
-                    Err(err) => {
-                        defmt::warn!("lbt rssi consult failed, no evidence: {}", err);
-                        rx_arm.failed(Instant::now().as_millis());
+                }
+                match gate.allow_tx(now_ms) {
+                    LbtDecision::Busy => {
+                        let (rssi_busy, preamble_busy, cad_busy) = gate.busy_reasons();
+                        note_lbt_busy(transport, rssi_busy, preamble_busy, cad_busy);
+                        // Hold a jittered spell so nodes that deferred together do not collide again
+                        diag!("lbt: channel busy, frame deferred to the next window");
+                        frame.ready_at_ms = now_ms.saturating_add(cad_retry_jitter_ms(&mut state.rng));
+                        queue.push_front(frame, sched_active);
+                    }
+                    // Busy for the whole force cap: a wedged receiver gives the same readings as a jammed channel, so
+                    // the chip is brought up cold once and the new evidence is used.
+                    LbtDecision::Recover => {
+                        note_lbt_recovery(transport);
+                        defmt::warn!("lbt: channel busy past the cap, re-initialising the receiver");
+                        if let Err(err) = state.lora.init().await {
+                            defmt::warn!("lora re-init failed: {}", err);
+                        }
+                        frame.ready_at_ms = now_ms.saturating_add(cad_retry_jitter_ms(&mut state.rng));
+                        queue.push_front(frame, sched_active);
+                    }
+                    decision => {
+                        if decision == LbtDecision::Forced {
+                            note_lbt_forced(transport);
+                            note_err_event(ERR_EVENT_CAD_TIMEOUT);
+                            defmt::warn!("lbt: channel busy past the force cap, sending anyway");
+                        }
+                        // No TX blink in SleepListen, where the LED would be the only load left
+                        if crate::power::mode() != crate::power::PowerMode::SleepListen {
+                            let _ = led.set_high();
+                        }
+                        let is_local = frame.qos.band == TxBand::Local;
+                        match key_up(
+                            transport,
+                            &mut state,
+                            &cfg,
+                            &frame.frame,
+                            frame.airtime_us,
+                            is_local,
+                            &tx_done,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                hooks.transmitted(&frame.frame);
+                                note_tx_settled(transport);
+                            }
+                            Err(err) => {
+                                defmt::warn!("lora tx failed: {}", err);
+                                note_tx_settled(transport);
+                                if frame.qos.admitted
+                                    && let Some(class) = frame.qos.band.class()
+                                {
+                                    note_qos_refund(transport, class as u8, frame.airtime_us);
+                                }
+                            }
+                        }
+                        queue.arm_hold_after_tx(
+                            frame.prio,
+                            frame.qos.band,
+                            sched_active,
+                            Instant::now().as_millis(),
+                        );
+                        let _ = led.set_low();
                     }
                 }
             }
-            match gate.allow_tx(now_ms) {
-                LbtDecision::Busy => {
-                    let (rssi_busy, preamble_busy, cad_busy) = gate.busy_reasons();
-                    note_lbt_busy(transport, rssi_busy, preamble_busy, cad_busy);
-                    // Hold a jittered spell so nodes that deferred together do not collide again
-                    diag!("lbt: channel busy, frame deferred to the next window");
-                    let after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
-                    defer(&mut state, frame, after_ms);
+        }
+        state.next_due_ms = queue
+            .next_ready_ms()
+            .map(|t| t.max(state.budget_defer_until_ms));
+        note_qos_state(transport, queue.queued_class_mask(), chutil_pm);
+        }
+        #[cfg(not(feature = "repeater"))]
+        {
+            // A frame takes its contention delay when it is popped and waits it out with the receiver up, so the
+            // channel is assessed when the frame comes due and not before.
+            // The gate runs only on a release, and a clear result transmits at once.
+            let due = match next_outbound(transport, &mut state, &egress, &mut queue, now_ms) {
+                Some((frame, true)) => Some(frame),
+                Some((frame, false)) => schedule_frame(&mut state, &cfg, frame, now_ms),
+                None => None,
+            };
+            if let Some(frame) = due {
+                if state.receiving_until_ms > now_ms {
+                    gate.note_window(
+                        WindowObs {
+                            rssi_dbm: None,
+                            preamble_without_packet: true,
+                        },
+                        effective,
+                        cfg.lbt_rssi_threshold,
+                    );
+                } else if effective == LbtMode::Cad {
+                    match cad_probe(&mut state, ambient.offset(), CONSULT_CAD_SYMBOLS).await {
+                        Ok(busy) => {
+                            gate.note_cad(busy);
+                            note_cad_tune::<H>(primary, ambient.note_consult(busy, now_ms), &ambient);
+                            publish_cad_state(transport, &ambient);
+                        }
+                        Err(err) => defmt::warn!("lbt cad probe failed, no evidence: {}", err),
+                    }
+                } else if sniff.is_some() && effective == LbtMode::Rssi && RS::AVAILABLE {
+                    let armed = match state
+                        .lora
+                        .prepare_for_rx(
+                            RxMode::Single(cfg.rx_window_symbols),
+                            &state.modulation,
+                            &state.rx_packet,
+                        )
+                        .await
+                    {
+                        Ok(()) => state.lora.start_rx().await,
+                        Err(err) => Err(err),
+                    };
+                    match armed {
+                        Ok(()) => {
+                            rx_arm.armed();
+                            Timer::after_millis(2).await;
+                            if let Some(dbm) = rssi.rssi_dbm().await {
+                                gate.note_window(
+                                    WindowObs {
+                                        rssi_dbm: Some(dbm),
+                                        preamble_without_packet: false,
+                                    },
+                                    effective,
+                                    cfg.lbt_rssi_threshold,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            defmt::warn!("lbt rssi consult failed, no evidence: {}", err);
+                            rx_arm.failed(Instant::now().as_millis());
+                        }
+                    }
                 }
-                // Busy for the whole force cap: a wedged receiver gives the same readings as a jammed channel, so the
-                // chip is brought up cold once and the new evidence is used.
-                LbtDecision::Recover => {
-                    note_lbt_recovery(transport);
-                    defmt::warn!("lbt: channel busy past the cap, re-initialising the receiver");
-                    if let Err(err) = state.lora.init().await {
-                        defmt::warn!("lora re-init failed: {}", err);
+                match gate.allow_tx(now_ms) {
+                    LbtDecision::Busy => {
+                        let (rssi_busy, preamble_busy, cad_busy) = gate.busy_reasons();
+                        note_lbt_busy(transport, rssi_busy, preamble_busy, cad_busy);
+                        diag!("lbt: channel busy, frame deferred to the next window");
+                        let after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
+                        defer(&mut state, frame, after_ms);
                     }
-                    let after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
-                    defer(&mut state, frame, after_ms);
-                }
-                decision => {
-                    if decision == LbtDecision::Forced {
-                        note_lbt_forced(transport);
-                        note_err_event(ERR_EVENT_CAD_TIMEOUT);
-                        defmt::warn!("lbt: channel busy past the force cap, sending anyway");
+                    LbtDecision::Recover => {
+                        note_lbt_recovery(transport);
+                        defmt::warn!("lbt: channel busy past the cap, re-initialising the receiver");
+                        if let Err(err) = state.lora.init().await {
+                            defmt::warn!("lora re-init failed: {}", err);
+                        }
+                        let after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
+                        defer(&mut state, frame, after_ms);
                     }
-                    // No TX blink in SleepListen, where the LED would be the only load left
-                    if crate::power::mode() != crate::power::PowerMode::SleepListen {
-                        let _ = led.set_high();
+                    decision => {
+                        if decision == LbtDecision::Forced {
+                            note_lbt_forced(transport);
+                            note_err_event(ERR_EVENT_CAD_TIMEOUT);
+                            defmt::warn!("lbt: channel busy past the force cap, sending anyway");
+                        }
+                        if crate::power::mode() != crate::power::PowerMode::SleepListen {
+                            let _ = led.set_high();
+                        }
+                        key_up_or_defer(transport, &mut state, &cfg, frame, &tx_done, &mut hooks).await;
+                        let _ = led.set_low();
                     }
-                    key_up_or_defer(transport, &mut state, &cfg, frame, &tx_done, &mut hooks).await;
-                    let _ = led.set_low();
                 }
             }
         }
@@ -696,16 +905,18 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         // Noise floor, ambient probes and diag reads pause here.
         // Chip transactions all run after the select resolves, so a wake never cancels one mid-flight.
         if let Some(plan) = sniff {
-            // Do not wait while local work is pending: a queued frame with nothing pending would otherwise wait on an
-            // unrelated wake, so the pass top pops it now.
-            if sniff_wait(
-                state.pending.is_some(),
-                state.pending_after_ms,
-                !queue.is_empty(),
-                Instant::now().as_millis(),
-            )
-            .is_none()
-            {
+            // Do not wait while local work is pending: a ready queued frame skips the sniff wait outright
+            let sniff_now = Instant::now().as_millis();
+            #[cfg(feature = "repeater")]
+            let skip_sniff = {
+                let due_later = state.next_due_ms.is_some_and(|t| t > sniff_now);
+                let due_now = state.next_due_ms.is_some_and(|t| t <= sniff_now);
+                sniff_wait(due_later, state.next_due_ms.unwrap_or(0), due_now, sniff_now).is_none()
+            };
+            #[cfg(not(feature = "repeater"))]
+            let skip_sniff =
+                sniff_wait(state.pending.is_some(), state.pending_after_ms, !queue.is_empty(), sniff_now).is_none();
+            if skip_sniff {
                 continue;
             }
             // MCU-timed CAD schedule for a chip with no autonomous duty cycle: the chip sleeps between probe starts
@@ -717,7 +928,13 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 let entered = Instant::now();
                 loop {
                     // A deferred frame whose hold has elapsed is released at the pass top
-                    if state.pending.is_some() && Instant::now().as_millis() >= state.pending_after_ms {
+                    #[cfg(feature = "repeater")]
+                    let release_now = state
+                        .next_due_ms
+                        .is_some_and(|t| Instant::now().as_millis() >= t);
+                    #[cfg(not(feature = "repeater"))]
+                    let release_now = state.pending.is_some() && Instant::now().as_millis() >= state.pending_after_ms;
+                    if release_now {
                         break;
                     }
                     // The guard bounds this schedule as it does the duty-cycle wait, so the pass top is never more than
@@ -872,13 +1089,27 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 // only re-checks what the branch entry already allowed.
                 // Only the idle wait (nothing pending, nothing queued) ever runs the full guard, so only it counts
                 // toward the wedge streak below.
-                let idle_guard = state.pending.is_none();
-                let Some(wait_ms) = sniff_wait(
-                    state.pending.is_some(),
-                    state.pending_after_ms,
-                    !queue.is_empty(),
-                    Instant::now().as_millis(),
-                ) else {
+                #[cfg(feature = "repeater")]
+                let (idle_guard, wait_ms) = {
+                    let sniff_now = Instant::now().as_millis();
+                    let due_later = state.next_due_ms.is_some_and(|t| t > sniff_now);
+                    let due_now = state.next_due_ms.is_some_and(|t| t <= sniff_now);
+                    (
+                        state.next_due_ms.is_none(),
+                        sniff_wait(due_later, state.next_due_ms.unwrap_or(0), due_now, sniff_now),
+                    )
+                };
+                #[cfg(not(feature = "repeater"))]
+                let (idle_guard, wait_ms) = (
+                    state.pending.is_none() && queue.is_empty(),
+                    sniff_wait(
+                        state.pending.is_some(),
+                        state.pending_after_ms,
+                        !queue.is_empty(),
+                        Instant::now().as_millis(),
+                    ),
+                );
+                let Some(wait_ms) = wait_ms else {
                     break;
                 };
                 // The chip runs its own duty cycle from here and raises DIO1 when it has something, so the MCU's clocks
@@ -998,7 +1229,17 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         // environment actually is.
         // The modem is idle between receive windows here, so there is no RX to stop, and the arming below restarts
         // the receiver.
-        let idle = state.pending.is_none() && queue.is_empty();
+        let has_outbound = !queue.is_empty() || {
+            #[cfg(not(feature = "repeater"))]
+            {
+                state.pending.is_some()
+            }
+            #[cfg(feature = "repeater")]
+            {
+                false
+            }
+        };
+        let idle = !has_outbound;
         if ambient.probe_due(effective, idle, Instant::now().as_millis()) {
             ambient.stamp(Instant::now().as_millis());
             match cad_probe(&mut state, ambient.offset(), PROBE_CAD_SYMBOLS).await {
@@ -1037,7 +1278,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         let mut window_rssi = None;
         if RS::AVAILABLE {
             let now_ms = Instant::now().as_millis();
-            if noise.due(now_ms, state.pending.is_some() || effective == LbtMode::Rssi) {
+            if noise.due(now_ms, has_outbound || effective == LbtMode::Rssi) {
                 noise.stamp(now_ms);
                 Timer::after_millis(2).await;
                 if let Some(dbm) = rssi.rssi_dbm().await {
@@ -1194,7 +1435,12 @@ async fn handle_rx<RK, DLY, FE, H>(
     // A received frame is inlined rather than heap-allocated
     let frame = crate::RxFrame::from_slice(&buffer[..usize::from(len)]).unwrap_or_default();
     // Charge the modelled time on air, so channel activity is measured from receptions too
-    crate::engine::note_rx_airtime(u64::from(state.preset.airtime_us(usize::from(len)).unwrap_or(0)));
+    let rx_air_us = state.preset.airtime_us(usize::from(len)).unwrap_or(0);
+    crate::engine::note_rx_airtime(u64::from(rx_air_us));
+    #[cfg(feature = "repeater")]
+    if rx_air_us > 0 {
+        state.chutil_air.record(rx_air_us, Instant::now().as_millis());
+    }
     note_rx(
         transport,
         RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood(),
@@ -1302,10 +1548,79 @@ fn sniff_guard_escalate(streak: u8) -> (u8, bool) {
     }
 }
 
-/// Returns the next outbound frame and whether it already drew its contention delay, preferring the deferred frame.
-/// A deferred frame remains pending until its release time, blocking queued frames behind it.
-/// The release may follow a contention delay, a busy-channel hold or the budget.
-/// A frame taken from the queue leaves its pacing in `pending_pacing`.
+/// Drain every pending frame from `egress` into `queue`, drawing its release delay on enqueue
+#[cfg(feature = "repeater")]
+#[allow(clippy::too_many_arguments, reason = "flat radio loop state")]
+fn drain_egress<RK: RadioKind, DLY: DelayNs>(
+    transport: usize,
+    state: &mut RadioSched<RK, DLY>,
+    cfg: &BoardConfig,
+    egress: &EgressReceiver,
+    queue: &mut QosTxQueue,
+    chutil_permille: u16,
+    now_ms: u64,
+) {
+    let sched_active = state.qos_cfg.scheduler_active();
+    let cad_ms = u32::try_from(state.preset.cad_us(CONSULT_CAD_SYMBOLS) / 1000).unwrap_or(16).max(1);
+    while let Ok((prio, pacing, qos, frame)) = egress.try_receive() {
+        let airtime_us = state.preset.airtime_us(frame.len()).unwrap_or(0);
+        let is_flood = RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood();
+        let delay_ms = compute_release_delay_ms(
+            &mut state.rng,
+            is_flood,
+            pacing,
+            qos,
+            airtime_us,
+            cfg.tx_delay_factor,
+            cfg.direct_tx_delay_factor,
+            None,
+            &state.qos_cfg,
+            cad_ms,
+            chutil_permille,
+        );
+        let entry = QueuedFrame {
+            enqueued_ms: now_ms,
+            ready_at_ms: now_ms.saturating_add(delay_ms),
+            prio,
+            pacing,
+            qos,
+            airtime_us,
+            frame,
+        };
+        match queue.push(entry, sched_active) {
+            QueuePush::Admitted => {}
+            QueuePush::EvictedOldest {
+                class,
+                airtime_us,
+                admitted,
+                ..
+            } => {
+                note_tx_settled(transport);
+                if admitted {
+                    note_qos_expired(transport, class as u8, airtime_us);
+                }
+            }
+            QueuePush::DroppedIncoming => {
+                defmt::warn!("tx band full, dropping outbound frame");
+                note_err_event(ERR_EVENT_FULL);
+                note_tx_settled(transport);
+                if qos.admitted
+                    && let Some(class) = qos.band.class()
+                {
+                    note_qos_refund(transport, class as u8, airtime_us);
+                }
+                #[cfg(feature = "firmware-debug")]
+                {
+                    state.stats.tx_drop += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Drain the egress channel into `queue` and return the next frame due for transmit, with `true` when it already drew
+/// its contention delay and is ready for the channel consult.
+#[cfg(not(feature = "repeater"))]
 fn next_outbound<RK: RadioKind, DLY: DelayNs>(
     transport: usize,
     state: &mut RadioSched<RK, DLY>,
@@ -1335,6 +1650,105 @@ fn next_outbound<RK: RadioKind, DLY: DelayNs>(
     let (pacing, frame) = queue.pop()?;
     state.pending_pacing = pacing;
     Some((frame, false))
+}
+
+/// Hold `frame` in `pending` until `after_ms`, marking its contention delay as already drawn
+#[cfg(not(feature = "repeater"))]
+fn defer<RK: RadioKind, DLY: DelayNs>(state: &mut RadioSched<RK, DLY>, frame: Vec<u8>, after_ms: u64) {
+    state.pending = Some(frame);
+    state.pending_after_ms = after_ms;
+    state.pending_scheduled = true;
+}
+
+/// Draw `frame`'s contention delay and either return it for immediate consult or defer it in `pending`
+#[cfg(not(feature = "repeater"))]
+fn schedule_frame<RK: RadioKind, DLY: DelayNs>(
+    state: &mut RadioSched<RK, DLY>,
+    cfg: &BoardConfig,
+    frame: Vec<u8>,
+    now_ms: u64,
+) -> Option<Vec<u8>> {
+    let Ok(airtime_us) = state.preset.airtime_us(frame.len()) else {
+        defmt::warn!("tx deferred: airtime not modelled for a {=usize} B frame", frame.len());
+        state.pending = Some(frame);
+        state.pending_after_ms = 0;
+        state.pending_scheduled = false;
+        return None;
+    };
+    let is_flood = RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood();
+    let plan = plan_transmit(
+        &mut state.budget,
+        &mut state.rng,
+        is_flood,
+        state.pending_pacing,
+        airtime_us,
+        now_ms,
+        cfg.tx_delay_factor,
+        cfg.direct_tx_delay_factor,
+        None,
+    );
+    match plan {
+        TxPlan::Defer => {
+            diag!("tx deferred: duty-cycle budget exhausted ({} us frame)", airtime_us);
+            #[cfg(feature = "firmware-debug")]
+            {
+                state.stats.tx_defer += 1;
+            }
+            state.pending = Some(frame);
+            state.pending_after_ms = 0;
+            state.pending_scheduled = false;
+            None
+        }
+        TxPlan::Send { delay_ms } => {
+            diag!(
+                "tx {} B {=str}, contention {} ms, airtime {} us",
+                frame.len(),
+                if is_flood { "flood" } else { "direct" },
+                delay_ms,
+                airtime_us,
+            );
+            if delay_ms > 0 {
+                defer(state, frame, now_ms + delay_ms);
+                None
+            } else {
+                Some(frame)
+            }
+        }
+    }
+}
+
+/// Key `frame` up now, or defer it for the budget when the rolling window filled while it waited
+#[cfg(not(feature = "repeater"))]
+async fn key_up_or_defer<RK: RadioKind, DLY: DelayNs, H: RadioHooks>(
+    transport: usize,
+    state: &mut RadioSched<RK, DLY>,
+    cfg: &BoardConfig,
+    frame: Vec<u8>,
+    tx_done: &TxDoneSender,
+    hooks: &mut H,
+) {
+    let Ok(airtime_us) = state.preset.airtime_us(frame.len()) else {
+        defmt::warn!("tx dropped: airtime not modelled for a {=usize} B frame", frame.len());
+        note_tx_settled(transport);
+        return;
+    };
+    if !state.budget.can_send(airtime_us, Instant::now().as_millis()) {
+        diag!("tx deferred: duty-cycle budget filled during the wait");
+        state.pending = Some(frame);
+        state.pending_after_ms = 0;
+        state.pending_scheduled = false;
+        return;
+    }
+    match key_up(transport, state, cfg, &frame, airtime_us, true, tx_done).await {
+        Ok(()) => {
+            hooks.transmitted(&frame);
+            note_tx_settled(transport);
+        }
+        Err(err) => {
+            defmt::warn!("lora tx failed: {}", err);
+            note_tx_settled(transport);
+        }
+    }
 }
 
 /// The effective LBT mode, degrading `Cad` to `Rssi` on non-CAD builds
@@ -1436,10 +1850,14 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
                 preamble: state.receiving_until_ms > now_ms,
             };
         }
-        // Only a frame waiting out its delay or a busy hold bounds the window.
-        // One deferred for the budget waits for the window to end, since the budget frees on the minute's clock.
+        // Only a frame waiting out its delay or a busy hold bounds the window
         let mut bound_ms = guard_ms - elapsed_ms;
-        if state.pending.is_some() && state.pending_scheduled {
+        #[cfg(feature = "repeater")]
+        if let Some(due_ms) = state.next_due_ms {
+            bound_ms = bound_ms.min(due_ms.saturating_sub(now_ms).max(1));
+        }
+        #[cfg(not(feature = "repeater"))]
+        if state.pending.is_some() && state.pending_after_ms > 0 {
             bound_ms = bound_ms.min(state.pending_after_ms.saturating_sub(now_ms).max(1));
         }
         let released = sleepable.map(crate::power::Awake::sleepable);
@@ -1479,7 +1897,11 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
             Err(_) => {
                 // An elapsed guard is handled at the loop top
                 let now_ms = Instant::now().as_millis();
-                let frame_due = state.pending.is_some() && state.pending_scheduled && now_ms >= state.pending_after_ms;
+                #[cfg(feature = "repeater")]
+                let frame_due = state.next_due_ms.is_some_and(|due_ms| now_ms >= due_ms);
+                #[cfg(not(feature = "repeater"))]
+                let frame_due =
+                    state.pending.is_some() && state.pending_after_ms > 0 && now_ms >= state.pending_after_ms;
                 if !frame_due {
                     continue;
                 }
@@ -1494,7 +1916,14 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
                     );
                     note_lbt_busy(transport, false, true, false);
                     diag!("lbt: transmission detected during the delay, frame deferred");
-                    state.pending_after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
+                    #[cfg(feature = "repeater")]
+                    {
+                        state.next_due_ms = Some(now_ms.saturating_add(cad_retry_jitter_ms(&mut state.rng)));
+                    }
+                    #[cfg(not(feature = "repeater"))]
+                    {
+                        state.pending_after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
+                    }
                     continue;
                 }
                 // Stand the receiver down cleanly so the consult starts from standby
@@ -1510,110 +1939,6 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
     }
 }
 
-/// Defer `frame` until `after_ms`, ahead of the queue
-fn defer<RK: RadioKind, DLY: DelayNs>(state: &mut RadioSched<RK, DLY>, frame: Vec<u8>, after_ms: u64) {
-    state.pending = Some(frame);
-    state.pending_after_ms = after_ms;
-    state.pending_scheduled = true;
-}
-
-/// Draw a freshly popped frame's plan.
-/// A budget deferral holds it with no delay drawn, a contention delay defers it until the delay expires,
-/// and a zero delay returns it to the caller for the channel check now.
-fn schedule_frame<RK: RadioKind, DLY: DelayNs>(
-    state: &mut RadioSched<RK, DLY>,
-    cfg: &BoardConfig,
-    frame: Vec<u8>,
-    now_ms: u64,
-) -> Option<Vec<u8>> {
-    // An uncomputable airtime defers the frame rather than poisoning the budget with a bad figure
-    let Ok(airtime_us) = state.preset.airtime_us(frame.len()) else {
-        defmt::warn!("tx deferred: airtime not modelled for a {=usize} B frame", frame.len());
-        state.pending = Some(frame);
-        state.pending_after_ms = 0;
-        state.pending_scheduled = false;
-        return None;
-    };
-    let is_flood = RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood();
-    let plan = plan_transmit(
-        &mut state.budget,
-        &mut state.rng,
-        is_flood,
-        state.pending_pacing,
-        airtime_us,
-        now_ms,
-        cfg.tx_delay_factor,
-        cfg.direct_tx_delay_factor,
-        // No reception-score bias ported
-        None,
-    );
-    match plan {
-        TxPlan::Defer => {
-            diag!("tx deferred: duty-cycle budget exhausted ({} us frame)", airtime_us);
-            #[cfg(feature = "firmware-debug")]
-            {
-                state.stats.tx_defer += 1;
-            }
-            // Retried as soon as the budget frees, and the plan is drawn again then
-            state.pending = Some(frame);
-            state.pending_after_ms = 0;
-            state.pending_scheduled = false;
-            None
-        }
-        TxPlan::Send { delay_ms } => {
-            diag!(
-                "tx {} B {=str}, contention {} ms, airtime {} us",
-                frame.len(),
-                if is_flood { "flood" } else { "direct" },
-                delay_ms,
-                airtime_us,
-            );
-            if delay_ms > 0 {
-                defer(state, frame, now_ms + delay_ms);
-                None
-            } else {
-                Some(frame)
-            }
-        }
-    }
-}
-
-/// Key `frame` up now, or defer it for the budget when the rolling window filled while it waited
-async fn key_up_or_defer<RK: RadioKind, DLY: DelayNs, H: RadioHooks>(
-    transport: usize,
-    state: &mut RadioSched<RK, DLY>,
-    cfg: &BoardConfig,
-    frame: Vec<u8>,
-    tx_done: &TxDoneSender,
-    hooks: &mut H,
-) {
-    // An uncomputable airtime holds the frame rather than poisoning the budget with a bad figure
-    let Ok(airtime_us) = state.preset.airtime_us(frame.len()) else {
-        defmt::warn!("tx deferred: airtime not modelled for a {=usize} B frame", frame.len());
-        state.pending = Some(frame);
-        state.pending_after_ms = 0;
-        state.pending_scheduled = false;
-        return;
-    };
-    if !state.budget.can_send(airtime_us, Instant::now().as_millis()) {
-        diag!("tx deferred: duty-cycle budget filled during the wait");
-        state.pending = Some(frame);
-        state.pending_after_ms = 0;
-        state.pending_scheduled = false;
-        return;
-    }
-    match key_up(transport, state, cfg, &frame, airtime_us, tx_done).await {
-        Ok(()) => {
-            hooks.transmitted(&frame);
-            note_tx_settled(transport);
-        }
-        Err(err) => {
-            defmt::warn!("lora tx failed: {}", err);
-            note_tx_settled(transport);
-        }
-    }
-}
-
 /// Transmit `frame` at once: the channel was judged clear for this instant
 async fn key_up<RK: RadioKind, DLY: DelayNs>(
     transport: usize,
@@ -1621,6 +1946,7 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
     cfg: &BoardConfig,
     frame: &[u8],
     airtime_us: u32,
+    is_local: bool,
     tx_done: &TxDoneSender,
 ) -> Result<(), RadioError> {
     let is_flood = RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood();
@@ -1641,11 +1967,14 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
     // records airtime.
     let done_ms = Instant::now().as_millis();
     state.budget.record(airtime_us, done_ms);
+    #[cfg(feature = "repeater")]
+    state.chutil_air.record(airtime_us, done_ms);
     let _ = tx_done.try_send(TxComplete {
         airtime_us,
         at: done_ms,
         tx_tag: mesh_core::tx_tag(frame),
         is_flood,
+        is_local,
     });
     // Beside the packet counts, and for the same reason.
     // The completion above is dropped rather than waited on, so a total charged off it would run short of what this

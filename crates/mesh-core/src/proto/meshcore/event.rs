@@ -370,6 +370,11 @@ pub enum Event {
     /// The driver forwards it to the radio loop and persists any pinned offset.
     /// Internal signal.
     CadTune(cli::CadTune),
+    /// QoS mode, flags, or class quotas changed via the admin CLI (`qos ...`).
+    /// The driver forwards the radio-side subset to the radio loop.
+    /// Internal signal.
+    #[cfg(feature = "repeater")]
+    QosRadioChanged(mesh_qos::QosRadioConfig),
     /// A `TRANSPORT_FLOOD` packet whose transport code matches no known region (excluding the
     /// wildcard 0). Emitted once per first-seen packet.
     UnknownScopeRx {

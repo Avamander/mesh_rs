@@ -1,0 +1,18 @@
+[package]
+name = "mesh-qos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Airtime-based hierarchical token bucket QoS, heavy-hitter fairness, and adaptive pacing for MeshCore repeaters."
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+
+[dependencies]
+defmt = { workspace = true, optional = true }
+
+[lints]
+workspace = true

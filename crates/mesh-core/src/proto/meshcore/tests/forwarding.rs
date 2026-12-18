@@ -566,3 +566,184 @@ fn gated_flood_relays_better_copy() {
         );
     }
 }
+
+// Under an advert burst on a radio-equipped repeater, QoS sheds excess flood adverts at their ceiling
+// while direct relays and local sends still pass, and the `qos` admin CLI configures and reports it.
+#[cfg(feature = "repeater")]
+#[test]
+fn qos_advert_ceiling_sheds_while_direct_passes() {
+    use crate::airtime::{Modem, RadioConfig};
+    use crate::proto::meshcore::advert::Advert;
+
+    let rid = ident(2, Role::Repeater);
+    let cfg = Config {
+        radio: Some(Modem::Lora(RadioConfig::default())),
+        max_airtime_per_minute_ms: 6_000,
+        ..Config::default()
+    };
+    let (mut eng, mut state) = NodeEngine::<MeshCoreProto>::new(rid.clone(), cfg);
+
+    // Send 8 distinct valid signed flood adverts from different peers at t = 0..80 ms
+    let mut relayed_advs = 0usize;
+    for i in 10u8..18 {
+        let peer = ident(i, Role::Chat);
+        let mut adv = Advert::from_fields(
+            peer.public_key(),
+            100 + u32::from(i),
+            Role::Chat,
+            None,
+            None,
+            None,
+            b"peer",
+        );
+        adv.signature = peer.sign(&adv.signed_region());
+        let frame = Frame::originate(
+            RouteType::Flood,
+            PayloadType::Advert,
+            Path::new(1, Vec::new()).unwrap(),
+            adv.serialize(),
+        );
+        let raw = frame.serialize().unwrap();
+        let mut out = Vec::new();
+        eng.handle(
+            &mut state,
+            Input::RawRx {
+                frame: &raw,
+                meta: None,
+                now: u64::from(i) * 10,
+            },
+            &mut out,
+        );
+        if out.iter().any(|o| matches!(o, Output::Tx { .. })) {
+            relayed_advs += 1;
+        }
+    }
+    assert!(relayed_advs > 0 && relayed_advs < 8, "advert burst partially shed: {relayed_advs}");
+    assert!(eng.protocol().qos().stats(mesh_qos::QosClass::FloodAdvert).shed_ceil > 0);
+
+    // A direct data frame routed through this repeater still passes
+    let direct_frame = Frame {
+        route: RouteType::Direct,
+        payload_type: PayloadType::TxtMsg as u8,
+        version: 0,
+        transport_codes: None,
+        path: Path::new(1, vec![rid.public_key()[0], 0xEE]).unwrap(),
+        payload: vec![0xAA; 24],
+    };
+    let direct_raw = direct_frame.serialize().unwrap();
+    let mut out = Vec::new();
+    eng.handle(
+        &mut state,
+        Input::RawRx {
+            frame: &direct_raw,
+            meta: None,
+            now: 200,
+        },
+        &mut out,
+    );
+    let direct_tx = out.iter().find_map(|o| match o {
+        Output::Tx { frame, .. } => Some(frame),
+        _ => None,
+    });
+    let direct_tx = direct_tx.expect("direct relay passes while advert band is saturated");
+    assert_eq!(direct_tx.qos.band, mesh_qos::TxBand::DirectData);
+
+    // Admin CLI round-trip emits SettingChanged + QosRadioChanged and shows up in config_diff
+    let mut out = Vec::new();
+    eng.handle(
+        &mut state,
+        Input::AppCmd {
+            cmd: Command::RunCli {
+                line: b"qos class fadv min=10 max=20".to_vec(),
+                token: None,
+            },
+            now: 300,
+        },
+        &mut out,
+    );
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Output::Deliver(Event::SettingChanged(NodeSetting::QosOverrides(_)))
+    )));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Deliver(Event::QosRadioChanged(_))))
+    );
+    assert!(
+        eng.config_diff()
+            .iter()
+            .any(|l| l.starts_with("qos class fadv min=10 max=20"))
+    );
+
+    // CBOR persistence round-trip for QoS ConfigRecord variants
+    #[cfg(feature = "records")]
+    {
+        use crate::records::{ConfigRecord, ConfigValue};
+        for setting in [
+            NodeSetting::QosMode(mesh_qos::QosMode::Monitor),
+            NodeSetting::QosFlags(mesh_qos::QosFlags(
+                mesh_qos::QosFlags::ADMISSION | mesh_qos::QosFlags::PACING,
+            )),
+            NodeSetting::QosOverrides(eng.protocol().qos().overrides()),
+        ] {
+            let rec = ConfigRecord::from_setting(&setting).expect("persistable");
+            let bytes = minicbor::to_vec(&rec).unwrap();
+            let decoded: ConfigRecord = minicbor::decode(&bytes).unwrap();
+            assert_eq!(decoded.value.to_setting_checked(), Some(setting));
+        }
+        assert_eq!(ConfigValue::QosMode(99).to_setting_checked(), None);
+    }
+}
+
+// DIRECT TRACE relays go through QoS admission in the Bulk band instead of bypassing as Local
+#[cfg(feature = "repeater")]
+#[test]
+fn trace_relay_uses_bulk_qos_band() {
+    use crate::airtime::{Modem, RadioConfig};
+
+    let rid = ident(0x41, Role::Repeater);
+    let cfg = Config {
+        radio: Some(Modem::Lora(RadioConfig::default())),
+        max_airtime_per_minute_ms: 6_000,
+        ..Config::default()
+    };
+    let (mut eng, mut state) = NodeEngine::<MeshCoreProto>::new(rid.clone(), cfg);
+    // TRACE payload: tag(4) + auth(4) + flags(1) + path_hashes([our_hash, next_hash])
+    let mut payload = vec![0u8; 9];
+    payload[0] = 0x11;
+    payload.push(rid.public_key()[0]);
+    payload.push(0x99);
+    let trace_frame = Frame {
+        route: RouteType::Direct,
+        payload_type: PayloadType::Trace as u8,
+        version: 0,
+        transport_codes: None,
+        path: Path::empty(1).unwrap(),
+        payload,
+    };
+    let raw = trace_frame.serialize().unwrap();
+    let mut out = Vec::new();
+    eng.handle(
+        &mut state,
+        Input::RawRx {
+            frame: &raw,
+            meta: Some(RxMeta {
+                rssi_dbm: -70,
+                snr_db: 5.0,
+                freq_err_hz: 0,
+            }),
+            now: 100,
+        },
+        &mut out,
+    );
+    let tx = out
+        .iter()
+        .find_map(|o| match o {
+            Output::Tx { frame, .. } => Some(frame),
+            _ => None,
+        })
+        .expect("trace relay emitted");
+    assert_eq!(tx.qos.band, mesh_qos::TxBand::Bulk);
+    assert!(tx.qos.admitted);
+    assert_eq!(eng.protocol().qos().stats(mesh_qos::QosClass::Bulk).admitted_total(), 1);
+}

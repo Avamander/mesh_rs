@@ -11,6 +11,7 @@ description = "MeshCore observer feed: topic templates, status, packet and neigh
 default = []
 mqtt = ["dep:embedded-io-async"]
 ws = ["mqtt", "dep:sha1"]
+repeater = ["mesh-core/repeater"]
 
 [dependencies]
 sha1 = { version = "0.10", default-features = false, optional = true }

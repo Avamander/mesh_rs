@@ -26,13 +26,15 @@ pub enum Input<'a, P: MeshProtocol> {
     /// A timer fired
     Timer { now: Instant },
     /// A transmit completed: `airtime_us` feeds the advisory window, `tx_tag` anchors the retransmit deadline at
-    /// key-up, and `is_flood` routes the sent totals.
+    /// key-up, `is_flood` routes the sent totals, and `is_local` debits locally originated airtime from the QoS
+    /// surplus pool once the frame actually keys up.
     /// First point at which transmission is confirmed.
     TxDone {
         airtime_us: u32,
         now: Instant,
         tx_tag: Option<TxTag>,
         is_flood: bool,
+        is_local: bool,
     },
     /// The frame with content tag `tag` did not key up.
     /// Only a host driver whose transports report failures sends it.
@@ -100,6 +102,12 @@ impl<P: MeshProtocol> NodeEngine<P> {
     pub fn with_radio(mut self, radio: Modem) -> Self {
         self.proto.set_radio(radio);
         self
+    }
+
+    /// The protocol machine, for a driver that reads state the engine does not broker
+    #[must_use]
+    pub fn protocol(&self) -> &P {
+        &self.proto
     }
 
     /// The protocol machine, for a driver that reaches state the engine does not broker
@@ -341,10 +349,15 @@ impl<P: MeshProtocol> NodeEngine<P> {
                 now,
                 tx_tag,
                 is_flood,
+                is_local,
             } => {
                 self.airtime.record(airtime_us, now);
                 // Sent totals use the airtime the frame took on air, not the modelled figure
                 self.proto.note_tx_sent(is_flood, airtime_us, state);
+                self.proto.note_tx_airtime(airtime_us, now);
+                if is_local {
+                    self.proto.note_local_tx(airtime_us, now);
+                }
                 // A tagged real completion anchors the matching retransmit deadline at key-up
                 if let Some(tag) = tx_tag {
                     self.proto.note_tx_done(state, tag, now);

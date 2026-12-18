@@ -73,6 +73,7 @@ pub fn build<F: PacketFilter>(
             lbt_rssi_threshold: cfg.lbt_rssi_threshold,
             channels,
             build_epoch: cfg.build_epoch,
+            max_airtime_per_minute_ms: cfg.max_airtime_per_minute_ms,
             ..Default::default()
         },
     );
@@ -150,6 +151,23 @@ static CLOCK_TOWER: Mutex<CriticalSectionRawMutex, Cell<crate::clock_tower::Stat
 #[must_use]
 pub fn clock_tower_status() -> crate::clock_tower::Status {
     CLOCK_TOWER.lock(Cell::get)
+}
+
+/// Latest repeater QoS telemetry snapshot published by the engine loop, `None` when QoS is absent
+#[cfg(feature = "repeater")]
+static QOS_SNAPSHOT: Mutex<CriticalSectionRawMutex, Cell<Option<mesh_core::mesh_qos::QosSnapshot>>> =
+    Mutex::new(Cell::new(None));
+
+/// Returns the latest repeater QoS snapshot for observer status export
+#[cfg(feature = "repeater")]
+#[must_use]
+pub fn qos_snapshot() -> Option<mesh_core::mesh_qos::QosSnapshot> {
+    QOS_SNAPSHOT.lock(Cell::get)
+}
+
+#[cfg(feature = "repeater")]
+fn publish_qos_snapshot(snap: Option<mesh_core::mesh_qos::QosSnapshot>) {
+    QOS_SNAPSHOT.lock(|cell| cell.set(snap));
 }
 
 /// Events the companion queue had no room for.
@@ -286,7 +304,7 @@ fn channel_readback() -> ChannelReadback {
     let lbt = crate::transport::lbt_counts();
     let packets = crate::transport::packet_counts();
     ChannelReadback {
-        hardware_cad: cfg!(feature = "hardware-cad"),
+        hardware_cad: Some(cfg!(feature = "hardware-cad")),
         cad: crate::transport::cad_state()
             .filter(|_| cfg!(feature = "hardware-cad"))
             .map(|cad| CadReadback {
@@ -304,6 +322,10 @@ fn channel_readback() -> ChannelReadback {
         cad_busy: lbt.cad_busy,
         recoveries: lbt.recoveries,
         forced: lbt.forced,
+        #[cfg(feature = "repeater")]
+        qos_queued_mask: crate::transport::qos_queued_mask(),
+        #[cfg(feature = "repeater")]
+        chutil_permille: crate::transport::chutil_permille(),
     }
 }
 
@@ -424,6 +446,13 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
     if let Some(offset) = cfg.cad_pin {
         radio_control(RadioControl::CadTune(crate::CadTune::Pin(offset)));
     }
+    #[cfg(feature = "repeater")]
+    {
+        if let Some(qcfg) = engine.protocol().qos_radio_config() {
+            radio_control(RadioControl::SetQos(qcfg));
+        }
+        publish_qos_snapshot(engine.protocol().qos_snapshot());
+    }
 
     // Only the engine can read the dedup ring, so this loop takes the power-off snapshot
     crate::durable::attach();
@@ -493,6 +522,21 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
         .await;
         // Error flags raised since the last wake are added before this wake's step, so a stats request reports them
         engine.note_err_events(&mut *state.borrow_mut(), crate::transport::take_err_events());
+        // Refund tokens and record expirations reported by the radio loop's lock-free accumulators
+        #[cfg(feature = "repeater")]
+        {
+            for (idx, (exp_count, refund_us)) in crate::transport::take_qos_feedback().into_iter().enumerate() {
+                if let Some(class) = mesh_core::mesh_qos::QosClass::from_index(idx as u8) {
+                    if exp_count > 0 {
+                        engine
+                            .protocol_mut()
+                            .note_qos_expired_batch(class, exp_count, refund_us);
+                    } else if refund_us > 0 {
+                        engine.protocol_mut().note_qos_refund(class, refund_us);
+                    }
+                }
+            }
+        }
         match woke {
             Either3::First(Either4::First((frame, meta))) => {
                 // The advert cold-key fault gates on the stored count, kept by the storage task
@@ -553,6 +597,7 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                         now: complete.at,
                         tx_tag: Some(complete.tx_tag),
                         is_flood: complete.is_flood,
+                        is_local: complete.is_local,
                     },
                     &mut outputs,
                 );
@@ -757,6 +802,8 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             }
         }
         CLOCK_TOWER.lock(|cell| cell.set(tower.status()));
+        #[cfg(feature = "repeater")]
+        publish_qos_snapshot(engine.protocol().qos_snapshot());
         // A running public-channel scan: stream any names in this step's replies, fan the next query wave when due, and
         // close the window at its deadline or once discovery is turned off.
         if let Some(until) = scan_until {
@@ -1417,7 +1464,11 @@ fn dispatch<F: PacketFilter, H: EngineHooks, const U: usize>(
             // Dropping on a full EGRESS prevents an engine stall or a wedged half-duplex radio, under congestion that
             // would defer these frames anyway.
             Output::Tx { frame, .. } => {
-                if egress.try_send((frame.prio, frame.pacing, frame.bytes)).is_err() {
+                #[cfg(feature = "repeater")]
+                let sent = egress.try_send((frame.prio, frame.pacing, frame.qos, frame.bytes));
+                #[cfg(not(feature = "repeater"))]
+                let sent = egress.try_send((frame.prio, frame.pacing, frame.bytes));
+                if sent.is_err() {
                     defmt::warn!("egress full, dropping outbound frame");
                     crate::transport::note_err_event(ERR_EVENT_FULL);
                 } else {

@@ -24,7 +24,7 @@ firmware-debug = ["firmware-common/firmware-debug", "esp-common/firmware-debug"]
 
 wifi = ["dep:esp-radio", "dep:embassy-net", "esp-rtos/esp-radio", "esp-common/wifi"]
 
-repeater = ["mesh-core/repeater", "login"]
+repeater = ["mesh-core/repeater", "firmware-common/repeater", "login"]
 
 room = ["login", "esp-common/status-panel-room"]
 

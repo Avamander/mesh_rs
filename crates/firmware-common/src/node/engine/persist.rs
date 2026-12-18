@@ -159,6 +159,8 @@ pub(super) fn apply_radio_change(ev: &Event) {
             Some(tune) => RadioControl::CadTune(tune),
             None => return,
         },
+        #[cfg(feature = "repeater")]
+        Event::QosRadioChanged(cfg) => RadioControl::SetQos(*cfg),
         _ => return,
     };
     radio_control(msg);

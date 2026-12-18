@@ -225,6 +225,12 @@ pub struct MeshCoreProto<F: PacketFilter = NoFilter> {
     tx_outcomes: bool,
     /// Relay filter
     filter: F,
+    /// Airtime QoS engine for repeater relay admission and telemetry
+    #[cfg(feature = "repeater")]
+    qos: mesh_qos::QosEngine,
+    /// Fixed-ring 60 s RX + TX airtime window used for ambient `ChUtil` only when no radio channel reader is installed
+    #[cfg(feature = "repeater")]
+    fallback_air: crate::airtime::ChUtilWindow,
 }
 
 impl MeshCoreProto {
@@ -256,6 +262,68 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     pub fn filter_mut(&mut self) -> &mut F {
         &mut self.filter
+    }
+
+    /// Repeater QoS engine reference for config and telemetry readback
+    #[cfg(feature = "repeater")]
+    #[must_use]
+    pub fn qos(&self) -> &mesh_qos::QosEngine {
+        &self.qos
+    }
+
+    /// Mutable repeater QoS engine reference
+    #[cfg(feature = "repeater")]
+    pub fn qos_mut(&mut self) -> &mut mesh_qos::QosEngine {
+        &mut self.qos
+    }
+
+    /// Compact lock-free QoS telemetry snapshot for observer export
+    #[cfg(feature = "repeater")]
+    #[must_use]
+    pub fn qos_snapshot(&self) -> Option<mesh_qos::QosSnapshot> {
+        Some(self.qos.snapshot())
+    }
+
+    /// Compact radio-task view of the active QoS configuration
+    #[cfg(feature = "repeater")]
+    #[must_use]
+    pub fn qos_radio_config(&self) -> Option<mesh_qos::QosRadioConfig> {
+        Some(self.qos.radio_config())
+    }
+
+    /// Update the repeater's transmit duty-cycle budget (ms per minute) used to scale QoS token rates
+    pub fn set_qos_budget_ms_per_min(&mut self, budget_ms_per_min: u32) {
+        self.cfg.max_airtime_per_minute_ms = budget_ms_per_min;
+        #[cfg(feature = "repeater")]
+        self.qos.set_budget_ms_per_min(budget_ms_per_min);
+    }
+
+    /// Record stale-TTL or drop-head queue expirations reported by the radio loop and refund their tokens
+    #[cfg(feature = "repeater")]
+    pub fn note_qos_expired(&mut self, class: mesh_qos::QosClass, airtime_us: u32) {
+        self.qos.note_expired(class, airtime_us);
+    }
+
+    /// Record a batch of queue expirations (`count`, `airtime_us`) reported by a lock-free accumulator
+    #[cfg(feature = "repeater")]
+    pub fn note_qos_expired_batch(&mut self, class: mesh_qos::QosClass, count: u32, airtime_us: u32) {
+        self.qos.note_expired_batch(class, count, airtime_us);
+    }
+
+    /// Refund tokens for admitted relays dropped or failed on TX without incrementing the expired counter
+    #[cfg(feature = "repeater")]
+    pub fn note_qos_refund(&mut self, class: mesh_qos::QosClass, airtime_us: u32) {
+        self.qos.refund(class, airtime_us);
+    }
+
+    /// Ambient channel utilization (`0..=1000` per-mille) from the radio loop readback when installed,
+    /// falling back to the protocol's fixed-ring 60 s RX + TX airtime estimate.
+    #[cfg(feature = "repeater")]
+    pub(super) fn chutil_permille(&mut self, now: Instant) -> u16 {
+        if let Some(readback) = self.channel_readback() {
+            return readback.chutil_permille.min(1000);
+        }
+        self.fallback_air.permille(now)
     }
 
     /// Set the wall-clock time (Unix epoch seconds, not monotonic uptime) stamped on originated
@@ -521,7 +589,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// `offset = snr_count * entry_size` indexes the next expected hash: past the path end the local node is the
     /// endpoint, else a repeater whose hash comes next appends its SNR and re-emits DIRECT.
     /// Returns whether the trace was consumed or re-emitted, the only copies marked seen.
-    fn handle_trace(&self, pkt: &Frame, meta: Option<&RxMeta>, out: &mut Vec<Action<Event>>) -> bool {
+    fn handle_trace(&mut self, pkt: &Frame, meta: Option<&RxMeta>, now: Instant, out: &mut Vec<Action<Event>>) -> bool {
         let Ok(t) = trace::parse(&pkt.payload) else {
             return false;
         };
@@ -571,8 +639,36 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             return false;
         }
         if let Ok(bytes) = pkt.serialize_extending_path(&[snr_byte]) {
-            let relay = OutFrame::new(bytes, TxPriority::Data);
-            out.push(Action::Rebroadcast(relay.with_pacing(TxPacing::Relay { after_ms: 0 })));
+            #[cfg(feature = "repeater")]
+            {
+                let class = mesh_qos::QosClass::classify(PayloadType::Trace as u8, false);
+                let relay_air_us = self.modeled_airtime_us(bytes.len());
+                let chutil = self.chutil_permille(now);
+                let queued_mask = self.channel_readback().map_or(0, |r| r.qos_queued_mask);
+                let hops = pkt.path.hop_count();
+                let (decision, should_relay) =
+                    self.qos.admit(class, None, hops, relay_air_us, chutil, queued_mask, now);
+                if !should_relay {
+                    return true;
+                }
+                let out_qos = crate::types::OutQos {
+                    band: mesh_qos::TxBand::from_class(class),
+                    hops,
+                    hash_size: pkt.path.hash_size(),
+                    borrowed: decision.borrowed(),
+                    admitted: decision.debited(),
+                };
+                let relay = OutFrame::new(bytes, TxPriority::Data)
+                    .with_pacing(TxPacing::Relay { after_ms: 0 })
+                    .with_qos(out_qos);
+                out.push(Action::Rebroadcast(relay));
+            }
+            #[cfg(not(feature = "repeater"))]
+            {
+                let _ = now;
+                let relay = OutFrame::new(bytes, TxPriority::Data);
+                out.push(Action::Rebroadcast(relay.with_pacing(TxPacing::Relay { after_ms: 0 })));
+            }
         }
         true
     }
@@ -803,6 +899,8 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
         }
         state.time_reply_times.reserve(state::TIME_REPLY_MAX);
         state.channels = core::mem::take(&mut cfg.channels).into_iter().map(Some).collect();
+        #[cfg(feature = "repeater")]
+        let qos_budget_ms = cfg.max_airtime_per_minute_ms;
         (
             MeshCoreProto {
                 identity: id,
@@ -822,6 +920,10 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
                 tx_outcomes: false,
                 // Allocate relay filter tables at boot while the heap is unfragmented
                 filter: F::new(),
+                #[cfg(feature = "repeater")]
+                qos: mesh_qos::QosEngine::new(qos_budget_ms),
+                #[cfg(feature = "repeater")]
+                fallback_air: crate::airtime::ChUtilWindow::default(),
             },
             state,
         )
@@ -976,6 +1078,18 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
     // measured rather than one modelled from the wire length.
     fn note_tx_sent(&mut self, is_flood: bool, airtime_us: u32, st: &mut State) {
         st.stats.note_tx(is_flood, airtime_us);
+    }
+
+    #[cfg(feature = "repeater")]
+    fn note_tx_airtime(&mut self, airtime_us: u32, now: Instant) {
+        if self.cfg.channel_readback.is_none() {
+            self.fallback_air.record(airtime_us, now);
+        }
+    }
+
+    #[cfg(feature = "repeater")]
+    fn note_local_tx(&mut self, airtime_us: u32, now: Instant) {
+        self.qos.note_local_tx(airtime_us, now);
     }
 
     // The flags are reported in GET_STATUS `err_events` and `stats-core` until `clear stats`

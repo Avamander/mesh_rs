@@ -164,10 +164,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     reply
                 }
             }
-            cli::AdminCommand::CadTune(tune) => match self.channel_readback() {
+            cli::AdminCommand::CadTune(tune) => match self.channel_readback().and_then(|r| r.hardware_cad) {
                 None => String::from(cli::UNSUPPORTED),
-                Some(readback) if !readback.hardware_cad => String::from("Error: no hardware CAD on this build"),
-                Some(_) => {
+                Some(false) => String::from("Error: no hardware CAD on this build"),
+                Some(true) => {
                     out.push(Action::Deliver(Event::CadTune(tune)));
                     String::from("OK")
                 }
@@ -486,6 +486,29 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 None => String::from(cli::UNSUPPORTED),
             },
             cli::AdminCommand::GpsFixStats => gnss_report(self.cfg.gnss_readback, format_gnss_fix_stats),
+            #[cfg(feature = "repeater")]
+            cli::AdminCommand::Qos(qos_cmd) => {
+                let (reply, changed) = mesh_qos::cli::run(qos_cmd, &mut self.qos, now);
+                if changed.mode {
+                    out.push(Action::Deliver(Event::SettingChanged(NodeSetting::QosMode(
+                        self.qos.mode(),
+                    ))));
+                }
+                if changed.flags {
+                    out.push(Action::Deliver(Event::SettingChanged(NodeSetting::QosFlags(
+                        self.qos.flags(),
+                    ))));
+                }
+                if changed.overrides {
+                    out.push(Action::Deliver(Event::SettingChanged(NodeSetting::QosOverrides(
+                        self.qos.overrides(),
+                    ))));
+                }
+                if changed.any() {
+                    out.push(Action::Deliver(Event::QosRadioChanged(self.qos.radio_config())));
+                }
+                reply
+            }
             cli::AdminCommand::Unsupported => String::from(cli::UNSUPPORTED),
             cli::AdminCommand::Extension(line) => self.apply_filter_cli(&line, st, out),
             cli::AdminCommand::UnknownSetting => String::from(cli::UNKNOWN_SETTING),
@@ -642,8 +665,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 },
             },
             GetKey::Cad => match self.channel_readback() {
-                None => String::from(cli::UNSUPPORTED),
-                Some(readback) => format_cad(&readback),
+                Some(readback) if readback.hardware_cad.is_some() => format_cad(&readback),
+                _ => String::from(cli::UNSUPPORTED),
             },
             GetKey::Freq => fmt_mhz(self.cfg.radio_freq_khz),
             GetKey::Radio => {
@@ -958,6 +981,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             lines.push(alloc::format!("region home {name}"));
         }
         self.filter.config_lines(&mut lines);
+        #[cfg(feature = "repeater")]
+        mesh_qos::cli::config_lines(&self.qos, &mut lines);
         lines
     }
 

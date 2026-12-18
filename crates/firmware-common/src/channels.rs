@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, Receiver, Sender};
 use mesh_core::proto::meshcore::{Command, Event};
+#[cfg(feature = "repeater")]
+use mesh_core::OutQos;
 use mesh_core::{RxMeta, TxPacing, TxPriority, TxTag};
 
 use crate::fanout::CompanionSinks;
@@ -20,7 +22,12 @@ pub type IngressChannel = Channel<CriticalSectionRawMutex, (RxFrame, RxMeta), 8>
 pub type IngressSender = Sender<'static, CriticalSectionRawMutex, (RxFrame, RxMeta), 8>;
 pub type IngressReceiver = Receiver<'static, CriticalSectionRawMutex, (RxFrame, RxMeta), 8>;
 
+/// One outbound frame with its queue band, QoS metadata, and pre-transmit wait
+#[cfg(feature = "repeater")]
+pub type EgressFrame = (TxPriority, TxPacing, OutQos, Vec<u8>);
+
 /// One outbound frame with its queue band and pre-transmit wait
+#[cfg(not(feature = "repeater"))]
 pub type EgressFrame = (TxPriority, TxPacing, Vec<u8>);
 
 /// Engine to radio channel (outbound frames)
@@ -41,8 +48,10 @@ pub struct TxComplete {
     pub at: u64,
     /// Content tag of the keyed-up bytes
     pub tx_tag: TxTag,
-    /// Whether the frame was flood-routed, which the sent totals count by
+    /// True when the frame was flood-routed, which the sent totals count by
     pub is_flood: bool,
+    /// True when the frame was originated locally rather than relayed
+    pub is_local: bool,
 }
 
 /// Radio to engine channel (real key-up completions).
@@ -70,6 +79,9 @@ pub enum RadioControl {
     SetLbt(mesh_core::proto::meshcore::LbtMode, i16),
     /// Steer the ambient CAD calibration
     CadTune(CadTune),
+    /// Update radio-side QoS scheduling and pacing parameters
+    #[cfg(feature = "repeater")]
+    SetQos(mesh_core::mesh_qos::QosRadioConfig),
     /// Cold-sleep the chip and stop serving the loop, for a node powering off.
     /// The chip wakes only by reset, as the node does.
     Sleep,

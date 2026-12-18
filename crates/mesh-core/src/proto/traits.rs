@@ -142,6 +142,12 @@ pub trait MeshProtocol: Sized {
     /// stats. Reported at key-up because a built frame can still be dropped before transmission.
     fn note_tx_sent(&mut self, _is_flood: bool, _airtime_us: u32, _st: &mut Self::State) {}
 
+    /// Record completed transmit airtime at `now` for rolling channel-utilization estimates
+    fn note_tx_airtime(&mut self, _airtime_us: u32, _now: Instant) {}
+
+    /// Record a locally originated frame's estimated airtime at `now` so relay QoS debits surplus tokens
+    fn note_local_tx(&mut self, _airtime_us: u32, _now: Instant) {}
+
     /// Record driver-detected error flags (MeshCore's `ERR_EVENT_*` bits) for protocol link stats
     fn note_err_events(&mut self, _flags: u16, _st: &mut Self::State) {}
 

@@ -54,6 +54,9 @@ pub struct Settings {
     pub status_interval_secs: u32,
     /// Seconds between neighbour survey passes, `0` to disable the survey
     pub neighbours_secs: u32,
+    /// Include repeater QoS telemetry in `status` messages (default false)
+    #[cfg(feature = "repeater")]
+    pub qos: bool,
 }
 
 impl Settings {
@@ -93,6 +96,8 @@ impl Default for Settings {
             },
             status_interval_secs: policy.status_interval_secs,
             neighbours_secs: DEFAULT_PERIOD_SECS,
+            #[cfg(feature = "repeater")]
+            qos: policy.qos,
         }
     }
 }
