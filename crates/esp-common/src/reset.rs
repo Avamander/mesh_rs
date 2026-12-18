@@ -12,8 +12,9 @@
 /// domain that holds the LP SRAM and the LP timer powered.
 /// The S3 goes through the RTC watchdog
 /// instead: an RWDT stage-0 *system* reset returns the RTC-peripheral registers to defaults but
-/// leaves internal memory, the 48-bit RTC timer and the STORE retention registers intact (S3 TRM
-/// §7.1.1, §10.3, §13.2.2).
+/// leaves internal memory intact (S3 TRM §7.1.1, §10.3).
+/// On the MeshPager X2 it also cleared the 48-bit RTC timer and the STORE retention registers, so the clock
+/// checkpoint is kept in `rtc_fast` memory.
 pub fn full_system_reset() -> ! {
     #[cfg(any(feature = "esp32", feature = "esp32p4"))]
     esp_hal::system::software_reset();
