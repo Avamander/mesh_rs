@@ -22,7 +22,7 @@ login = ["firmware-common/login", "esp-common/login"]
 
 firmware-debug = ["firmware-common/firmware-debug", "esp-common/firmware-debug"]
 
-wifi = ["dep:esp-radio", "dep:embassy-net", "esp-rtos/esp-radio", "esp-common/wifi"]
+wifi = ["dep:esp-radio", "dep:embassy-net", "esp-rtos/esp-radio", "esp-common/wifi", "esp-common/wifi-time"]
 
 repeater = ["mesh-core/repeater", "firmware-common/repeater", "login"]
 

@@ -113,7 +113,7 @@ Board `Cargo.toml` manifests define the following Cargo features where supported
 | `room`           | Builds the room server binary (stores posts and replays them to members without forwarding packets).                  | `heltec-v3`, `heltec-v4`                                          |
 | `login`          | Enables console commands to set persistent admin, guest and read-only passwords.                                      | `heltec-v3`, `heltec-v4`                                          |
 | `oled`           | Displays status pages on the SSD1306 OLED screen.                                                                     | `heltec-v3`, `heltec-v4`                                          |
-| `wifi`           | Enables Wi-Fi station mode and synchronizes the system clock via SNTP.                                                | `heltec-v3`, `heltec-v4`, `thinknode-m7`                          |
+| `wifi`           | Enables Wi-Fi station mode, SNTP clock sync, and passive 802.11v beacon time sync.                                    | `heltec-v3`, `heltec-v4`, `thinknode-m7`                          |
 | `eth`            | Enables Ethernet via the CH390D controller and synchronizes the system clock via SNTP.                                | `thinknode-m7`                                                    |
 | `hwcrypto`       | Offloads hashing and AES to hardware accelerators (ESP32-S3 SHA/AES peripherals or nRF52840 CryptoCell CC310).        | `heltec-v3`, `heltec-v4`, `xiao-nrf52-repeater`, `sensecap-solar`, `heltec-t114` |
 | `firmware-debug` | Enables bring-up diagnostics, including per-frame logging.                                                            | all eight boards                                                  |

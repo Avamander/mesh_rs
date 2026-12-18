@@ -119,6 +119,7 @@ pub fn offer_from_network(rule: TzRule) -> NetworkOffer {
         }
     });
     if !now.follow_network {
+        raise_prompt(rule, OfferFrom::Dhcp);
         return NetworkOffer::Held;
     }
     if before != now {
@@ -128,10 +129,47 @@ pub fn offer_from_network(rule: TzRule) -> NetworkOffer {
     NetworkOffer::Applied
 }
 
-/// Apply a timezone setting originating from the UI's `Configure` command so the console and
-/// status pages observe it immediately.
-/// Raises [`CHANGED`] only when enabling `follow_network` applies a cached network offer that the UI does not yet have.
-/// A change already pending delivers this setting too, since [`take_change`] reads the owner when drained.
+/// Source of a timezone rule offered for confirmation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferFrom {
+    Dhcp,
+    /// Time Zone element of an access point beacon, with the beacon's SSID
+    Beacon(heapless::Vec<u8, 32>),
+}
+
+/// Timezone rule waiting for the user's confirmation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub rule: TzRule,
+    pub from: OfferFrom,
+}
+
+/// Rule offered while no timezone is configured, until the UI takes it
+static PROMPT: Mutex<CriticalSectionRawMutex, core::cell::RefCell<Option<Prompt>>> =
+    Mutex::new(core::cell::RefCell::new(None));
+
+/// Offer `rule` for confirmation while [`TzSource::Unset`]
+fn raise_prompt(rule: TzRule, from: OfferFrom) {
+    if state().source == TzSource::Unset {
+        PROMPT.lock(|prompt| *prompt.borrow_mut() = Some(Prompt { rule, from }));
+    }
+}
+
+/// Offer the Time Zone element of the beacon that set the clock.
+/// A beacon is not authenticated, so its rule is applied only after the user confirms it.
+pub fn offer_from_beacon(rule: TzRule, ssid: &[u8]) {
+    raise_prompt(rule, OfferFrom::Beacon(heapless::Vec::from_slice(ssid).unwrap_or_default()));
+}
+
+/// Take the pending timezone prompt if the node's timezone is still unset.
+/// A confirmed rule returns through the UI's `Configure` command as a manual rule.
+pub fn take_prompt() -> Option<Prompt> {
+    let prompt = PROMPT.lock(|prompt| prompt.borrow_mut().take())?;
+    (state().source == TzSource::Unset).then_some(prompt)
+}
+
+/// Apply a timezone update from the UI so the console and status pages observe it immediately.
+/// Signals [`CHANGED`] only when enabling `follow_network` applies a cached offer unknown to the UI.
 pub fn adopt(setting: &NodeSetting) {
     match setting {
         NodeSetting::TimezoneRule { rule, source } => {

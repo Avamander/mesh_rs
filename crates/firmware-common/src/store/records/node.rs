@@ -79,6 +79,9 @@ pub struct WifiRecord {
     /// Allowed IPv4 network and netmask as `[addr, mask]` (allows any address when `None`)
     #[n(6)]
     pub tcp_allow: Option<[u8; 8]>,
+    /// Beacon time setting: mode byte 0 off, 1 any or 2 pinned, then the pinned BSSID (any when `None`)
+    #[n(7)]
+    pub wifi_time: Option<[u8; 7]>,
 }
 
 /// Additional Wi-Fi network entry stored in [`WifiRecord::extra`]

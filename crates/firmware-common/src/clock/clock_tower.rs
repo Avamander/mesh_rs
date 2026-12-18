@@ -1,14 +1,9 @@
 //! Periodic time requests to contacts marked as clock towers.
 //!
-//! While the local wall clock source ranks below `Ambient`, the scheduler periodically queries
-//! favourite contacts that have the clock-tower flag set.
-//! The first request waits for a boot hold-off period so a reboot loop does not flood a tower,
-//! and subsequent requests cycle through candidate contacts in order of recent activity.
-//! Incoming replies are passed to the wall clock's source priority check,
-//! so time from a companion app, SNTP, or GNSS always takes precedence.
-//!
-//! Each round in which every candidate leaves a request unanswered moves the interval one step up
-//! [`CLOCK_TOWER_INTERVAL_STEPS`], up to the last step, and an accepted reply returns it to the configured interval.
+//! Requests run in [`crate::ambient`] turns, cycling through favourite contacts with the clock-tower
+//! flag in order of recent activity after a boot hold-off.
+//! Replies pass through wall-clock priority, so app, SNTP, and GNSS sources always take precedence.
+//! Unanswered rounds step the interval up [`CLOCK_TOWER_INTERVAL_STEPS`], and an accepted reply resets it.
 
 use core::cmp::Ordering;
 
@@ -16,10 +11,13 @@ use mesh_core::proto::meshcore::companion::{CONTACT_FLAG_FAVOURITE, CONTACT_FLAG
 use mesh_core::proto::meshcore::state::ContactInfo;
 use mesh_core::proto::meshcore::{CLOCK_TOWER_INTERVAL_STEPS, Command, TimeTier};
 
-use crate::wall_clock::{ClockSource, Correction, claim, clock_source};
+use crate::wall_clock::{AmbientOrigin, claim_or_confirm_ambient};
 
 /// Delay after boot before the first request, and the minimum interval between requests
 pub const BOOT_HOLDOFF_SECS: u32 = 300;
+
+/// Duration in milliseconds of a tower turn waiting for the reply
+pub const REPLY_WAIT_MS: u64 = 60_000;
 
 /// State of the latest clock-tower request
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,11 +76,8 @@ impl Scheduler {
         self.status
     }
 
-    /// Runs a scheduled check when `now_ms` reaches `due_at_ms`, advancing the next deadline and
-    /// returning a time request command for the next candidate tower when the wall clock still
-    /// ranks below `Ambient`.
-    /// A sent request is due again after the back-off interval for one more miss, and an accepted reply
-    /// moves that deadline back to the configured interval.
+    /// Advance the schedule at `now_ms` and return a time request for the next candidate tower.
+    /// Misses step the next deadline up the back-off table, and an accepted reply resets it.
     pub fn on_due(
         &mut self,
         now_ms: u64,
@@ -99,10 +94,6 @@ impl Scheduler {
         if self.status.state == State::Requested {
             self.status.state = State::NoReply;
             self.misses = self.misses.saturating_add(1);
-        }
-        if clock_source() >= ClockSource::Ambient {
-            self.misses = 0;
-            return None;
         }
         let Some(to) = next_candidate(contacts, self.status.tower).map(|c| c.public_key) else {
             self.misses = 0;
@@ -127,25 +118,24 @@ impl Scheduler {
         Some(Command::RequestTime { to, tag })
     }
 
-    /// Processes a time reply from `from`, updating the wall clock as `Ambient` only when a
-    /// request to that contact is pending and the reported tier is a primary source above `Mesh`.
+    /// Process a time reply from `from` when a request is pending and `tier` is above `Mesh`.
+    /// Returns whether the reply set or confirmed the [`Ambient`](crate::wall_clock::ClockSource::Ambient) clock.
     pub fn on_reply(&mut self, from: &[u8; 32], unix_time: u32, tier: TimeTier) -> bool {
         if self.status.state != State::Requested || self.status.tower != Some(*from) || tier <= TimeTier::Mesh {
             return false;
         }
         self.misses = 0;
         self.due_at_ms = self.due_at_ms.min(self.answered_due_at_ms);
-        match claim(unix_time, ClockSource::Ambient) {
-            Correction::Seed | Correction::Step => {
-                self.status.state = State::Set;
-                true
-            }
-            Correction::Hold => {
-                self.status.state = State::Idle;
-                false
-            }
-        }
+        let set = claim_or_confirm_ambient(unix_time, AmbientOrigin::Tower);
+        self.status.state = if set { State::Set } else { State::Idle };
+        set
     }
+}
+
+/// Whether `contacts` holds a contact to request time from
+#[must_use]
+pub fn has_candidate(contacts: &[ContactInfo]) -> bool {
+    contacts.iter().any(is_candidate)
 }
 
 /// Returns `interval_secs` moved `rounds` steps up [`CLOCK_TOWER_INTERVAL_STEPS`], stopping at the last step
@@ -188,7 +178,10 @@ fn next_candidate(contacts: &[ContactInfo], last: Option<[u8; 32]>) -> Option<&C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wall_clock::{reset_for_test, seeded_wall_clock_unix, set_wall_clock_unix, test_guard};
+    use crate::wall_clock::{
+        ClockSource, Correction, claim, clock_source, reset_for_test, seeded_wall_clock_unix, set_wall_clock_unix,
+        test_guard,
+    };
     use mesh_core::proto::meshcore::advert::Role;
     use mesh_core::proto::meshcore::contact_name;
 
@@ -298,12 +291,7 @@ mod tests {
         assert_eq!(clock_source(), ClockSource::Ambient);
         assert!(reads(TOWER_TIME), "got {:?}", seeded_wall_clock_unix());
         assert_eq!(s.status(), status(State::Set, Some(A)));
-
-        // Once synchronized at Ambient or above, no further requests are sent and status is kept
-        now = s.due_at_ms();
-        assert_eq!(s.on_due(now, 600, &contacts, Some(6)), None);
-        assert_eq!(s.due_at_ms(), now + INTERVAL_MS, "the pass re-arms");
-        assert_eq!(s.status(), status(State::Set, Some(A)));
+        assert_eq!(crate::wall_clock::ambient_origin(), Some(AmbientOrigin::Tower));
 
         // Time from a companion app overrides the mesh clock
         assert_eq!(claim(PHONE_TIME, ClockSource::App), Correction::Seed);
@@ -320,17 +308,11 @@ mod tests {
         assert!(reads(PHONE_TIME), "got {:?}", seeded_wall_clock_unix());
         assert_eq!(s.status(), status(State::Idle, Some(B)));
 
-        // An unanswered request becomes NoReply at the next due check until a new request is sent
-        set_wall_clock_unix(RESTORED, ClockSource::Restored);
+        // An unanswered request counts as a miss at the next due check, which queries the next candidate
         now = s.due_at_ms();
         assert_eq!(s.on_due(now, 600, &contacts, Some(8)), time_request(A, 8));
-        set_wall_clock_unix(PHONE_TIME, ClockSource::App);
         now = s.due_at_ms();
-        assert_eq!(s.on_due(now, 600, &contacts, Some(9)), None);
-        assert_eq!(s.status(), status(State::NoReply, Some(A)));
-        set_wall_clock_unix(RESTORED, ClockSource::Restored);
-        now = s.due_at_ms();
-        assert_eq!(s.on_due(now, 600, &contacts, Some(10)), time_request(B, 10));
+        assert_eq!(s.on_due(now, 600, &contacts, Some(9)), time_request(B, 9));
         assert_eq!(s.status(), status(State::Requested, Some(B)));
 
         // Missing randomness or no eligible candidate returns Idle without sending a request

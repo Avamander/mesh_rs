@@ -63,6 +63,13 @@ pub mod transport;
 #[allow(dead_code)]
 pub mod wall_clock;
 
+// The ambient acquisition scheduler, compiled here because it reads this wall clock
+#[path = "../src/clock/ambient.rs"]
+#[allow(dead_code)]
+pub mod ambient;
+#[cfg(feature = "wifi-time")]
+pub use firmware_common::wifi_time;
+
 #[path = "../src/node/fanout.rs"]
 #[allow(dead_code)]
 pub mod fanout;
