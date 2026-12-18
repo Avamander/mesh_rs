@@ -20,24 +20,28 @@ const CADENCE: Cadence = Cadence::new(30_000, 120_000, 120_000);
 /// ADC attenuation used for the supported battery-divider inputs
 pub const ATTENUATION: Attenuation = Attenuation::_11dB;
 
-/// Battery ADC peripheral: ADC1 on ESP32-S3, ADC2 on ESP32-P4 for the GPIO53 divider
-#[cfg(feature = "esp32s3")]
+/// Battery ADC peripheral: ADC1 on ESP32-S3 (ADC2 with `battery-adc2`), ADC2 on ESP32-P4 for the GPIO53 divider
+#[cfg(all(feature = "esp32s3", not(feature = "battery-adc2")))]
 pub type CellAdc = esp_hal::peripherals::ADC1<'static>;
-#[cfg(feature = "esp32p4")]
+#[cfg(any(feature = "esp32p4", all(feature = "esp32s3", feature = "battery-adc2")))]
 pub type CellAdc = esp_hal::peripherals::ADC2<'static>;
 
 /// eFuse-based curve calibration that returns ADC-pin voltage in millivolts
 pub type BatCal = AdcCalCurve<CellAdc>;
 
+/// Consecutive failed samples after which the last reading is withdrawn
+const WITHDRAW_AFTER: u8 = 3;
+
 /// Number of conversions averaged while a switched divider is connected
 const GATED_BURST: u32 = 8;
 
 /// Control a switched voltage divider around each sample.
-/// `open` connects the divider and waits for settling, and `close` disconnects it after sampling.
+/// `open` connects the divider, waits for settling and returns whether the divider is connected, and `close`
+/// disconnects it after sampling.
 /// Use [`NoGate`] for an always-connected divider.
 #[allow(async_fn_in_trait, reason = "one implementor per board, never boxed")]
 pub trait Gate {
-    async fn open(&mut self);
+    async fn open(&mut self) -> bool;
     async fn close(&mut self);
 }
 
@@ -45,7 +49,9 @@ pub trait Gate {
 pub struct NoGate;
 
 impl Gate for NoGate {
-    async fn open(&mut self) {}
+    async fn open(&mut self) -> bool {
+        true
+    }
     async fn close(&mut self) {}
 }
 
@@ -142,17 +148,24 @@ async fn sample_loop<P: AdcChannel, G: Gate>(
 ) {
     let mut gauge = Gauge::new(curve);
     let mut last: Option<Reading> = None;
+    let mut misses: u8 = 0;
     let mut beat = Beat::new(CADENCE);
     loop {
-        gate.open().await;
-        let reading = sample_mv(&mut adc, &mut pin, multiplier_pct, samples);
+        let connected = gate.open().await;
+        let reading = connected.then(|| sample_mv(&mut adc, &mut pin, multiplier_pct, samples)).flatten();
         gate.close().await;
-        // On conversion failure, retain and republish the previous reading
+        // A failed sample republishes the previous reading until `WITHDRAW_AFTER` consecutive failures withdraw it
         if let Some((pin_mv, cell_mv)) = reading {
+            misses = 0;
             firmware_common::battery::note_probe(pin_mv, cell_mv);
             let source = firmware_common::power::power_source();
             last = gauge.update(cell_mv, source, firmware_common::engine::tx_airtime_us());
             firmware_common::battery::note_level(last.map(|r| r.percent));
+        } else {
+            misses = misses.saturating_add(1);
+            if misses >= WITHDRAW_AFTER && last.take().is_some() {
+                firmware_common::battery::note_level(None);
+            }
         }
         match last {
             Some(r) => {
@@ -173,7 +186,7 @@ async fn sample_loop<P: AdcChannel, G: Gate>(
 
 /// Average `samples` blocking ADC conversions and return `(pin_mv, cell_mv)`.
 /// Return `None` if any conversion fails. Callers must supply a nonzero sample count.
-fn sample_mv<P: AdcChannel>(
+pub fn sample_mv<P: AdcChannel>(
     adc: &mut Adc<'static, CellAdc, Blocking>,
     pin: &mut AdcPin<P, CellAdc, BatCal>,
     multiplier_pct: i32,

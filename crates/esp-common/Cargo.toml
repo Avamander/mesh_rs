@@ -52,6 +52,8 @@ esp32p4 = [
 ]
 
 hwcrypto = []
+# The battery divider is on an ADC2 pin of an ESP32-S3, whose ADC2 is shared with the Wi-Fi PHY
+battery-adc2 = []
 firmware-debug = []
 psram = ["firmware-common/budget-psram"]
 ble = ["dep:esp-radio", "dep:esp-phy", "esp-radio/ble"]

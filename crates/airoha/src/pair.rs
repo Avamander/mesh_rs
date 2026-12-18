@@ -607,6 +607,12 @@ pub fn lock_sleep(lock: bool, out: &mut [u8]) -> Result<usize, Error> {
 /// `$PAIR650` duration range in seconds, up to two years (protocol specification 2.4.51)
 const BACKUP_SECONDS: core::ops::RangeInclusive<u32> = 10..=62_208_000;
 
+/// Shortest VCC off time in Backup mode, in milliseconds (LC86G hardware design V1.1, figures 7 and 9)
+pub const BACKUP_MIN_OFF_MS: u64 = 1_000;
+
+/// Shortest RESET_N low pulse in milliseconds (LC86G hardware design V1.1, 4.2.1)
+pub const RESET_MIN_MS: u64 = 100;
+
 /// `$PAIR650`: enter Backup mode for `seconds`, or with no time limit if 0 (protocol specification
 /// 2.4.51).
 /// In Backup mode only the RTC runs and commands are ignored.

@@ -59,7 +59,39 @@ pub fn pwm_pair(
     resting_b: u8,
 ) -> (Channel<'static, LowSpeed>, Channel<'static, LowSpeed>, bool) {
     let mut ledc = Ledc::new(ledc);
-    let (timer, mut ok) = timer_at(&mut ledc, freq_khz);
+    let (timer, ok) = timer_at(&mut ledc, freq_khz);
+    pair_on(&ledc, timer, ok, pin_a, pin_b, resting_a, resting_b)
+}
+
+/// Configure Channel0 and Channel1 on Timer0 as [`pwm_pair`] does, and return the LEDC controller for Timer1 to
+/// Timer3 and Channel2 to Channel7.
+/// The controller is created once per boot, since creating it resets the LEDC peripheral.
+#[must_use]
+pub fn pwm_pair_open(
+    ledc: LEDC<'static>,
+    pin_a: impl PeripheralOutput<'static>,
+    pin_b: impl PeripheralOutput<'static>,
+    freq_khz: u32,
+    resting_a: u8,
+    resting_b: u8,
+) -> (Channel<'static, LowSpeed>, Channel<'static, LowSpeed>, &'static Ledc<'static>, bool) {
+    let mut ledc = Ledc::new(ledc);
+    let (timer, ok) = timer_at(&mut ledc, freq_khz);
+    let ledc: &'static Ledc<'static> = Box::leak(Box::new(ledc));
+    let (a, b, ok) = pair_on(ledc, timer, ok, pin_a, pin_b, resting_a, resting_b);
+    (a, b, ledc, ok)
+}
+
+/// Configure Channel0 and Channel1 on `timer`, returning `ok` cleared if either configuration fails
+fn pair_on(
+    ledc: &Ledc<'static>,
+    timer: &'static timer::Timer<'static, LowSpeed>,
+    mut ok: bool,
+    pin_a: impl PeripheralOutput<'static>,
+    pin_b: impl PeripheralOutput<'static>,
+    resting_a: u8,
+    resting_b: u8,
+) -> (Channel<'static, LowSpeed>, Channel<'static, LowSpeed>, bool) {
     let mut a = ledc.channel::<LowSpeed>(channel::Number::Channel0, pin_a);
     ok &= a
         .configure(channel::config::Config {

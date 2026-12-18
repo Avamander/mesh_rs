@@ -29,9 +29,10 @@ struct DividerGate {
 }
 
 impl Gate for DividerGate {
-    async fn open(&mut self) {
+    async fn open(&mut self) -> bool {
         self.pin.set_level(self.active);
         Timer::after(SETTLE).await;
+        true
     }
 
     async fn close(&mut self) {

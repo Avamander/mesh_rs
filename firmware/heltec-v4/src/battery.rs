@@ -25,9 +25,10 @@ const SETTLE: Duration = Duration::from_millis(10);
 struct AdcCtrl(Output<'static>);
 
 impl Gate for AdcCtrl {
-    async fn open(&mut self) {
+    async fn open(&mut self) -> bool {
         self.0.set_high();
         Timer::after(SETTLE).await;
+        true
     }
 
     async fn close(&mut self) {

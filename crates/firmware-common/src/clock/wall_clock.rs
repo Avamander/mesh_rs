@@ -15,6 +15,10 @@ static CLOCK_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// waker, and that one is the checkpoint writer's, so a second consumer sharing it would race.
 static CLOCK_CHANGED_AID: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// Notifies a board's external RTC writer whenever a [`ClockSource::is_synced`] source sets the clock.
+/// A third signal for the same single-waker reason as [`CLOCK_CHANGED_AID`].
+static CLOCK_SYNCED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
 /// Unix time corresponding to monotonic uptime zero
 static WALL_EPOCH_BASE: AtomicU32 = AtomicU32::new(0);
 
@@ -58,6 +62,14 @@ impl ClockSource {
     #[must_use]
     pub fn is_fresh(self) -> bool {
         !matches!(self, ClockSource::Unset | ClockSource::Restored)
+    }
+
+    /// Whether this source is a user entry or a time reference.
+    /// An external RTC is set from these sources only, never from a restored checkpoint, a mesh clock tower or a
+    /// receiver's time before a fix.
+    #[must_use]
+    pub fn is_synced(self) -> bool {
+        matches!(self, ClockSource::Manual | ClockSource::App | ClockSource::Network | ClockSource::Gnss)
     }
 
     /// Wire tier reported in a time reply for this source
@@ -167,6 +179,9 @@ fn write(now_unix: u32, source: ClockSource) {
     AMBIENT_FROM_RECEIVER.store(false, Ordering::Relaxed);
     CLOCK_CHANGED.signal(());
     CLOCK_CHANGED_AID.signal(());
+    if source.is_synced() {
+        CLOCK_SYNCED.signal(());
+    }
 }
 
 /// Wait until the wall clock changes
@@ -178,6 +193,11 @@ pub fn wait_clock_changed() -> impl Future<Output = ()> {
 /// A separate channel from [`wait_clock_changed`], which the checkpoint writer waits on.
 pub fn wait_clock_changed_aid() -> impl Future<Output = ()> {
     CLOCK_CHANGED_AID.wait()
+}
+
+/// Wait until a [`ClockSource::is_synced`] source sets the wall clock, for a board's external RTC writer
+pub fn wait_clock_synced() -> impl Future<Output = ()> {
+    CLOCK_SYNCED.wait()
 }
 
 /// Record when this firmware was built, as the settings are restored and as the engine starts
