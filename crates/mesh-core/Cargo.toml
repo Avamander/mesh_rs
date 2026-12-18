@@ -10,14 +10,14 @@ description = "MeshCore protocol trait, engine, crypto, shared types."
 [features]
 default = ["meshcore", "repeater"]
 meshcore = ["dep:heapless"]
-repeater = []
+repeater = ["dep:mesh-qos"]
 # Repeat mode of a companion node, off by default and on the repeat carrier of its band.
 client-repeat = ["meshcore", "repeater"]
 budget-tdeck = []
 budget-wio = []
 budget-psram = []
 budget-hidpi = []
-defmt = ["dep:defmt"]
+defmt = ["dep:defmt", "mesh-qos?/defmt"]
 crypto-hw-only = []
 # The stored record schemas and their mappings to engine state, shared by firmware flash and the host daemon.
 records = ["meshcore", "dep:minicbor"]
@@ -29,6 +29,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = ["hazm
 hmac = { version = "0.13.0", default-features = false }
 sha2 = { version = "0.11.0", default-features = false }
 sha512 = { package = "mesh-rs-sha512", path = "../sha512" }
+mesh-qos = { path = "../mesh-qos", optional = true }
 subtle = { version = "2.6.1", default-features = false }
 x25519-dalek = { version = "3.0.0", default-features = false }
 defmt = { workspace = true, optional = true }

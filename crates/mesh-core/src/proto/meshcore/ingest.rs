@@ -18,13 +18,18 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let RxDedup { key, already } = dedup;
         let wire_len =
             1 + if pkt.transport_codes.is_some() { 4 } else { 0 } + 1 + pkt.path.hops().len() + pkt.payload.len();
+        let rx_air_us = self.modeled_airtime_us(wire_len);
+        #[cfg(feature = "repeater")]
+        if rx_air_us > 0 && self.cfg.channel_readback.is_none() {
+            self.fallback_air.record(rx_air_us, now);
+        }
         // Link stats count each logical packet once on the first copy to reach ingest.
         // A partially-seen copy retrying forwarding is not re-counted.
         if !already.dispatch && !already.forward {
             st.stats.anchor(now);
             st.stats.note_rx(
                 pkt.route.is_flood(),
-                self.modeled_airtime_us(wire_len),
+                rx_air_us,
                 meta.map(|m| m.rssi_dbm),
                 meta.map(|m| (m.snr_db * 4.0) as i16),
             );
@@ -92,8 +97,15 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // `forwarded` false, as `repeat_enabled: false` gives at runtime.
         #[cfg(feature = "repeater")]
         let mut forwarded = false;
+        #[cfg(feature = "repeater")]
+        let mut qos_dropped = false;
         #[cfg(not(feature = "repeater"))]
         let forwarded = false;
+        #[cfg(not(feature = "repeater"))]
+        let qos_dropped = false;
+        // Capture hop count before routing::forward mutates the path
+        #[cfg(feature = "repeater")]
+        let rx_hops = pkt.path.hop_count();
         // Multipart ACK copies arrive 300 ms apart, so an unwrapped one is held until the remaining
         // copies are due.
         #[cfg(feature = "repeater")]
@@ -116,36 +128,68 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             && let Some(fwd) = routing::forward(&self.forward_policy(), pkt, &self.identity.public_key())
             && let Ok(bytes) = fwd.serialize()
         {
-            // A DIRECT ACK relay is held for the direct retransmit delay, and an unwrapped MULTIPART ACK also for its
-            // remaining copies.
-            // Wrapped copies then go 300 ms apart, the plain copy last.
-            let direct_ack = fwd.route.is_direct() && fwd.payload_type == PayloadType::Ack as u8;
-            let mut pacing = TxPacing::Relay {
-                after_ms: if direct_ack { ack_hold_ms } else { 0 },
-            };
-            if direct_ack {
-                for remaining in (1..=self.cfg.multi_acks).rev() {
-                    if let Some(dup) = routing::multipart_ack_duplicate(&fwd, remaining)
-                        && let Ok(dup_bytes) = dup.serialize()
-                    {
-                        out.push(Action::Rebroadcast(
-                            OutFrame::new(dup_bytes, TxPriority::Data).with_pacing(pacing),
-                        ));
-                        pacing = TxPacing::Hold { ms: 300 };
+            let class = mesh_qos::QosClass::classify(fwd.payload_type, fwd.route.is_flood());
+            let flow_key = mesh_qos::extract_flow_key(class, fwd.payload_type, &fwd.payload);
+            let relay_air_us = self.modeled_airtime_us(bytes.len());
+            let chutil = self.chutil_permille(now);
+            let queued_mask = self.channel_readback().map_or(0, |r| r.qos_queued_mask);
+            let (decision, should_relay) =
+                self.qos
+                    .admit(class, flow_key, rx_hops, relay_air_us, chutil, queued_mask, now);
+            if !should_relay {
+                qos_dropped = true;
+            } else {
+                let base_qos = crate::types::OutQos {
+                    band: mesh_qos::TxBand::from_class(class),
+                    hops: rx_hops,
+                    hash_size: fwd.path.hash_size(),
+                    borrowed: decision.borrowed(),
+                    admitted: false,
+                };
+                // Only one emitted copy carries `admitted = true` so a multipart sequence never refunds one
+                // admission multiple times.
+                let mut claim_admitted = decision.debited();
+                let mut next_qos = || {
+                    let mut q = base_qos;
+                    q.admitted = claim_admitted;
+                    claim_admitted = false;
+                    q
+                };
+                // A DIRECT ACK relay is held for the direct retransmit delay, and an unwrapped MULTIPART ACK also for
+                // its remaining copies.
+                // Wrapped copies then go 300 ms apart, the plain copy last.
+                let direct_ack = fwd.route.is_direct() && fwd.payload_type == PayloadType::Ack as u8;
+                let mut pacing = TxPacing::Relay {
+                    after_ms: if direct_ack { ack_hold_ms } else { 0 },
+                };
+                if direct_ack {
+                    for remaining in (1..=self.cfg.multi_acks).rev() {
+                        if let Some(dup) = routing::multipart_ack_duplicate(&fwd, remaining)
+                            && let Ok(dup_bytes) = dup.serialize()
+                        {
+                            out.push(Action::Rebroadcast(
+                                OutFrame::new(dup_bytes, TxPriority::Data)
+                                    .with_pacing(pacing)
+                                    .with_qos(next_qos()),
+                            ));
+                            pacing = TxPacing::Hold { ms: 300 };
+                        }
                     }
                 }
+                // A flood relay's echo shares this packet's path-independent hash, so the inbound `key` is
+                // reused rather than re-hashing.
+                // TRACE folds path_len in, but a flood TRACE is never forwarded here.
+                let relay = OutFrame::new(bytes, TxPriority::Data)
+                    .with_pacing(pacing)
+                    .with_qos(next_qos());
+                let relay = if fwd.route.is_flood() && fwd.payload_type != PayloadType::Trace as u8 {
+                    relay.with_dedup_key(key)
+                } else {
+                    relay
+                };
+                out.push(Action::Rebroadcast(relay));
+                forwarded = true;
             }
-            // A flood relay's echo shares this packet's path-independent hash, so the inbound `key` is reused rather
-            // than re-hashing.
-            // TRACE folds path_len in, but a flood TRACE is never forwarded here.
-            let relay = OutFrame::new(bytes, TxPriority::Data).with_pacing(pacing);
-            let relay = if fwd.route.is_flood() && fwd.payload_type != PayloadType::Trace as u8 {
-                relay.with_dedup_key(key)
-            } else {
-                relay
-            };
-            out.push(Action::Rebroadcast(relay));
-            forwarded = true;
         }
         if forwarded && let Some(origin) = advert_origin {
             self.filter.on_admitted(&origin, now);
@@ -158,8 +202,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             dispatch: if in_transit { forwarded } else { !already.dispatch },
             // Dispatch and forward are recorded separately: a copy released in transit (not the next hop, or a gate
             // blocked the relay) leaves forwarding open, so a later better-pathed copy retries.
-            // A relay-filter drop closes forwarding, since the filter runs once per packet.
-            forward: forwarded || for_us || filtered,
+            // A relay-filter or QoS drop closes forwarding so duplicate copies do not retry admission.
+            forward: forwarded || for_us || filtered || qos_dropped,
         }
     }
 
@@ -890,7 +934,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 // A consumed or re-emitted trace counts as handled so it is marked seen (a replayed copy must not
                 // re-append SNR).
                 // One not addressed to the local node is not recorded, like any other released DIRECT packet.
-                for_us = self.handle_trace(pkt, meta, out);
+                for_us = self.handle_trace(pkt, meta, now, out);
             }
             // Control/discovery packets are processed only when DIRECT-routed with the high marker
             // bit set and an empty path (zero-hop).

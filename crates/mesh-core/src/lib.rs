@@ -33,10 +33,14 @@ pub mod types;
 pub mod tz;
 pub mod wifi;
 
-pub use airtime::{AirtimeWindow, MAX_DELAY_MS, Modem, RadioConfig, WINDOW_MS, lora_airtime_us};
+pub use airtime::{AirtimeWindow, ChUtilWindow, MAX_DELAY_MS, Modem, RadioConfig, WINDOW_MS, lora_airtime_us};
 pub use engine::{Input, NodeEngine, Output, tx_airtime_us};
+#[cfg(feature = "repeater")]
+pub use mesh_qos;
 pub use proto::traits::MeshProtocol;
 pub use sniff::SniffPlan;
+#[cfg(feature = "repeater")]
+pub use types::OutQos;
 pub use types::{
     Action, CadReadback, Caps, ChannelReadback, ChannelReader, DedupKey, DedupSeen, GnssController, GnssDuration,
     GnssHwCommand, GnssModel, GnssReadback, GnssReader, Instant, Millis, NodeMode, OutFrame, ProtoError, RxDedup,

@@ -18,7 +18,7 @@ sx1262 = ["dep:lora-phy", "dep:embedded-hal-bus"]
 qspi-store = []
 internal-store = ["firmware-common/store-internal"]
 # A build names its store beside it, either qspi-store or internal-store
-repeater = ["sx1262", "mesh-core/repeater", "firmware-common/login"]
+repeater = ["sx1262", "mesh-core/repeater", "firmware-common/repeater", "firmware-common/login"]
 
 [dependencies]
 firmware-common = { path = "../firmware-common" }

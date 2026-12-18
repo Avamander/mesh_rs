@@ -48,6 +48,12 @@ struct TransportState {
     sniff_guard_rearms: AtomicU32,
     /// Times three such rearms in a row cold-reinitialized the chip
     sniff_reinits: AtomicU32,
+    /// Bitmask (`1 << class_idx`) of QoS relay classes currently backlogged in this transport's queue
+    #[cfg(feature = "repeater")]
+    qos_queued_mask: AtomicU32,
+    /// Ambient channel utilization (`0..=1000` per-mille) over this transport's rolling 60 s window
+    #[cfg(feature = "repeater")]
+    chutil_permille: AtomicU32,
     /// Whether this radio's task reached the live loop this boot
     ready: AtomicBool,
     /// Raised once the chip is cold-asleep and the loop has stopped serving, so a power-off path
@@ -77,6 +83,10 @@ impl TransportState {
             noise_floor: AtomicU32::new(0),
             sniff_guard_rearms: AtomicU32::new(0),
             sniff_reinits: AtomicU32::new(0),
+            #[cfg(feature = "repeater")]
+            qos_queued_mask: AtomicU32::new(0),
+            #[cfg(feature = "repeater")]
+            chutil_permille: AtomicU32::new(0),
             ready: AtomicBool::new(false),
             asleep: Signal::new(),
             retune: Signal::new(),
@@ -509,4 +519,74 @@ pub fn reset_retune_result() {
 /// Awaits whether the chip took the last confirmed retune
 pub fn await_retune_result() -> impl Future<Output = bool> {
     radio(PRIMARY).retune.wait()
+}
+
+/// Publish the radio loop's backlogged QoS class bitmask and ambient channel utilization (`0..=1000` per-mille)
+#[cfg(feature = "repeater")]
+pub(crate) fn note_qos_state(transport: usize, queued_mask: u8, chutil_permille: u16) {
+    let r = radio(transport);
+    r.qos_queued_mask.store(u32::from(queued_mask), Ordering::Relaxed);
+    r.chutil_permille
+        .store(u32::from(chutil_permille.min(1000)), Ordering::Relaxed);
+}
+
+/// Bitmask (`1 << class_idx`) of QoS relay classes currently queued on the primary radio
+#[cfg(feature = "repeater")]
+#[must_use]
+pub fn qos_queued_mask() -> u8 {
+    radio(PRIMARY).qos_queued_mask.load(Ordering::Relaxed) as u8
+}
+
+/// Ambient channel utilization (`0..=1000` per-mille) reported by the primary radio loop
+#[cfg(feature = "repeater")]
+#[must_use]
+pub fn chutil_permille() -> u16 {
+    radio(PRIMARY).chutil_permille.load(Ordering::Relaxed).min(1000) as u16
+}
+
+/// Lock-free per-class count of stale-TTL expired or drop-head evicted relays awaiting engine accounting
+#[cfg(feature = "repeater")]
+static QOS_EXPIRED_COUNT: [AtomicU32; mesh_core::mesh_qos::CLASS_COUNT] =
+    [const { AtomicU32::new(0) }; mesh_core::mesh_qos::CLASS_COUNT];
+
+/// Lock-free per-class airtime (µs) of dropped, expired, or TX-failed admitted relays awaiting token refund
+#[cfg(feature = "repeater")]
+static QOS_REFUND_US: [AtomicU32; mesh_core::mesh_qos::CLASS_COUNT] =
+    [const { AtomicU32::new(0) }; mesh_core::mesh_qos::CLASS_COUNT];
+
+/// Record a stale-TTL expiry or drop-head eviction on the primary transport so the engine counts `exp` and refunds
+#[cfg(feature = "repeater")]
+pub(crate) fn note_qos_expired(transport: usize, class_idx: u8, airtime_us: u32) {
+    if transport != PRIMARY {
+        return;
+    }
+    let idx = usize::from(class_idx);
+    if idx < mesh_core::mesh_qos::CLASS_COUNT {
+        QOS_EXPIRED_COUNT[idx].fetch_add(1, Ordering::Relaxed);
+        QOS_REFUND_US[idx].fetch_add(airtime_us, Ordering::Relaxed);
+    }
+}
+
+/// Record a TX failure or queue-full drop on the primary transport so the engine refunds tokens without bumping `exp`
+#[cfg(feature = "repeater")]
+pub(crate) fn note_qos_refund(transport: usize, class_idx: u8, airtime_us: u32) {
+    if transport != PRIMARY {
+        return;
+    }
+    let idx = usize::from(class_idx);
+    if idx < mesh_core::mesh_qos::CLASS_COUNT {
+        QOS_REFUND_US[idx].fetch_add(airtime_us, Ordering::Relaxed);
+    }
+}
+
+/// Atomically drain `(expired_count, refund_airtime_us)` per QoS class for the engine loop
+#[cfg(feature = "repeater")]
+pub(crate) fn take_qos_feedback() -> [(u32, u32); mesh_core::mesh_qos::CLASS_COUNT] {
+    let mut out = [(0u32, 0u32); mesh_core::mesh_qos::CLASS_COUNT];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let exp = QOS_EXPIRED_COUNT[i].swap(0, Ordering::Relaxed);
+        let air = QOS_REFUND_US[i].swap(0, Ordering::Relaxed);
+        *slot = (exp, air);
+    }
+    out
 }

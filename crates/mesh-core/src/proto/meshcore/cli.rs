@@ -153,6 +153,9 @@ pub enum AdminCommand {
     SetLbtRelative(u8),
     /// Configure ambient CAD calibration (`set cad.offset|cad.auto|cad.probe|cad.reset`)
     CadTune(CadTune),
+    /// Configure or inspect repeater airtime QoS (`qos ...`)
+    #[cfg(feature = "repeater")]
+    Qos(mesh_qos::cli::QosCmd),
     /// Unrecognized command handled by the relay filter, passed unparsed by the engine
     Extension(String),
     /// Recognized command whose argument fails a check no [`Invalid`] form describes
@@ -525,6 +528,8 @@ pub fn parse(line: &str) -> AdminCommand {
         "setperm" => parse_setperm(rest),
         "region" => parse_region(rest.trim_ascii()),
         "channel" => parse_channel(rest.trim_ascii()),
+        #[cfg(feature = "repeater")]
+        "qos" => AdminCommand::Qos(mesh_qos::cli::parse(rest.trim_ascii())),
         // `gnss` is the correct term, and `gps` upstream's spelling of the same family
         "gps" | "gnss" => parse_gps(rest.trim_ascii()),
         "get" => parse_get(rest.trim_ascii()),

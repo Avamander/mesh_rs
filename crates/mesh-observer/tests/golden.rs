@@ -177,6 +177,8 @@ fn status_omits_unknowns() {
                 lat_micros: 59_437_000,
                 lon_micros: 24_753_600,
             }),
+            #[cfg(feature = "repeater")]
+            qos: None,
         },
     )
     .unwrap();
@@ -220,6 +222,8 @@ fn status_without_stats() {
             repeat: None,
             stats: Stats::default(),
             position: None,
+            #[cfg(feature = "repeater")]
+            qos: None,
         },
     )
     .unwrap();
@@ -236,6 +240,40 @@ fn status_without_stats() {
             key = KEY_HEX,
         )
     );
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn status_with_qos_snapshot_is_valid_json() {
+    let key = origin_key();
+    let mut snap = mesh_core::mesh_qos::QosSnapshot::default();
+    snap.chutil_permille = 125;
+    snap.classes[mesh_core::mesh_qos::QosClass::FloodAdvert.index()].shed_ceil = 4;
+    let mut out = String::new();
+    write_status(
+        &mut out,
+        &Status {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            online: true,
+            model: "m",
+            firmware_version: "v",
+            radio: "r",
+            client_version: "c",
+            repeat: Some(true),
+            stats: Stats::default(),
+            position: None,
+            qos: Some(snap),
+        },
+    )
+    .unwrap();
+    let val: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
+    assert_eq!(val["qos"]["mode"], "on");
+    assert_eq!(val["qos"]["chutil_pm"], 125);
+    assert_eq!(val["qos"]["classes"]["fadv"]["sc"], 4);
 }
 
 /// `snr` is a number in a `neighbors` message, unlike the `SNR` string of a `packets` message

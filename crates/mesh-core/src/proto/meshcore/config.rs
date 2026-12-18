@@ -300,6 +300,15 @@ pub enum NodeSetting {
     /// Relay filter setting, applied by the filter and ignored by the protocol engine.
     /// `key` identifies the setting in the filter's numbering.
     Extension { key: u8, value: u32 },
+    /// Repeater QoS enforcement mode (`qos on|off|monitor`)
+    #[cfg(feature = "repeater")]
+    QosMode(mesh_qos::QosMode),
+    /// Repeater QoS feature bitmask (`qos set <adm|sched|pacing|fair> on|off`)
+    #[cfg(feature = "repeater")]
+    QosFlags(mesh_qos::QosFlags),
+    /// Repeater QoS manual per-class quota overrides (`qos class ...`, `qos reset`)
+    #[cfg(feature = "repeater")]
+    QosOverrides(Vec<mesh_qos::ClassOverride>),
 }
 
 impl NodeSetting {
@@ -488,6 +497,8 @@ pub struct Config {
     pub local_advert_interval: Option<crate::types::Instant>,
     /// Interval between periodic flooded self-adverts (`None` disables, minimum 12h)
     pub self_advert_interval: Option<crate::types::Instant>,
+    /// Repeater transmit duty-cycle budget in milliseconds per minute, used to scale QoS token rates (default 6000 ms)
+    pub max_airtime_per_minute_ms: u32,
 }
 
 impl Default for Config {
@@ -533,6 +544,7 @@ impl Default for Config {
             owner_info: Vec::new(),
             local_advert_interval: None,
             self_advert_interval: Some(12 * 60 * 60 * 1000), // Default 12 hours
+            max_airtime_per_minute_ms: 6_000,
         }
     }
 }
@@ -682,6 +694,12 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             | NodeSetting::FemRxGain(_)
             | NodeSetting::CadPin(_) => {}
             NodeSetting::Extension { key, value } => self.filter.apply_setting(key, value),
+            #[cfg(feature = "repeater")]
+            NodeSetting::QosMode(mode) => self.qos.set_mode(mode),
+            #[cfg(feature = "repeater")]
+            NodeSetting::QosFlags(flags) => self.qos.set_flags(flags),
+            #[cfg(feature = "repeater")]
+            NodeSetting::QosOverrides(overrides) => self.qos.restore_overrides(&overrides),
         }
         Ok(())
     }

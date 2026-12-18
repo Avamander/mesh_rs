@@ -284,6 +284,79 @@ impl AirtimeWindow {
     }
 }
 
+/// Fixed-capacity 60-second rolling airtime ring using one bucket per second and zero heap allocation.
+/// Used for ambient channel-utilization estimates so memory stays constant regardless of packet rate.
+#[derive(Clone, Debug)]
+pub struct ChUtilWindow {
+    buckets: [u32; 60],
+    head_sec: u64,
+    initialized: bool,
+    total_us: u64,
+}
+
+impl Default for ChUtilWindow {
+    fn default() -> ChUtilWindow {
+        ChUtilWindow {
+            buckets: [0; 60],
+            head_sec: 0,
+            initialized: false,
+            total_us: 0,
+        }
+    }
+}
+
+impl ChUtilWindow {
+    /// Record `airtime_us` of observed RX or TX channel occupancy at `now_ms`
+    pub fn record(&mut self, airtime_us: u32, now_ms: Instant) {
+        if airtime_us == 0 {
+            return;
+        }
+        let sec = now_ms / 1000;
+        self.advance(sec);
+        if self.head_sec.saturating_sub(sec) < 60 {
+            let slot = (sec % 60) as usize;
+            let prev = self.buckets[slot];
+            let next = prev.saturating_add(airtime_us);
+            self.buckets[slot] = next;
+            self.total_us = self.total_us.saturating_add(u64::from(next - prev));
+        }
+    }
+
+    /// Total channel airtime (µs) observed across the last 60 seconds as of `now_ms`
+    pub fn used_within(&mut self, now_ms: Instant) -> u64 {
+        self.advance(now_ms / 1000);
+        self.total_us
+    }
+
+    /// Ambient channel utilization (`0..=1000` per-mille) over the last 60 seconds as of `now_ms`
+    pub fn permille(&mut self, now_ms: Instant) -> u16 {
+        u16::try_from((self.used_within(now_ms) / 60_000).min(1000)).unwrap_or(1000)
+    }
+
+    fn advance(&mut self, sec: u64) {
+        if !self.initialized {
+            self.head_sec = sec;
+            self.initialized = true;
+            return;
+        }
+        if sec <= self.head_sec {
+            return;
+        }
+        let step = sec - self.head_sec;
+        if step >= 60 {
+            self.buckets = [0; 60];
+            self.total_us = 0;
+        } else {
+            for s in (self.head_sec + 1)..=sec {
+                let slot = (s % 60) as usize;
+                self.total_us = self.total_us.saturating_sub(u64::from(self.buckets[slot]));
+                self.buckets[slot] = 0;
+            }
+        }
+        self.head_sec = sec;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +466,25 @@ mod tests {
             10_000,
             "the stale older entry ages out despite arriving last"
         );
+    }
+
+    #[test]
+    fn chutil_window_fixed_ring_ages_and_bounds_ram() {
+        assert!(core::mem::size_of::<ChUtilWindow>() <= 272);
+        let mut w = ChUtilWindow::default();
+        // Record 6_000_000 µs (10% of 60 s) spread across seconds 0 and 1
+        w.record(3_000_000, 100);
+        w.record(3_000_000, 1_500);
+        assert_eq!(w.used_within(2_000), 6_000_000);
+        assert_eq!(w.permille(2_000), 100);
+        // At 60.0 s, bucket 0 ages out while bucket 1 stays
+        assert_eq!(w.used_within(60_000), 3_000_000);
+        assert_eq!(w.permille(60_000), 50);
+        // At 61.0 s, bucket 1 ages out too
+        assert_eq!(w.used_within(61_000), 0);
+        // Large idle jump clears cleanly
+        w.record(1_200_000, 62_000);
+        assert_eq!(w.used_within(500_000), 0);
     }
 
     #[test]

@@ -334,3 +334,303 @@ fn full_band_drops_newest() {
     assert_eq!(queue.pop(), Some((pacing, vec![0xAC])));
     assert_eq!(queue.pop(), Some((pacing, vec![0])), "band kept its oldest frames");
 }
+
+// A delayed flood frame does not head-of-line block a direct frame that is ready earlier
+#[cfg(feature = "repeater")]
+#[test]
+fn qos_queue_preempts_delayed_flood_for_direct() {
+    use alloc::vec;
+    use mesh_qos::{QosRadioConfig, TxBand};
+
+    let mut q = QosTxQueue::default();
+    let cfg = QosRadioConfig::default();
+    let mut expired = alloc::vec::Vec::new();
+    let _ = q.push(
+        QueuedFrame {
+            enqueued_ms: 0,
+            ready_at_ms: 2_000,
+            prio: TxPriority::Data,
+            pacing: TxPacing::Relay { after_ms: 0 },
+            qos: OutQos {
+                band: TxBand::FloodAdvert,
+                hops: 2,
+                hash_size: 1,
+                borrowed: false,
+                admitted: true,
+            },
+            airtime_us: 1_000_000,
+            frame: vec![0xAA],
+        },
+        true,
+    );
+    let _ = q.push(
+        QueuedFrame {
+            enqueued_ms: 50,
+            ready_at_ms: 100,
+            prio: TxPriority::Data,
+            pacing: TxPacing::Relay { after_ms: 0 },
+            qos: OutQos {
+                band: TxBand::DirectData,
+                hops: 1,
+                hash_size: 2,
+                borrowed: false,
+                admitted: true,
+            },
+            airtime_us: 300_000,
+            frame: vec![0xDD],
+        },
+        true,
+    );
+
+    assert_eq!(q.next_ready_ms(), Some(100));
+    assert!(q.pop_ready(50, &cfg, &mut expired).is_none());
+    let first = q.pop_ready(100, &cfg, &mut expired).expect("direct frame ready at 100");
+    assert_eq!(first.frame, vec![0xDD]);
+    assert!(q.pop_ready(1_999, &cfg, &mut expired).is_none());
+    let second = q.pop_ready(2_000, &cfg, &mut expired).expect("flood frame ready at 2000");
+    assert_eq!(second.frame, vec![0xAA]);
+}
+
+// Flood bands order ready frames by fewer hops first and evict oldest (drop-head) when full
+#[cfg(feature = "repeater")]
+#[test]
+fn qos_queue_hop_ordering_and_drop_head() {
+    use alloc::vec;
+    use mesh_qos::{QosRadioConfig, TxBand};
+
+    let mut q = QosTxQueue::default();
+    let cfg = QosRadioConfig::default();
+    let mut expired = alloc::vec::Vec::new();
+    let cap = TxBand::FloodAdvert.queue_cap();
+    for i in 0..8u8 {
+        let push = q.push(
+            QueuedFrame {
+                enqueued_ms: u64::from(i),
+                ready_at_ms: 0,
+                prio: TxPriority::Data,
+                pacing: TxPacing::Relay { after_ms: 0 },
+                qos: OutQos {
+                    band: TxBand::FloodAdvert,
+                    hops: 8 - i,
+                    hash_size: 1,
+                    borrowed: false,
+                    admitted: true,
+                },
+                airtime_us: 1_000_000,
+                frame: vec![i],
+            },
+            true,
+        );
+        if usize::from(i) < cap {
+            assert_eq!(push, QueuePush::Admitted);
+        } else {
+            assert!(matches!(
+                push,
+                QueuePush::EvictedOldest { admitted: true, .. }
+            ));
+        }
+    }
+    assert_eq!(q.len(), cap);
+    // Remaining frames include id 7 (1 hop), which pops first
+    let first = q.pop_ready(100, &cfg, &mut expired).unwrap();
+    assert_eq!(first.frame, vec![7]);
+    assert_eq!(first.qos.hops, 1);
+}
+
+// Stale flood frames past their class TTL are purged and reported for token refund
+#[cfg(feature = "repeater")]
+#[test]
+fn qos_queue_stale_ttl_expires_and_reports() {
+    use alloc::vec;
+    use mesh_qos::{QosClass, QosRadioConfig, TxBand};
+
+    let mut q = QosTxQueue::default();
+    let cfg = QosRadioConfig::default();
+    let _ = q.push(
+        QueuedFrame {
+            enqueued_ms: 1_000,
+            ready_at_ms: 50_000,
+            prio: TxPriority::Data,
+            pacing: TxPacing::Relay { after_ms: 0 },
+            qos: OutQos {
+                band: TxBand::Bulk,
+                hops: 1,
+                hash_size: 1,
+                borrowed: false,
+                admitted: true,
+            },
+            airtime_us: 400_000,
+            frame: vec![1],
+        },
+        true,
+    );
+    let mut expired = alloc::vec::Vec::new();
+    q.purge_expired(5_000, &cfg, &mut expired);
+    assert!(expired.is_empty());
+    // Bulk TTL is 10_000 ms, so at 11_001 ms it expires
+    q.purge_expired(11_001, &cfg, &mut expired);
+    assert_eq!(expired, vec![(QosClass::Bulk, 400_000, crate::tx_tag(&[1]))]);
+    assert!(q.is_empty());
+}
+
+// ADRR rotates across backlogged flood bands instead of starving FloodGroup behind FloodInteractive
+#[cfg(feature = "repeater")]
+#[test]
+fn qos_queue_adrr_balances_flood_bands() {
+    use alloc::vec;
+    use mesh_qos::{QosRadioConfig, TxBand};
+
+    let mut q = QosTxQueue::default();
+    let cfg = QosRadioConfig::default();
+    let mut expired = alloc::vec::Vec::new();
+    for i in 0..4u8 {
+        let _ = q.push(
+            QueuedFrame {
+                enqueued_ms: 0,
+                ready_at_ms: 0,
+                prio: TxPriority::Data,
+                pacing: TxPacing::Relay { after_ms: 0 },
+                qos: OutQos {
+                    band: TxBand::FloodInteractive,
+                    hops: 1,
+                    hash_size: 1,
+                    borrowed: false,
+                    admitted: true,
+                },
+                airtime_us: 600_000,
+                frame: vec![0x10 + i],
+            },
+            true,
+        );
+        let _ = q.push(
+            QueuedFrame {
+                enqueued_ms: 0,
+                ready_at_ms: 0,
+                prio: TxPriority::Data,
+                pacing: TxPacing::Relay { after_ms: 0 },
+                qos: OutQos {
+                    band: TxBand::FloodGroup,
+                    hops: 1,
+                    hash_size: 1,
+                    borrowed: false,
+                    admitted: true,
+                },
+                airtime_us: 600_000,
+                frame: vec![0x20 + i],
+            },
+            true,
+        );
+    }
+    let mut bands = alloc::vec::Vec::new();
+    while let Some(f) = q.pop_ready(0, &cfg, &mut expired) {
+        bands.push(f.qos.band);
+    }
+    assert_eq!(bands.len(), 8);
+    // Neither band monopolizes the first 4 slots
+    assert!(bands[..4].contains(&TxBand::FloodInteractive));
+    assert!(bands[..4].contains(&TxBand::FloodGroup));
+}
+
+// Multipart ACK copies chained with TxPacing::Hold{300} stay in order, spaced 300 ms after the prior send,
+// and a 4.8 s ack_hold_ms is never clipped to MAX_DELAY_MS.
+#[cfg(feature = "repeater")]
+#[test]
+fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
+    use alloc::vec;
+    use mesh_qos::{QosMode, QosRadioConfig, TxBand};
+
+    let mut rng = Rng::new(42);
+    let mut cfg = QosRadioConfig::default();
+    let delay = compute_release_delay_ms(
+        &mut rng,
+        false,
+        TxPacing::Relay { after_ms: 4_800 },
+        OutQos {
+            band: TxBand::DirectControl,
+            hops: 1,
+            hash_size: 1,
+            borrowed: false,
+            admitted: true,
+        },
+        400_000,
+        0.5,
+        0.5,
+        None,
+        &cfg,
+        16,
+        0,
+    );
+    assert!(delay >= 4_800, "ack_hold_ms must not be clipped (got {delay})");
+
+    for mode in [QosMode::On, QosMode::Off] {
+        cfg.mode = mode;
+        let sched = cfg.scheduler_active();
+        let mut q = QosTxQueue::default();
+        let mut expired = alloc::vec::Vec::new();
+        let qos_first = OutQos {
+            band: TxBand::DirectControl,
+            hops: 1,
+            hash_size: 1,
+            borrowed: false,
+            admitted: true,
+        };
+        let qos_extra = OutQos {
+            admitted: false,
+            ..qos_first
+        };
+        // Copy 1 (multipart wrapper) has a 900 ms hold + draw, and copy 2 and plain copy 3 have Hold{300}
+        let _ = q.push(
+            QueuedFrame {
+                enqueued_ms: 0,
+                ready_at_ms: 900,
+                prio: TxPriority::Data,
+                pacing: TxPacing::Relay { after_ms: 600 },
+                qos: qos_first,
+                airtime_us: 200_000,
+                frame: vec![1],
+            },
+            sched,
+        );
+        let _ = q.push(
+            QueuedFrame {
+                enqueued_ms: 0,
+                ready_at_ms: 300,
+                prio: TxPriority::Data,
+                pacing: TxPacing::Hold { ms: 300 },
+                qos: qos_extra,
+                airtime_us: 200_000,
+                frame: vec![2],
+            },
+            sched,
+        );
+        let _ = q.push(
+            QueuedFrame {
+                enqueued_ms: 0,
+                ready_at_ms: 300,
+                prio: TxPriority::Data,
+                pacing: TxPacing::Hold { ms: 300 },
+                qos: qos_extra,
+                airtime_us: 200_000,
+                frame: vec![3],
+            },
+            sched,
+        );
+
+        // At t=300..899 nothing may overtake copy 1
+        assert_eq!(q.next_ready_ms(), Some(900));
+        assert!(q.pop_ready(899, &cfg, &mut expired).is_none());
+
+        let c1 = q.pop_ready(900, &cfg, &mut expired).expect("copy 1 first");
+        assert_eq!(c1.frame, vec![1]);
+        // Copy 1 finishes TX at t=1100, arming copy 2 for t=1400
+        q.arm_hold_after_tx(c1.prio, c1.qos.band, sched, 1_100);
+        assert!(q.pop_ready(1_399, &cfg, &mut expired).is_none());
+        let c2 = q.pop_ready(1_400, &cfg, &mut expired).expect("copy 2 second");
+        assert_eq!(c2.frame, vec![2]);
+        // Copy 2 finishes TX at t=1600, arming plain ACK copy 3 for t=1900
+        q.arm_hold_after_tx(c2.prio, c2.qos.band, sched, 1_600);
+        assert!(q.pop_ready(1_899, &cfg, &mut expired).is_none());
+        let c3 = q.pop_ready(1_900, &cfg, &mut expired).expect("plain ACK last");
+        assert_eq!(c3.frame, vec![3]);
+    }
+}

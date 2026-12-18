@@ -374,6 +374,7 @@ fn sends_counted_at_key_up() {
             now: 10,
             tx_tag: None,
             is_flood: true,
+            is_local: true,
         },
         &mut out,
     );
@@ -393,6 +394,7 @@ fn rolling_airtime() {
             now: 0,
             tx_tag: None,
             is_flood: true,
+            is_local: true,
         },
         &mut out,
     );
@@ -403,6 +405,7 @@ fn rolling_airtime() {
             now: 30_000,
             tx_tag: None,
             is_flood: true,
+            is_local: true,
         },
         &mut out,
     );
@@ -415,6 +418,7 @@ fn rolling_airtime() {
             now: 60_000,
             tx_tag: None,
             is_flood: true,
+            is_local: true,
         },
         &mut out,
     );

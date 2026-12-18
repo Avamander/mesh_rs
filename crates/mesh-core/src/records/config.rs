@@ -99,12 +99,21 @@ pub enum ConfigKey {
     GnssAcquisition = 42,
     #[n(43)]
     UsbData = 43,
+    #[cfg(feature = "repeater")]
+    #[n(44)]
+    QosMode = 44,
+    #[cfg(feature = "repeater")]
+    #[n(45)]
+    QosFlags = 45,
+    #[cfg(feature = "repeater")]
+    #[n(46)]
+    QosOverrides = 46,
 }
 
 impl ConfigKey {
     /// Every config key, iterated to load the config at boot.
     /// Byte 13 (`RegionKeys`) is reserved and skipped, and its table is stored under `Regions`.
-    pub const ALL: [ConfigKey; 41] = [
+    pub const ALL: &'static [ConfigKey] = &[
         ConfigKey::Name,
         ConfigKey::PathHashMode,
         ConfigKey::MultiAcks,
@@ -146,6 +155,12 @@ impl ConfigKey {
         ConfigKey::BleEnabled,
         ConfigKey::GnssAcquisition,
         ConfigKey::UsbData,
+        #[cfg(feature = "repeater")]
+        ConfigKey::QosMode,
+        #[cfg(feature = "repeater")]
+        ConfigKey::QosFlags,
+        #[cfg(feature = "repeater")]
+        ConfigKey::QosOverrides,
     ];
 
     /// Config store key byte for this setting, matching its CBOR index
@@ -174,6 +189,20 @@ pub struct RegionEntry {
 pub struct AdvertisedChannelEntry {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub name: Vec<u8>,
+}
+
+/// Stored manual override for one QoS class
+#[cfg(feature = "repeater")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+pub struct QosClassOverrideRecord {
+    #[n(0)]
+    pub class_idx: u8,
+    #[n(1)]
+    pub min_permille: u16,
+    #[n(2)]
+    pub max_permille: u16,
+    #[n(3)]
+    pub burst_ms: u16,
 }
 
 impl RegionEntry {
@@ -326,6 +355,18 @@ pub enum ConfigValue {
     /// Whether the USB data switch connects USB to the MCU
     #[n(43)]
     UsbData(#[n(0)] bool),
+    /// Repeater QoS enforcement mode byte (`0=off, 1=monitor, 2=on`)
+    #[cfg(feature = "repeater")]
+    #[n(44)]
+    QosMode(#[n(0)] u8),
+    /// Repeater QoS feature bitmask byte
+    #[cfg(feature = "repeater")]
+    #[n(45)]
+    QosFlags(#[n(0)] u8),
+    /// Repeater QoS manual per-class quota overrides
+    #[cfg(feature = "repeater")]
+    #[n(46)]
+    QosOverrides(#[n(0)] Vec<QosClassOverrideRecord>),
 }
 
 /// Geographic coordinates in 1e-6 degrees
@@ -450,6 +491,22 @@ impl ConfigValue {
             NodeSetting::AdvertisedChannels(names) => ConfigValue::advertised_channels(names),
             NodeSetting::ClockTower(on) => ConfigValue::ClockTower(*on),
             NodeSetting::ClockTowerInterval(secs) => ConfigValue::ClockTowerInterval(*secs),
+            #[cfg(feature = "repeater")]
+            NodeSetting::QosMode(mode) => ConfigValue::QosMode(mode.as_u8()),
+            #[cfg(feature = "repeater")]
+            NodeSetting::QosFlags(flags) => ConfigValue::QosFlags(flags.bits()),
+            #[cfg(feature = "repeater")]
+            NodeSetting::QosOverrides(overrides) => ConfigValue::QosOverrides(
+                overrides
+                    .iter()
+                    .map(|ov| QosClassOverrideRecord {
+                        class_idx: ov.class_idx,
+                        min_permille: ov.min_permille,
+                        max_permille: ov.max_permille,
+                        burst_ms: ov.burst_ms,
+                    })
+                    .collect(),
+            ),
             // Filed by the build that owns the setting under a dedicated single-value record
             NodeSetting::Extension { .. } => return None,
         })
@@ -547,6 +604,22 @@ impl ConfigValue {
             }
             ConfigValue::ClockTower(on) => NodeSetting::ClockTower(*on),
             ConfigValue::ClockTowerInterval(secs) => NodeSetting::ClockTowerInterval(*secs),
+            #[cfg(feature = "repeater")]
+            ConfigValue::QosMode(byte) => NodeSetting::QosMode(mesh_qos::QosMode::from_u8(*byte).unwrap_or_default()),
+            #[cfg(feature = "repeater")]
+            ConfigValue::QosFlags(bits) => NodeSetting::QosFlags(mesh_qos::QosFlags::from_bits_truncate(*bits)),
+            #[cfg(feature = "repeater")]
+            ConfigValue::QosOverrides(entries) => NodeSetting::QosOverrides(
+                entries
+                    .iter()
+                    .map(|e| mesh_qos::ClassOverride {
+                        class_idx: e.class_idx,
+                        min_permille: e.min_permille,
+                        max_permille: e.max_permille,
+                        burst_ms: e.burst_ms,
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -569,6 +642,12 @@ impl ConfigValue {
         // applies in its place.
         if let ConfigValue::TimezoneRule { rule, .. } = self
             && TzRule::parse(rule).is_err()
+        {
+            return None;
+        }
+        #[cfg(feature = "repeater")]
+        if let ConfigValue::QosMode(byte) = self
+            && mesh_qos::QosMode::from_u8(*byte).is_none()
         {
             return None;
         }
@@ -621,6 +700,12 @@ impl ConfigValue {
             ConfigValue::ClockTowerInterval(_) => ConfigKey::ClockTowerInterval,
             ConfigValue::TimezoneRule { .. } => ConfigKey::TimezoneRule,
             ConfigValue::TimezoneFollowNetwork(_) => ConfigKey::TimezoneFollowNetwork,
+            #[cfg(feature = "repeater")]
+            ConfigValue::QosMode(_) => ConfigKey::QosMode,
+            #[cfg(feature = "repeater")]
+            ConfigValue::QosFlags(_) => ConfigKey::QosFlags,
+            #[cfg(feature = "repeater")]
+            ConfigValue::QosOverrides(_) => ConfigKey::QosOverrides,
         }
     }
 }

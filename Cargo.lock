@@ -661,6 +661,7 @@ dependencies = [
  "embedded-storage-async",
  "heapless 0.9.4",
  "lora-phy",
+ "lr11xx",
  "mesh-core",
  "mesh-lora-params",
  "minicbor",
@@ -876,6 +877,7 @@ dependencies = [
  "ed25519-dalek",
  "heapless 0.9.4",
  "hmac",
+ "mesh-qos",
  "mesh-rs-sha512",
  "minicbor",
  "sha2",
@@ -901,6 +903,13 @@ dependencies = [
  "mesh-core",
  "serde_json",
  "sha1 0.10.7",
+]
+
+[[package]]
+name = "mesh-qos"
+version = "0.8.0"
+dependencies = [
+ "defmt 1.2.0",
 ]
 
 [[package]]
