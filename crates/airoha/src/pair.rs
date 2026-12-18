@@ -563,7 +563,8 @@ const LON_E6: core::ops::RangeInclusive<i32> = -180_000_000..=180_000_000;
 /// It must be sent again after every reboot.
 ///
 /// `lat_e6` and `lon_e6` are degrees * 1e6, the position store's unit.
-/// The other fields are whole metres or whole degrees and are sent as `N.0`.
+/// Height and accuracies are whole metres sent as `N.0`, and the bearing is whole degrees sent as `N`, since AG3335M
+/// firmware V3.3.0 rejects a bearing with a decimal point.
 #[allow(clippy::too_many_arguments)]
 pub fn loc_set_ref(
     lat_e6: i32,
@@ -580,7 +581,7 @@ pub fn loc_set_ref(
     }
     sentence(
         format_args!(
-            "PAIR600,{},{},{height_m}.0,{acc_major_m}.0,{acc_minor_m}.0,{bearing_deg}.0,\
+            "PAIR600,{},{},{height_m}.0,{acc_major_m}.0,{acc_minor_m}.0,{bearing_deg},\
              {acc_vert_m}.0",
             nmea::DegE6(lat_e6),
             nmea::DegE6(lon_e6),

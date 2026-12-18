@@ -22,9 +22,10 @@ fn builds_documented_sentences() {
             built(|o| time_set_ref_utc(2019, 2, 10, 9, 0, 58, o)),
             "$PAIR590,2019,2,10,9,0,58*0B\r\n",
         ),
+        // The specification sends the bearing as `0.0`, which AG3335M firmware V3.3.0 rejects
         (
             built(|o| loc_set_ref(24_772_816, 121_022_636, 175, 50, 50, 0, 100, o)),
-            "$PAIR600,24.772816,121.022636,175.0,50.0,50.0,0.0,100.0*06\r\n",
+            "$PAIR600,24.772816,121.022636,175.0,50.0,50.0,0,100.0*18\r\n",
         ),
         (built(nvram_save_navigation_data), "$PAIR511*3F\r\n"),
     ];
