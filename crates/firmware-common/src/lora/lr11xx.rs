@@ -1,0 +1,110 @@
+//! Shared LR11xx bring-up for supported boards.
+//!
+//! A board supplies its SPI device, reset and wait lines, and a [`Module`] with the antenna-switch truth table and
+//! the TCXO supply voltage.
+//! The switch table and TCXO settings populate `lr11xx::Config`, which the driver reprograms on every cold start
+//! because a chip reset clears them.
+//! The carrier-sense reader is a second user of the chip, because the LBT gate reads RSSI and the preamble flag
+//! between windows, so the driver and the reader share one SPI handle.
+
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
+use embassy_time::Delay;
+use embedded_hal::digital::{InputPin, OutputPin};
+use embedded_hal_async::digital::Wait;
+use embedded_hal_async::spi::SpiDevice;
+use lora_phy::LoRa;
+use lora_phy::mod_params::RadioError;
+use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, Tcxo, ops};
+use mesh_core::RadioConfig;
+
+use crate::BoardConfig;
+use crate::noise::Lr11xxRssi;
+use crate::radio::{RadioSched, SharedSpiDev, TxPath, build_sched};
+
+/// Radio SPI handle shared by the driver and the carrier-sense reader
+pub type RadioSpi<S> = SharedSpiDev<S>;
+/// The device, its BUSY line `B` and the DIO9 IRQ line `I` lora-phy waits on
+pub type Radio<S, B, I> = Lr11xxRadio<RadioSpi<S>, B, I>;
+/// Scheduler state
+pub type Sched<S, B, I> = RadioSched<Radio<S, B, I>, Delay>;
+/// Carrier-sense reader for idle-window RSSI and the preamble-without-packet flag read by the LBT gate
+pub type Rssi<S> = Lr11xxRssi<RadioSpi<S>>;
+
+/// RF front-end configuration of a board
+pub struct Module {
+    /// Antenna-switch truth table driven by the chip's DIO5 to DIO8
+    pub rf_switch: RfSwitchTable,
+    /// TCXO supply voltage on DIO3
+    pub tcxo: ops::TcxoTune,
+}
+
+impl Module {
+    /// Driver configuration with the TCXO start-up allowance set to `wake_us`
+    fn config(&self, wake_us: u32) -> Config {
+        Config {
+            rf_switch: Some(self.rf_switch.config()),
+            tcxo: Some(Tcxo {
+                tune: self.tcxo,
+                startup_steps: Tcxo::steps_from_us(wake_us),
+            }),
+            // No supported board feeds a 32 kHz part to the chip, and the sleeps are untimed
+            lf_clock: ops::LfClkSel::Rc,
+        }
+    }
+}
+
+/// Pulse NRESET and wait for BUSY to go low, which signals that startup is complete.
+/// Returns false when BUSY stays high, so the chip will not respond on SPI.
+pub async fn hard_reset<O: OutputPin, B: InputPin>(reset: &mut O, busy: &mut B) -> bool {
+    Lr11xx::<(), B>::reset(reset, busy, &mut Delay).await
+}
+
+/// Reset the chip, read its version, and build the scheduler state and the carrier-sense reader.
+///
+/// `spi` is a static cell holding the board's SPI device, because a `static` cannot be generic and the device is
+/// either a handle on a shared bus or an exclusive device.
+/// `reset` is left driven high, and a dropped `Output` releases the line, so the board stores it in a static.
+/// The TCXO start-up allowance is `cfg.sniff_wake_us`, so the chip and the sniff plan use one wake time.
+/// Returns the chip version for the boot log.
+#[allow(clippy::too_many_arguments, reason = "the board's lines, front end and radio settings")]
+pub async fn build<S, O, B, I>(
+    spi: &'static Mutex<CriticalSectionRawMutex, S>,
+    reset: &mut O,
+    mut busy: B,
+    irq: I,
+    module: Module,
+    // Modulation preset, overlaid with persisted params
+    preset: RadioConfig,
+    cfg: &BoardConfig,
+    jitter_seed: u64,
+    heap_stats: fn() -> (usize, usize),
+) -> Result<(Sched<S, B, I>, Rssi<S>, ops::Version), RadioError>
+where
+    S: SpiDevice + 'static,
+    O: OutputPin,
+    B: InputPin + Wait,
+    I: Wait,
+{
+    if !hard_reset(reset, &mut busy).await {
+        return Err(RadioError::Reset);
+    }
+    let spi = SharedSpiDev::new(spi);
+    let dev = Lr11xx::new(spi, busy).await?;
+    let mut radio = Lr11xxRadio::new(dev, irq, module.config(cfg.sniff_wake_us));
+    let version = radio.dev.version().await?;
+    // `false` picks the private-network syncword
+    let lora = LoRa::new(radio, false, Delay).await?;
+    let sched = build_sched(
+        lora,
+        preset,
+        TxPath::DIRECT,
+        cfg.freq_hz,
+        cfg.max_airtime_per_minute_ms,
+        cfg.sniff_wake_us,
+        jitter_seed,
+        heap_stats,
+    )
+    .await?;
+    Ok((sched, Lr11xxRssi::new(spi), version))
+}

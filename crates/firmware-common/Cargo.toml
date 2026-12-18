@@ -34,6 +34,9 @@ net = []
 # The companion app over TCP: its setting, allowed network, console properties and status line.
 tcp-companion = ["net"]
 
+# Shared LR11xx radio bring-up
+lr11xx = ["dep:lr11xx"]
+
 hwcrypto-cc310 = ["dep:nrf-cc310"]
 
 hwcrypto = ["hwcrypto-cc310", "mesh-core/crypto-hw-only"]
@@ -61,6 +64,7 @@ embedded-graphics = { workspace = true, optional = true }
 ssd1306 = { path = "../ssd1306", optional = true }
 embedded-io-async = { version = "0.7", optional = true }
 nrf-cc310 = { path = "../nrf-cc310", optional = true }
+lr11xx = { path = "../lr11xx", optional = true }
 
 lora-phy = { workspace = true, features = ["defmt-03"] }
 embedded-hal = { workspace = true }

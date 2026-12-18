@@ -1104,6 +1104,7 @@ dependencies = [
  "embedded-storage-async",
  "heapless 0.9.4",
  "lora-phy",
+ "lr11xx",
  "mesh-core",
  "mesh-lora-params",
  "minicbor",

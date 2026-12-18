@@ -15,7 +15,7 @@ use esp_hal::gpio::interconnect::{PeripheralInput, PeripheralOutput};
 use esp_hal::gpio::{Event, Input, InputConfig, Pull};
 use esp_hal::peripherals::{UART0, UART1};
 use esp_hal::uart::{Config, Uart, UartRx, UartTx};
-use firmware_common::link::{IoLink, LinkIo};
+use firmware_common::link::{Companion, IoLink, LinkCompanionSender, LinkIo, LinkReplyReceiver};
 
 /// The bridge, flasher and companion tool expect a fixed baud rate of 115200
 const BAUD: u32 = 115_200;
@@ -101,15 +101,23 @@ impl LinkIo for Link {
     }
 }
 
-/// Drive one link until a command requests the bootloader, then reboot into it
-pub async fn run<L: LinkIo>(link: &mut L) -> ! {
-    firmware_common::link::pump(link, None).await;
+/// Drive one link until a command requests the bootloader, then reboot into it.
+/// With `companion` channels the link also runs the phone-app frame protocol.
+pub async fn run<L: LinkIo>(link: &mut L, companion: Option<&Companion>) -> ! {
+    firmware_common::link::pump(link, companion).await;
     crate::reset::full_system_reset()
 }
 
 #[embassy_executor::task]
 async fn console_task(mut link: Link) -> ! {
-    run(&mut link).await
+    run(&mut link, None).await
+}
+
+#[embassy_executor::task]
+async fn console_companion_task(mut link: Link, inbound: LinkCompanionSender, outbound: LinkReplyReceiver) -> ! {
+    // This task owns `Companion`, so the reference passed to `pump` remains valid until `pump` returns
+    let companion = Companion { inbound, outbound };
+    run(&mut link, Some(&companion)).await
 }
 
 /// Initialize and spawn the console immediately after `esp_rtos::start`, when spawning tasks
@@ -122,9 +130,22 @@ pub fn spawn(spawner: Spawner, uart: UART0<'static>) {
     firmware_common::vendor::attach();
 }
 
+/// [`spawn`] with the pump wired to the companion channels, so the bridge carries the companion frame protocol beside
+/// the console and the logs.
+pub fn spawn_with_companion(
+    spawner: Spawner,
+    uart: UART0<'static>,
+    inbound: LinkCompanionSender,
+    outbound: LinkReplyReceiver,
+) {
+    let (rx, tx) = open_uart0(uart);
+    spawner.spawn(console_companion_task(Link { halves: Some((rx, tx)) }, inbound, outbound).expect("companion link"));
+    firmware_common::vendor::attach();
+}
+
 #[embassy_executor::task]
 async fn uart1_task(mut link: IoLink<UartRx<'static, Async>, UartTx<'static, Async>>) -> ! {
-    run(&mut link).await
+    run(&mut link, None).await
 }
 
 /// Initialize UART1 over the `tx` and `rx` pins and spawn its link.

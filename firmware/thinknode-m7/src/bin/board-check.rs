@@ -85,8 +85,8 @@ fn report_chip(flash: esp_hal::peripherals::FLASH<'static>) {
 }
 
 /// A returned version and EUI confirm that SPI, BUSY and the reset line match the pin map
-async fn report_radio(spi: board::SpiDev, mut reset: Output<'static>, busy: Input<'static>) {
-    if !board::radio_hard_reset(&mut reset, &busy).await {
+async fn report_radio(spi: board::SpiDev, mut reset: Output<'static>, mut busy: Input<'static>) {
+    if !firmware_common::lr11xx::hard_reset(&mut reset, &mut busy).await {
         defmt::error!("lr1110: BUSY never dropped after reset");
         return;
     }

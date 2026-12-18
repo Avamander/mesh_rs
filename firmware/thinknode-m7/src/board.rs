@@ -20,7 +20,7 @@
 //! The USB-C port is a WCH USB-UART bridge (1a86:7522) on the
 //! UART pins, so the console runs on UART0 rather than the S3's native USB.
 
-use embassy_time::{Delay, Duration, Timer};
+use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use esp_hal::Async;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
@@ -73,20 +73,6 @@ pub fn radio_lines(
         Input::new(irq, floating),
         Input::new(busy, floating),
     )
-}
-
-/// Pulse `NRESET` low and wait for `BUSY` to go low, returning `false` on timeout
-pub async fn radio_hard_reset(reset: &mut Output<'static>, busy: &Input<'static>) -> bool {
-    reset.set_low();
-    Timer::after(Duration::from_millis(1)).await;
-    reset.set_high();
-    for _ in 0..100 {
-        if busy.is_low() {
-            return true;
-        }
-        Timer::after(Duration::from_millis(5)).await;
-    }
-    false
 }
 
 /// Configure the CH390D SPI bus for mode 0 at 20 MHz
