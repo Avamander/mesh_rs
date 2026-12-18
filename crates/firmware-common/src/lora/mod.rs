@@ -3,6 +3,8 @@
 #[cfg(feature = "firmware-debug")]
 pub mod diag;
 pub mod freqcal;
+#[cfg(feature = "lr11xx")]
+pub mod lr11xx;
 pub mod noise;
 pub mod phycal;
 pub mod radio;

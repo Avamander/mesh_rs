@@ -1,5 +1,5 @@
 //! Dual LR1121 radio configuration: one shared SPI bus, per-radio reset/BUSY/IRQ lines, and the
-//! switch table and TCXO settings required by `lr11xx::Config`.
+//! switch table and TCXO voltage of each radio for the shared LR11xx bring-up.
 //! Radio 0 operates in sub-GHz and radio 1 operates at a fixed 2.4 GHz frequency.
 //!
 //! Both radios share one bus (GPIO 25/33/32), each with its own chip select (GPIO 27 / GPIO 13), NRESET (GPIO 26 /
@@ -10,7 +10,6 @@
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDevice as SharedBusDevice;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embassy_time::{Delay, Duration, Timer};
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::peripherals::{
     GPIO13, GPIO21, GPIO25, GPIO26, GPIO27, GPIO32, GPIO33, GPIO34, GPIO36, GPIO37, GPIO39, SPI2,
@@ -19,12 +18,10 @@ use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
 use esp_hal::Async;
-use firmware_common::noise::Lr11xxRssi;
-use firmware_common::radio::{RadioSched, SharedSpiDev};
+use firmware_common::lr11xx::{self as shared, Module};
 use firmware_common::BoardConfig;
 use lora_phy::mod_params::RadioError;
-use lora_phy::LoRa;
-use lr11xx::{ops, Config, Lr11xx, Lr11xxRadio, RfSwitchTable, Tcxo};
+use lr11xx::{ops, RfSwitchTable};
 use mesh_core::RadioConfig;
 use static_cell::StaticCell;
 
@@ -32,23 +29,16 @@ use static_cell::StaticCell;
 pub type SpiBus = Mutex<CriticalSectionRawMutex, Spi<'static, Async>>;
 /// One radio's handle on the shared bus, asserting its own chip select
 pub type SpiDev = SharedBusDevice<'static, CriticalSectionRawMutex, Spi<'static, Async>, Output<'static>>;
-/// That handle shared again, between the lora-phy driver and the carrier-sense reader
-pub type RadioSpi = SharedSpiDev<SpiDev>;
-/// The device, its BUSY line and the IRQ line lora-phy waits on (chip DIO9)
-pub type Radio = Lr11xxRadio<RadioSpi, Input<'static>, Input<'static>>;
 /// Scheduler state, identical for both radios, where only the `BoardConfig` and preset they were
 /// built with differ.
-pub type Sched = RadioSched<Radio, Delay>;
-/// Carrier-sense reader: idle-window RSSI, and the preamble-without-packet flag the LBT gate reads
-pub type Rssi = Lr11xxRssi<RadioSpi>;
+pub type Sched = shared::Sched<SpiDev, Input<'static>, Input<'static>>;
+/// Carrier-sense reader
+pub type Rssi = shared::Rssi<SpiDev>;
 
 /// 32 MHz TCXO start-up allowance.
 /// One oscillator drives both chips' VTCXO pins, so one constant covers both the chips' programmed delay and the sniff
 /// plan's wake budget (`BoardConfig::sniff_wake_us`).
 pub const TCXO_WAKE_US: u32 = 5_000;
-/// The same allowance in the chip's 30.52 us (32.768 kHz) steps, rounded up so the programmed delay
-/// is never shorter than the plan's budget.
-const TCXO_STARTUP_STEPS: u32 = ((TCXO_WAKE_US as u64 * 32_768).div_ceil(1_000_000)) as u32;
 
 /// The 2.4 GHz transport's fixed carrier: the top of the band, clear of Wi-Fi and BLE advertising
 pub const BAND24_FREQ_HZ: u32 = 2_482_500_000;
@@ -67,29 +57,14 @@ pub enum Band {
     Band24,
 }
 
-/// Pulse NRESET and wait for BUSY to go low, which signals that startup is complete.
-/// Returns false when BUSY stays high, so the chip will not respond on SPI.
-pub async fn hard_reset(reset: &mut Output<'static>, busy: &Input<'static>) -> bool {
-    reset.set_low();
-    Timer::after(Duration::from_millis(1)).await;
-    reset.set_high();
-    for _ in 0..100 {
-        if busy.is_low() {
-            return true;
-        }
-        Timer::after(Duration::from_millis(5)).await;
-    }
-    false
-}
-
-/// The board's RF front-end configuration for the driver.
+/// RF switch table of the radio driving `band`, and the 3.3 V TCXO.
 /// The antenna-switch DIOs are DIO5 to DIO8 (bit 0 is DIO5), taken from the vendor schematic and the factory firmware's
 /// switch table.
 /// DIO5/DIO6 drive the MXD8721 sub-GHz SPDT (TX selects DIO5, RX selects DIO6), and DIO7/DIO8 drive the AT2401C 2.4 GHz
 /// front end (RXEN on DIO7, TXEN on DIO8).
 /// Each radio's table only enables the half of the switch its own band uses and leaves the other band's DIOs untouched
 /// in every row, so a stray PA selection can never key the front end of the other band.
-fn radio_config(band: Band) -> Config {
+fn module(band: Band) -> Module {
     let rf_switch = match band {
         Band::SubGhz => RfSwitchTable {
             enable: 0b0000_0011,
@@ -114,14 +89,9 @@ fn radio_config(band: Band) -> Config {
             wifi: 0,
         },
     };
-    Config {
-        rf_switch: Some(rf_switch.config()),
-        tcxo: Some(Tcxo {
-            tune: ops::TcxoTune::V3p3,
-            startup_steps: TCXO_STARTUP_STEPS,
-        }),
-        // No 32 kHz part feeds either LR1121 here, and the sleeps are untimed
-        lf_clock: ops::LfClkSel::Rc,
+    Module {
+        rf_switch,
+        tcxo: ops::TcxoTune::V3p3,
     }
 }
 
@@ -207,34 +177,11 @@ pub async fn build_radio(
     static SUB_GHZ_SPI: StaticCell<Mutex<CriticalSectionRawMutex, SpiDev>> = StaticCell::new();
     static BAND24_SPI: StaticCell<Mutex<CriticalSectionRawMutex, SpiDev>> = StaticCell::new();
 
-    let reset: &'static mut Output<'static> = match band {
-        Band::SubGhz => SUB_GHZ_RESET.init(reset),
-        Band::Band24 => BAND24_RESET.init(reset),
+    let (reset, spi) = match band {
+        Band::SubGhz => (SUB_GHZ_RESET.init(reset), SUB_GHZ_SPI.init(Mutex::new(spi))),
+        Band::Band24 => (BAND24_RESET.init(reset), BAND24_SPI.init(Mutex::new(spi))),
     };
-    if !hard_reset(reset, &busy).await {
-        return Err(RadioError::Reset);
-    }
-    let spi = match band {
-        Band::SubGhz => SharedSpiDev::new(SUB_GHZ_SPI.init(Mutex::new(spi))),
-        Band::Band24 => SharedSpiDev::new(BAND24_SPI.init(Mutex::new(spi))),
-    };
-    let dev = Lr11xx::new(spi, busy).await?;
-    let mut radio = Lr11xxRadio::new(dev, irq, radio_config(band));
-    let version = radio.dev.version().await?;
-    // Private network syncword
-    let lora = LoRa::new(radio, false, Delay).await?;
-    let sched = firmware_common::radio::build_sched(
-        lora,
-        preset,
-        firmware_common::radio::TxPath::DIRECT,
-        cfg.freq_hz,
-        cfg.max_airtime_per_minute_ms,
-        cfg.sniff_wake_us,
-        jitter_seed,
-        heap_stats,
-    )
-    .await?;
-    Ok((sched, Lr11xxRssi::new(spi), version))
+    shared::build(spi, reset, busy, irq, module(band), preset, cfg, jitter_seed, heap_stats).await
 }
 
 /// Heap probe for the diag heartbeat, as (used, total) bytes

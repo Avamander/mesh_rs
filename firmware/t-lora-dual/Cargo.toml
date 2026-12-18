@@ -24,7 +24,7 @@ test = false
 
 [dependencies]
 mesh-core = { path = "../../crates/mesh-core", default-features = false, features = ["meshcore", "repeater"] }
-firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad"] }
+firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad", "lr11xx"] }
 esp-common = { path = "../../crates/esp-common", features = ["esp32"] }
 lr11xx = { path = "../../crates/lr11xx" }
 lora-phy = { git = "https://github.com/lora-rs/lora-rs.git", rev = "aef7483ed953fffe80bd19fdd71fa3fc01aa978b" }
