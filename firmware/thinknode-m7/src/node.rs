@@ -102,15 +102,9 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     let public_key = node_id.identity.public_key();
     let name_suffix = node_id.name_suffix;
     // Generate an independent PRNG seed for the network stack
-    let stack_seed = {
-        let seed = entropy.seed();
-        u64::from_le_bytes(seed[..8].try_into().expect("eight of thirty-two bytes"))
-    };
+    let stack_seed = entropy.seed_u64();
     // Generate a separate PRNG seed for OTA update TLS handshakes
-    let ota_seed = {
-        let seed = entropy.seed();
-        u64::from_le_bytes(seed[..8].try_into().expect("eight of thirty-two bytes"))
-    };
+    let ota_seed = entropy.seed_u64();
     core::mem::drop(entropy);
 
     // Wrap flash to the store window and mount persistent storage

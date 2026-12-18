@@ -28,4 +28,10 @@ impl<'d> Entropy<'d> {
         self.trng.read(&mut seed);
         seed
     }
+
+    /// Draw a 64-bit seed from the first 8 bytes of [`Self::seed`]
+    pub fn seed_u64(&mut self) -> u64 {
+        let [a, b, c, d, e, f, g, h, ..] = self.seed();
+        u64::from_le_bytes([a, b, c, d, e, f, g, h])
+    }
 }

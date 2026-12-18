@@ -466,16 +466,10 @@ where
     let name_suffix = node_id.name_suffix;
     // The stack's own seed, so its ports and sequence numbers cannot be derived from the device MAC
     #[cfg(feature = "wifi")]
-    let stack_seed = {
-        let seed = entropy.seed();
-        u64::from_le_bytes(seed[..8].try_into().expect("eight of thirty-two bytes"))
-    };
+    let stack_seed = entropy.seed_u64();
     // Handshake seed for update sessions, drawn separately from the stack seed
     #[cfg(feature = "wifi")]
-    let ota_seed = {
-        let seed = entropy.seed();
-        u64::from_le_bytes(seed[..8].try_into().expect("eight of thirty-two bytes"))
-    };
+    let ota_seed = entropy.seed_u64();
     core::mem::drop(entropy);
 
     // Mount the store, which never writes, so a blank part leaves the node on build defaults

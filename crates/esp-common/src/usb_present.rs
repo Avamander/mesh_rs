@@ -26,6 +26,16 @@ const SAMPLE: Cadence = Cadence::new(2_000, 10_000, 10_000);
 /// Publish only changes because [`note_power_source`] wakes the power task.
 #[embassy_executor::task]
 pub async fn watch_host() -> ! {
+    watch(true).await
+}
+
+/// Sample host activity for the console only, on a board whose supply source is sensed by another task
+#[embassy_executor::task]
+pub async fn watch_host_activity() -> ! {
+    watch(false).await
+}
+
+async fn watch(publish_source: bool) -> ! {
     let mut beat = Beat::new(SAMPLE);
     let mut reported: Option<PowerSource> = None;
     loop {
@@ -36,6 +46,9 @@ pub async fn watch_host() -> ! {
 
         // Keep the console active while a USB host is attached
         note_usb_host(attached);
+        if !publish_source {
+            continue;
+        }
 
         let source = if attached {
             PowerSource::Plugged

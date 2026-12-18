@@ -26,6 +26,12 @@ pub struct Fix {
     pub alt_m: i16,
 }
 
+/// Altitude in metres as stored in a [`Fix`], saturated to the i16 range of the mesh advert
+#[must_use]
+pub fn saturating_alt_m(alt_m: i32) -> i16 {
+    alt_m.max(i32::from(i16::MIN)).min(i32::from(i16::MAX)) as i16
+}
+
 /// Distance the node must move from the stored record before it is rewritten.
 /// One quantum, so a record is replaced only once the stored coarse position differs from the node position.
 const MOVE_E6: u32 = COARSE_E6.unsigned_abs();

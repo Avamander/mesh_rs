@@ -662,6 +662,7 @@ dependencies = [
  "heapless 0.9.4",
  "lora-phy",
  "lr11xx",
+ "lr20xx",
  "mesh-core",
  "mesh-lora-params",
  "minicbor",

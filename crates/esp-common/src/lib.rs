@@ -63,6 +63,8 @@ pub mod random;
 pub mod reset;
 pub mod sleep;
 pub mod storage;
+#[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
+pub mod supply;
 pub mod tasks;
 #[cfg(any(feature = "esp32", feature = "esp32s3", feature = "esp32p4"))]
 pub mod uart;
