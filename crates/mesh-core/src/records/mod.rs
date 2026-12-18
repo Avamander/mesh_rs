@@ -10,6 +10,9 @@ use alloc::vec::Vec;
 use minicbor::encode::write::Cursor;
 use minicbor::{Decode, Encode};
 
+pub use mesh_record_derive::RecordDecode;
+
+pub mod cbor;
 mod channels;
 mod config;
 mod contacts;
@@ -82,13 +85,14 @@ pub fn from_slice<'b, T: Decode<'b, ()> + Record>(bytes: &'b [u8]) -> Result<T, 
 }
 
 /// The partition layout marker, written when the chip is formatted
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct LayoutRecord {
     #[n(0)]
     pub version: u8,
     #[n(1)]
     pub layout: u16,
 }
+
 
 impl LayoutRecord {
     #[must_use]

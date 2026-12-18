@@ -9,7 +9,7 @@ use crate::proto::meshcore::{AdvertLocPolicy, DevicePin, NodeSetting, transport}
 use crate::tz::{TZ_RULE_MAX, TzRule, TzSource};
 
 /// Key of a setting in the config store, a stable byte independent of `NodeSetting` discriminants
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 #[cbor(index_only)]
 #[repr(u8)]
 pub enum ConfigKey {
@@ -171,12 +171,12 @@ impl ConfigKey {
 }
 
 /// A 128-bit region transport key stored as a CBOR byte string
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct RegionKey(#[cbor(n(0), with = "minicbor::bytes")] pub [u8; 16]);
 
 /// Stored region table entry: the bare name and its deny-flood flag.
 /// The region key is a one-way hash of the name and is derived on read.
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct RegionEntry {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub name: Vec<u8>,
@@ -185,7 +185,7 @@ pub struct RegionEntry {
 }
 
 /// One advertised public-channel name as stored: the `#hashtag` name as bytes. Re-validated on read
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct AdvertisedChannelEntry {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub name: Vec<u8>,
@@ -193,7 +193,7 @@ pub struct AdvertisedChannelEntry {
 
 /// Stored manual override for one QoS class
 #[cfg(feature = "repeater")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct QosClassOverrideRecord {
     #[n(0)]
     pub class_idx: u8,
@@ -220,7 +220,8 @@ impl RegionEntry {
 }
 
 /// One setting's value as stored. Transient overrides (like `SendScope`) are omitted
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
+#[record(inline_never)]
 pub enum ConfigValue {
     #[n(0)]
     Name(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
@@ -370,7 +371,7 @@ pub enum ConfigValue {
 }
 
 /// Geographic coordinates in 1e-6 degrees
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct LatLon {
     #[n(0)]
     pub lat: i32,
@@ -773,7 +774,7 @@ pub fn timezone_state(settings: &[NodeSetting]) -> TzState {
 }
 
 /// One setting as the config store holds it
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct ConfigRecord {
     #[n(0)]
     pub version: u8,

@@ -5,7 +5,7 @@ use super::*;
 use crate::proto::meshcore::GroupChannel;
 
 /// A configured group channel
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, RecordDecode)]
 pub struct ChannelRecord {
     #[n(0)]
     pub version: u8,
@@ -29,6 +29,7 @@ pub struct ChannelRecord {
     #[n(6)]
     pub scope_key: Option<RegionKey>,
 }
+
 
 /// Shared 128-bit key of the "mesh-rs" channel (index 1), baked into every image
 pub const DEVELOPMENT_PSK: [u8; 16] = [

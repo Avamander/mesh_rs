@@ -3,7 +3,7 @@
 use super::*;
 
 /// A learned return route to a peer (hash width and hop bytes in packet order)
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct PathRecord {
     /// Per-hop hash width, 1..=3 (the wire encodes it in two bits)
     #[n(0)]
@@ -13,8 +13,9 @@ pub struct PathRecord {
     pub hops: Vec<u8>,
 }
 
+
 /// A contact record. Appended only on material change (new key/path/name) to preserve flash wear
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct ContactRecord {
     #[n(0)]
     pub version: u8,
@@ -58,6 +59,7 @@ pub struct ContactRecord {
     pub sync_since: Option<u32>,
 }
 
+
 impl Record for ContactRecord {
     fn version(&self) -> u8 {
         self.version
@@ -99,13 +101,14 @@ pub fn coarse_e6(deg_e6: i32) -> i32 {
 
 /// The raw signed advert of a contact, used for export and resharing after RAM eviction.
 /// It is written only when the advert content changes.
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct AdvertRecord {
     #[n(0)]
     pub version: u8,
     #[cbor(n(1), with = "minicbor::bytes")]
     pub payload: Vec<u8>,
 }
+
 
 impl Record for AdvertRecord {
     fn version(&self) -> u8 {
@@ -114,7 +117,7 @@ impl Record for AdvertRecord {
 }
 
 /// Who may use this node's room, stored whole and rewritten whenever an entry moves
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct AclRecord {
     #[n(0)]
     pub version: u8,
@@ -122,14 +125,16 @@ pub struct AclRecord {
     pub entries: Vec<AclEntryRecord>,
 }
 
+
 /// One permission grant: whose key, and what it may do
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct AclEntryRecord {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub pubkey: [u8; 32],
     #[n(1)]
     pub perms: u8,
 }
+
 
 impl Record for AclRecord {
     fn version(&self) -> u8 {

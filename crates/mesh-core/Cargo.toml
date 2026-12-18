@@ -20,7 +20,7 @@ budget-hidpi = []
 defmt = ["dep:defmt", "mesh-qos?/defmt"]
 crypto-hw-only = []
 # The stored record schemas and their mappings to engine state, shared by firmware flash and the host daemon.
-records = ["meshcore", "dep:minicbor"]
+records = ["meshcore", "dep:minicbor", "dep:mesh-record-derive"]
 
 [dependencies]
 aes = { version = "0.9.2", default-features = false }
@@ -34,6 +34,7 @@ subtle = { version = "2.6.1", default-features = false }
 x25519-dalek = { version = "3.0.0", default-features = false }
 defmt = { workspace = true, optional = true }
 minicbor = { version = "2", default-features = false, features = ["alloc", "derive"], optional = true }
+mesh-record-derive = { path = "../mesh-record-derive", optional = true }
 
 [dev-dependencies]
 sha2 = "0.11.0"
@@ -63,4 +64,8 @@ required-features = ["meshcore"]
 
 [[test]]
 name = "records"
+required-features = ["records"]
+
+[[test]]
+name = "cbor_compat"
 required-features = ["records"]

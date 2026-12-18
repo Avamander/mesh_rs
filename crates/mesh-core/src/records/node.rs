@@ -3,7 +3,7 @@
 use super::*;
 
 /// Marker record indicating default channels were seeded at first boot
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct ChannelsSeededRecord {
     #[n(0)]
     pub version: u8,
@@ -16,7 +16,7 @@ impl Record for ChannelsSeededRecord {
 }
 
 /// Repeater/room login passwords stored in flash, overriding build-time defaults
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct LoginRecord {
     #[n(0)]
     pub version: u8,
@@ -40,7 +40,7 @@ impl Record for LoginRecord {
 /// Cumulative traffic totals persisted across reboots, written periodically and at power-off.
 /// Companion protocol responses report since-boot totals, while these provide lifetime baseline
 /// counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Encode, RecordDecode)]
 pub struct StatsRecord {
     #[n(0)]
     pub version: u8,
@@ -77,7 +77,7 @@ impl Record for StatsRecord {
 /// processed.
 /// Stamped with the wall clock and restored only when the clock is valid and the keys are within the deduplication
 /// window.
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct DedupRecord {
     #[n(0)]
     pub version: u8,
@@ -89,7 +89,7 @@ pub struct DedupRecord {
 }
 
 /// Single deduplication cache entry
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct DedupEntryRecord {
     #[n(0)]
     pub key: u64,
@@ -100,6 +100,7 @@ pub struct DedupEntryRecord {
     #[n(2)]
     pub roles: u8,
 }
+
 
 /// Maximum number of deduplication keys saved in a snapshot
 pub const DEDUP_SNAPSHOT_MAX: usize = 32;

@@ -4,7 +4,7 @@ use super::*;
 
 /// Last known position record, used before the GNSS receiver acquires a fresh fix.
 /// Coordinates are quantized to 0.01° (about 1.1 km) and never transmitted over the mesh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct LastFixRecord {
     #[n(0)]
     pub version: u8,
@@ -41,7 +41,7 @@ impl Record for LastFixRecord {
 }
 
 /// Whether public channel discovery scanning is enabled (disabled by default)
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, RecordDecode)]
 pub struct DiscoveryRecord {
     #[n(0)]
     pub version: u8,
@@ -57,7 +57,7 @@ impl Record for DiscoveryRecord {
 
 /// Saved Wi-Fi station networks and companion TCP configuration.
 /// Network SSIDs and passphrases are stored as raw byte slices, and an empty `ssid` disables Wi-Fi.
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct WifiRecord {
     #[n(0)]
     pub version: u8,
@@ -79,13 +79,14 @@ pub struct WifiRecord {
     /// Allowed IPv4 network and netmask as `[addr, mask]` (allows any address when `None`)
     #[n(6)]
     pub tcp_allow: Option<[u8; 8]>,
-    /// Beacon time setting: mode byte 0 off, 1 any or 2 pinned, then the pinned BSSID (any when `None`)
+    /// Beacon time setting: byte 0 nonzero when on, then the pinned BSSID or six zero bytes (on without a pin when
+    /// `None`).
     #[n(7)]
     pub wifi_time: Option<[u8; 7]>,
 }
 
 /// Additional Wi-Fi network entry stored in [`WifiRecord::extra`]
-#[derive(Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct WifiEntry {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub ssid: Vec<u8>,
@@ -101,7 +102,7 @@ impl Record for WifiRecord {
 }
 
 /// Persisted radio frequency calibration offset
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct FreqCalRecord {
     #[n(0)]
     pub version: u8,
@@ -120,7 +121,7 @@ impl Record for FreqCalRecord {
 }
 
 /// Persisted battery ADC calibration factor
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct AdcCalRecord {
     #[n(0)]
     pub version: u8,
@@ -128,6 +129,7 @@ pub struct AdcCalRecord {
     #[n(1)]
     pub milli: u16,
 }
+
 
 impl Record for AdcCalRecord {
     fn version(&self) -> u8 {

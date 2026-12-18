@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use minicbor::{Decode, Encode};
+use minicbor::Encode;
 
 // A build that names none of one module's records leaves that glob unused
 #[allow(unused_imports)]
