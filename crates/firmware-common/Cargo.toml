@@ -17,6 +17,10 @@ test-support = []
 freq-sweep = []
 # LTE cell search on raw I/Q captures, for broadcast time
 cell-time = ["dep:libm"]
+# AIS frame decoding for base station UTC time and position reports
+ais = []
+# LoRaWAN Class B beacon frame decoding for GPS time
+beacon = []
 status-pages = ["dep:embedded-graphics"]
 status-panel = ["status-pages", "dep:ssd1306"]
 
@@ -70,6 +74,16 @@ required-features = ["net"]
 name = "wifi_time"
 path = "tests/wifi_time.rs"
 required-features = ["wifi-time"]
+
+[[test]]
+name = "ais"
+path = "tests/ais.rs"
+required-features = ["ais"]
+
+[[test]]
+name = "beacon"
+path = "tests/beacon.rs"
+required-features = ["beacon"]
 
 [[test]]
 name = "cell"

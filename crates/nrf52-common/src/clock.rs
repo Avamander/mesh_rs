@@ -102,7 +102,40 @@ pub(crate) fn restore(build_epoch: u32) -> BootFacts {
     let facts = clock_persist::restore(retained::load(), build_epoch);
     WARM_BOOTS.store(facts.warm_boots, Ordering::Relaxed);
     retained::save(&facts.plant);
+    clock_persist::restore_rate(&retained::load_rate(), retained::save_rate);
+    clock_persist::set_temperature_reader(die_temperature_c);
     facts
+}
+
+/// Die temperature in whole °C from one TEMP measurement, which powers its analog part down when it completes
+/// (nRF52840 PS v1.11 §6.28).
+/// The SoftDevice reserves TEMP once it is enabled, so the measurement goes through `sd_temp_get` from then on.
+fn die_temperature_c() -> Option<i16> {
+    #[cfg(feature = "softdevice")]
+    if crate::usb::stack_owns_power() {
+        let mut quarters: i32 = 0;
+        // SAFETY: an SVC into the running SoftDevice, which writes one word through a pointer to a live local
+        let ret = unsafe { nrf_softdevice::raw::sd_temp_get(&raw mut quarters) };
+        return (ret == 0).then(|| quarter_degrees(quarters));
+    }
+    let temp = embassy_nrf::pac::TEMP;
+    temp.events_datardy().write_value(0);
+    temp.tasks_start().write_value(1);
+    // A measurement takes 36 µs (tTEMP), so 100 polls of 640 cycles at 64 MHz allow 1 ms
+    for _ in 0..100 {
+        if temp.events_datardy().read() != 0 {
+            temp.events_datardy().write_value(0);
+            return Some(quarter_degrees(temp.temp().read() as i32));
+        }
+        cortex_m::asm::delay(640);
+    }
+    temp.tasks_stop().write_value(1);
+    None
+}
+
+/// Whole °C, rounded to nearest, of a reading in units of 0.25 °C
+fn quarter_degrees(quarters: i32) -> i16 {
+    i16::try_from((quarters + 2).div_euclid(4)).unwrap_or(i16::MAX)
 }
 
 /// Read and clear `RESETREAS` ahead of the clock restore, which then reports this read.

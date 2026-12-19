@@ -2,7 +2,8 @@
 //! Each reader has a separate `Lr20xx` handle on the radio's SPI device and BUSY line, because lora-phy owns the
 //! driver handle.
 
-use ::lr20xx::Lr20xx;
+pub use ::lr20xx::{TimestampEvents, timestamp_events};
+use ::lr20xx::{Lr20xx, TimestampIndex, TimestampSource};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
@@ -31,6 +32,45 @@ pub struct Fei<S, B>(Lr20xx<S, B>);
 impl<S: SpiDevice, B: Wait> FreqErrorSource for Fei<S, B> {
     async fn freq_error_hz(&mut self, _bw_hz: u32) -> Option<i32> {
         self.0.freq_offset_hz().await.ok()
+    }
+}
+
+/// Timestamp slot 0 on `LAST_BIT_SENT`, the end of the last transmission
+pub struct Timestamp<S, B>(Lr20xx<S, B>);
+
+/// Read of timestamp slot 0
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimestampRead {
+    /// Uptime in microseconds after the BUSY check and before the request
+    pub before_us: u64,
+    /// Uptime in microseconds after the request, so the NSS falling edge lies between `before_us` and this
+    pub after_us: u64,
+    /// TCXO ticks at 32 MHz from the end of the last transmission to the NSS falling edge, wrapping at 2^32
+    pub ticks: u32,
+}
+
+impl<S: SpiDevice, B: Wait> Timestamp<S, B> {
+    /// Assign `LAST_BIT_SENT` to slot 0, returning whether the chip took the command
+    pub async fn arm(&mut self) -> bool {
+        self.0
+            .set_timestamp_source(TimestampIndex::Ts0, TimestampSource::TxDone)
+            .await
+            .is_ok()
+    }
+
+    /// Read slot 0, `None` when the transaction failed
+    pub async fn read(&mut self) -> Option<TimestampRead> {
+        let now_us = || embassy_time::Instant::now().as_micros();
+        let (before_us, after_us, ticks) = self
+            .0
+            .timestamp_value_bracketed(TimestampIndex::Ts0, now_us)
+            .await
+            .ok()?;
+        Some(TimestampRead {
+            before_us,
+            after_us,
+            ticks,
+        })
     }
 }
 
@@ -80,11 +120,12 @@ impl<S: SpiDevice, B: Wait> RadioDiagSource for Diag<S, B> {
     }
 }
 
-/// RSSI, frequency error and diagnostic readers
+/// RSSI, frequency error, diagnostic and timestamp readers
 pub struct Readers<S, B> {
     pub rssi: Rssi<S, B>,
     pub fei: Fei<S, B>,
     pub diag: Diag<S, B>,
+    pub timestamp: Timestamp<S, B>,
 }
 
 impl<S: SpiDevice, B: Wait> Readers<S, B> {
@@ -95,6 +136,7 @@ impl<S: SpiDevice, B: Wait> Readers<S, B> {
         sync_word: SyncWord,
         oscillator: Oscillator,
     ) -> Readers<S, B> {
+        radiodiag::set_reference(oscillator.reference());
         Readers {
             rssi: Rssi(device()),
             fei: Fei(device()),
@@ -105,6 +147,7 @@ impl<S: SpiDevice, B: Wait> Readers<S, B> {
                 sync_word,
                 oscillator,
             },
+            timestamp: Timestamp(device()),
         }
     }
 }

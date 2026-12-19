@@ -30,7 +30,7 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
     }
 
     /// Hold NSS low for at least 100 µs to wake the chip (DS §4.4.1)
-    pub(crate) async fn wake(&mut self) -> Result<(), RadioError> {
+    pub async fn wake(&mut self) -> Result<(), RadioError> {
         self.spi
             .transaction(&mut [
                 Operation::Write(&cmd_system::get_status_req()),
@@ -65,9 +65,14 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
         Ok(())
     }
 
-    /// Read responses start with STAT and require a second NSS assertion after BUSY falls
-    async fn read(&mut self, command: &[u8], response: &mut [u8]) -> Result<(), RadioError> {
+    pub(crate) async fn read(&mut self, command: &[u8], response: &mut [u8]) -> Result<(), RadioError> {
         self.send(command).await?;
+        self.response(response).await
+    }
+
+    /// Read the response to the preceding command.
+    /// Read responses start with STAT and require a second NSS assertion after BUSY falls.
+    async fn response(&mut self, response: &mut [u8]) -> Result<(), RadioError> {
         self.ready().await?;
         response.fill(0);
         self.spi
@@ -156,6 +161,52 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
         self.read(&cmd_regmem::read_reg_mem32_req(0x00F4_0300, 1), &mut rsp).await?;
         let word = u32::from_be_bytes([rsp[2], rsp[3], rsp[4], rsp[5]]);
         Ok(((word >> 19) & 0x3f) as u8)
+    }
+
+    /// Assign the event recorded by timestamp slot `index` (DS §7.3.6)
+    pub async fn set_timestamp_source(
+        &mut self,
+        index: cmd_common::TimestampIndex,
+        source: cmd_common::TimestampSource,
+    ) -> Result<(), RadioError> {
+        self.write(&cmd_common::set_timestamp_source_cmd(index, source)).await
+    }
+
+    /// HF clock ticks at 32 MHz from the slot `index` event to the NSS falling edge of the GetTimestampValue request
+    /// (DS §7.3.7).
+    pub async fn timestamp_value(&mut self, index: cmd_common::TimestampIndex) -> Result<u32, RadioError> {
+        let mut rsp = cmd_common::TimestampValueRsp::new();
+        self.read(&cmd_common::get_timestamp_value_req(index), rsp.as_mut()).await?;
+        Ok(rsp.timestamp())
+    }
+
+    /// [`Self::timestamp_value`] with `clock` read after the BUSY check and after the request transaction, so the two
+    /// readings bracket the NSS falling edge that ends the count.
+    /// Returns the two readings and the ticks.
+    pub async fn timestamp_value_bracketed(
+        &mut self,
+        index: cmd_common::TimestampIndex,
+        mut clock: impl FnMut() -> u64,
+    ) -> Result<(u64, u64, u32), RadioError> {
+        self.ready().await?;
+        let before = clock();
+        self.spi
+            .write(&cmd_common::get_timestamp_value_req(index))
+            .await
+            .map_err(|_| RadioError::SPI)?;
+        let after = clock();
+        let mut rsp = cmd_common::TimestampValueRsp::new();
+        self.response(rsp.as_mut()).await?;
+        Ok((before, after, rsp.timestamp()))
+    }
+
+    pub async fn standby(&mut self, mode: cmd_system::StandbyMode) -> Result<(), RadioError> {
+        self.write(&cmd_system::set_standby_cmd(mode)).await
+    }
+
+    /// Enter sleep with RAM retention and the 32 kHz clock off, which leaves BUSY high until [`Self::wake`]
+    pub async fn sleep(&mut self) -> Result<(), RadioError> {
+        self.send(&cmd_system::set_sleep_cmd(false, 1)).await
     }
 
     /// The frequency error of the last received packet in Hz, GetLoraPacketStatus bytes 8 to 10 as a signed 24-bit

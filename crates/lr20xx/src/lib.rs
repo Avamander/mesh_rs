@@ -5,6 +5,9 @@ mod device;
 mod radio;
 
 pub use device::Lr20xx;
-pub use lr2021::cmd::cmd_common::{PaLfMode, RxBoost};
-pub use lr2021::cmd::cmd_system::{DioNum, TcxoVoltage};
-pub use radio::{Config, Lr20xxRadio, PaSetting, Reset, RfSwitch, Tcxo};
+pub use lr2021::cmd::cmd_common::{PaLfMode, RxBoost, TimestampIndex, TimestampSource};
+pub use lr2021::cmd::cmd_system::{DioNum, StandbyMode, TcxoVoltage};
+pub use radio::{
+    Config, FskPacket, FskRx, FskRxStats, Lr20xxRadio, PaSetting, PulseShape, Reset, RfSwitch, RxBw, Tcxo,
+    TimestampEvents, timestamp_events,
+};

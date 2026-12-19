@@ -1,7 +1,7 @@
 //! Ambient time acquisition scheduler.
 //!
-//! Rotates through Wi-Fi beacon sweeps, cellular broadcasts, and clock-tower requests one at a time
-//! until an ambient method or a higher-priority source sets the clock for this boot.
+//! Rotates through Wi-Fi beacon sweeps, cellular broadcasts, clock-tower requests and LoRaWAN beacon acquisitions one
+//! at a time until an ambient method or a higher-priority source sets the clock for this boot.
 //! External RTC seeds and pre-fix GNSS readings do not stop the rotation.
 //! Attempts wait [`FIRST_ROUND_GAP_MS`] during the first pass and [`GAP_MS`] afterward to save radio power.
 
@@ -24,10 +24,12 @@ pub enum Method {
     Cell = 1,
     /// Time request to a clock tower contact
     Tower = 2,
+    /// LoRaWAN Class B beacon acquisition
+    Beacon = 3,
 }
 
 /// Methods in rotation order
-const METHODS: [Method; 3] = [Method::Wifi, Method::Cell, Method::Tower];
+const METHODS: [Method; 4] = [Method::Wifi, Method::Cell, Method::Tower, Method::Beacon];
 
 impl Method {
     fn bit(self) -> u8 {
@@ -41,6 +43,7 @@ impl Method {
             Method::Wifi => "Wi-Fi beacon",
             Method::Cell => "cell broadcast",
             Method::Tower => "clock tower",
+            Method::Beacon => "LoRaWAN beacon",
         }
     }
 }
@@ -62,6 +65,19 @@ struct Turn {
     method: Method,
     granted_ms: u64,
     started: bool,
+}
+
+/// Rotation state as shown on the panel
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The rotation has stopped for this boot
+    Finished,
+    /// A turn of this method is granted or running
+    Running(Method),
+    /// The next grant goes to `method` at monotonic time `at_ms`
+    Next { method: Method, at_ms: u64 },
+    /// No method has anything to try
+    Idle,
 }
 
 /// Rotation state, driven by monotonic milliseconds
@@ -168,6 +184,25 @@ impl Rotation {
         self.turn = None;
     }
 
+    /// Rotation state for display, with the next grant predicted from the methods available now
+    fn status(&self, ready: Ready<'_>) -> Status {
+        if self.finished {
+            return Status::Finished;
+        }
+        if let Some(turn) = self.turn {
+            return Status::Running(turn.method);
+        }
+        let first_round = self.first_round(ready);
+        let due = self.due_ms(ready);
+        let start = self.last.map_or(0, |method| method as usize + 1);
+        (0..METHODS.len())
+            .map(|i| METHODS[(start + i) % METHODS.len()])
+            .filter(|&method| !first_round || self.attempted & method.bit() == 0)
+            .filter_map(|method| ready(method).map(|at| (method, at.max(due))))
+            .min_by_key(|&(_, at)| at)
+            .map_or(Status::Idle, |(method, at_ms)| Status::Next { method, at_ms })
+    }
+
     /// Monotonic time of the next poll that can change the rotation, `None` when only a method's end can
     #[must_use]
     fn wake_ms(&self, ready: Ready<'_>) -> Option<u64> {
@@ -194,6 +229,9 @@ static TOWER_READY: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::n
 
 /// Ready time of the cellular acquisition, set by the cellular task
 static CELL_READY: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+
+/// Ready time of the beacon acquisition, set by the radio task
+static BEACON_READY: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
 
 /// Set by the first [`take_turn`] or [`wait_turn`] for [`Method::Wifi`]
 #[cfg(feature = "wifi-time")]
@@ -234,6 +272,7 @@ fn ready(method: Method) -> Option<u64> {
         Method::Wifi => wifi_ready(),
         Method::Cell => CELL_READY.lock(Cell::get),
         Method::Tower => TOWER_READY.lock(Cell::get),
+        Method::Beacon => BEACON_READY.lock(Cell::get),
     }
 }
 
@@ -254,6 +293,7 @@ pub fn set_ready(method: Method, at_ms: Option<u64>) {
         Method::Wifi => return,
         Method::Cell => &CELL_READY,
         Method::Tower => &TOWER_READY,
+        Method::Beacon => &BEACON_READY,
     };
     if slot.lock(|cell| cell.replace(at_ms)) != at_ms {
         notify();
@@ -301,6 +341,12 @@ pub fn wake_ms() -> Option<u64> {
     with(|rotation, _| rotation.wake_ms(&ready))
 }
 
+/// Rotation state for the panel
+#[must_use]
+pub fn status() -> Status {
+    with(|rotation, _| rotation.status(&ready))
+}
+
 /// Whether the rotation has stopped for this boot
 #[must_use]
 pub fn finished() -> bool {
@@ -341,7 +387,7 @@ mod tests {
     fn wifi_and_tower(tower_at: u64) -> impl Fn(Method) -> Option<u64> {
         move |method| match method {
             Method::Wifi => Some(0),
-            Method::Cell => None,
+            Method::Cell | Method::Beacon => None,
             Method::Tower => Some(tower_at),
         }
     }
@@ -396,7 +442,7 @@ mod tests {
         let tower = core::cell::Cell::new(None);
         let ready = |method: Method| match method {
             Method::Wifi => Some(0),
-            Method::Cell => None,
+            Method::Cell | Method::Beacon => None,
             Method::Tower => tower.get(),
         };
         let mut r = Rotation::new();

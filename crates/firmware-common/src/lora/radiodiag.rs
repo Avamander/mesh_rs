@@ -170,6 +170,46 @@ pub enum Oscillator {
     Crystal { xta: u8, xtb: u8 },
 }
 
+impl Oscillator {
+    /// Kind of this oscillator, without the crystal trims
+    #[must_use]
+    pub fn reference(self) -> Reference {
+        match self {
+            Oscillator::Tcxo => Reference::Tcxo,
+            Oscillator::Crystal { .. } => Reference::Crystal,
+        }
+    }
+}
+
+/// Kind of the radio's reference oscillator, as the radio bring-up configures the chip
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reference {
+    Tcxo,
+    Crystal,
+}
+
+/// [`Reference`] recorded by the radio bring-up: 0 before it runs, then 1 for a TCXO or 2 for a crystal
+static REFERENCE: AtomicU8 = AtomicU8::new(0);
+
+/// Record the reference oscillator the radio bring-up configures, called once at boot
+pub fn set_reference(reference: Reference) {
+    let code = match reference {
+        Reference::Tcxo => 1,
+        Reference::Crystal => 2,
+    };
+    REFERENCE.store(code, Ordering::Relaxed);
+}
+
+/// Reference oscillator recorded by the radio bring-up, `None` before it runs or on a radio that does not record it
+#[must_use]
+pub fn reference() -> Option<Reference> {
+    match REFERENCE.load(Ordering::Relaxed) {
+        1 => Some(Reference::Tcxo),
+        2 => Some(Reference::Crystal),
+        _ => None,
+    }
+}
+
 /// Programmed LoRa sync word
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncWord {

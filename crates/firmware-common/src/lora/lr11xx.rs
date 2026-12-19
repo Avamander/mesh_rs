@@ -89,6 +89,8 @@ where
     if !hard_reset(reset, &mut busy).await {
         return Err(RadioError::Reset);
     }
+    // Every `Module` drives a TCXO on VTCXO
+    crate::radiodiag::set_reference(crate::radiodiag::Reference::Tcxo);
     let spi = SharedSpiDev::new(spi);
     let dev = Lr11xx::new(spi, busy).await?;
     let mut radio = Lr11xxRadio::new(dev, irq, module.config(cfg.sniff_wake_us));

@@ -30,6 +30,10 @@ macro_rules! diag {
     ($($arg:tt)*) => {{}};
 }
 
+#[cfg(feature = "ais")]
+pub mod ais;
+#[cfg(feature = "beacon")]
+pub mod beacon;
 #[cfg(feature = "cell-time")]
 pub mod cell;
 pub mod clock;

@@ -4,6 +4,7 @@ use embedded_hal_async::delay::DelayNs;
 use lora_phy::LoRa;
 use lora_phy::mod_traits::RadioKind;
 
+use crate::freqcal::FreqErrorSource;
 use crate::noise::RssiSource;
 
 /// Optional services a board attaches to the radio loop.
@@ -15,14 +16,20 @@ pub trait RadioHooks {
     /// publishes only when this is set.
     const GAUGES: bool = false;
 
-    /// Called with the chip and its RSSI source at the start of each pass on the radio of record, where
-    /// the source can read.
+    /// Called with the chip and its RSSI and frequency error sources at the start of each pass on the radio of record,
+    /// where the RSSI source can read.
     /// Returns whether it used the chip, and the loop then serves no mesh traffic on that pass.
-    async fn sweep<RK, DLY, RS>(&mut self, _lora: &mut LoRa<RK, DLY>, _rssi: &mut RS) -> bool
+    async fn sweep<RK, DLY, RS, FE>(
+        &mut self,
+        _lora: &mut LoRa<RK, DLY>,
+        _rssi: &mut RS,
+        _freq_error: &mut FE,
+    ) -> bool
     where
         RK: RadioKind,
         DLY: DelayNs,
         RS: RssiSource,
+        FE: FreqErrorSource,
     {
         false
     }

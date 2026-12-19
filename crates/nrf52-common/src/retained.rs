@@ -1,14 +1,13 @@
-//! Retained wall-clock and panic records in uninitialized RAM.
+//! Retained wall-clock, clock-rate and panic records in uninitialized RAM.
 //!
-//! Both records occupy pinned `.retained` sections that startup code does not zero, so they survive
+//! The records occupy pinned `.retained` sections that startup code does not zero, so they survive
 //! resets other than power loss.
-//! All accesses are volatile, and independent magic values validate
-//! the two records.
+//! All accesses are volatile, and independent magic values validate each record.
 
 // Volatile access to the retained-RAM statics, and the link_section that pins them
 #![allow(unsafe_code)]
 
-use firmware_common::wall_clock::{Checkpoint, LEN};
+use firmware_common::wall_clock::{Checkpoint, LEN, RATE_LEN};
 
 /// Aligned for atomic epoch updates
 #[used]
@@ -42,6 +41,29 @@ pub(crate) fn checkpoint_epoch(epoch: u32) {
         let epoch_ptr = (&raw mut CLOCK.bytes).cast::<u8>().add(4).cast::<u32>();
         core::ptr::write_volatile(epoch_ptr, epoch);
     }
+}
+
+/// Rate estimate of the uptime timebase, validated by its magic and check byte
+#[used]
+#[unsafe(link_section = ".retained.rate")]
+static mut RATE: RateRecord = RateRecord { bytes: [0; RATE_LEN] };
+
+#[repr(C, align(4))]
+struct RateRecord {
+    bytes: [u8; RATE_LEN],
+}
+
+/// Read the retained rate record
+#[must_use]
+pub(crate) fn load_rate() -> [u8; RATE_LEN] {
+    // SAFETY: single-core, and this static is the sole owner of the region
+    unsafe { core::ptr::read_volatile(&raw const RATE.bytes) }
+}
+
+/// Write the retained rate record
+pub(crate) fn save_rate(bytes: &[u8; RATE_LEN]) {
+    // SAFETY: as above
+    unsafe { core::ptr::write_volatile(&raw mut RATE.bytes, *bytes) };
 }
 
 #[cfg(feature = "panic-stash")]

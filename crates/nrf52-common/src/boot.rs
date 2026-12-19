@@ -8,6 +8,7 @@
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_nrf::config::Config;
+use firmware_common::wall_clock::Timebase;
 
 use crate::config::LfclkSource;
 use crate::gpio_early::{EarlyPin, Pressed};
@@ -157,11 +158,13 @@ fn woke_from_system_off() -> bool {
 /// The config `embassy_nrf::init` takes, for a board that runs the rest of the sequence itself
 #[must_use]
 pub fn hal_config(board: &Board, stack: Stack) -> Config {
-    let lfclk = if board.lf_crystal {
-        LfclkSource::ExternalXtal
+    let (lfclk, timebase) = if board.lf_crystal {
+        (LfclkSource::ExternalXtal, Timebase::NrfRtcLfxo)
     } else {
-        LfclkSource::InternalRC
+        (LfclkSource::InternalRC, Timebase::NrfRtcLfrc)
     };
+    // The embassy time driver runs on an RTC clocked from LFCLK
+    firmware_common::wall_clock::note_timebase(timebase);
     let mut config = match stack {
         // `init` arms GPIOTE and the RTC time driver itself,
         // so a build that gives the SoftDevice its interrupt priority tiers must move them here, because no later

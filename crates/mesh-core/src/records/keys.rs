@@ -34,7 +34,9 @@ pub const CHANNELS_SEEDED_KEY: u8 = 0xE7;
 pub const OBSERVER2_KEY: u8 = 0xE6;
 pub const OBSERVER3_KEY: u8 = 0xE5;
 pub const DASHBOARD_KEY: u8 = 0xE4;
+pub const CLOCK_RATE_KEY: u8 = 0xE3;
 pub const CELL_TIME_KEY: u8 = 0xE2;
+pub const BEACON_TIME_KEY: u8 = 0xE1;
 
 /// The relay filter's two settings, single-value records that keep the `ConfigKey` bytes they were
 /// first filed under, so a store written before keeps them.
@@ -96,6 +98,7 @@ pub enum SingleKey {
     Discovery,
     Aquarium,
     ClockFloor,
+    ClockRate,
     BlePrivacy,
     ChannelsSeeded,
     Dashboard,
@@ -103,6 +106,8 @@ pub enum SingleKey {
     AdvertRateLimit,
     /// Cellular broadcast time setting and stored cells
     CellTime,
+    /// LoRaWAN beacon time setting
+    BeaconTime,
 }
 
 impl SingleKey {
@@ -132,12 +137,14 @@ impl SingleKey {
             SingleKey::Discovery => DISCOVERY_KEY,
             SingleKey::Aquarium => AQUARIUM_KEY,
             SingleKey::ClockFloor => CLOCK_FLOOR_KEY,
+            SingleKey::ClockRate => CLOCK_RATE_KEY,
             SingleKey::BlePrivacy => BLE_PRIVACY_KEY,
             SingleKey::ChannelsSeeded => CHANNELS_SEEDED_KEY,
             SingleKey::Dashboard => DASHBOARD_KEY,
             SingleKey::FilterEnabled => FILTER_ENABLED_KEY,
             SingleKey::AdvertRateLimit => ADVERT_RATE_LIMIT_KEY,
             SingleKey::CellTime => CELL_TIME_KEY,
+            SingleKey::BeaconTime => BEACON_TIME_KEY,
         }
     }
 }

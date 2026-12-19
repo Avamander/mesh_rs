@@ -68,6 +68,8 @@ pub mod storage;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub mod supply;
 pub mod tasks;
+#[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
+mod tsens;
 #[cfg(any(feature = "esp32", feature = "esp32s3", feature = "esp32p4"))]
 pub mod uart;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]

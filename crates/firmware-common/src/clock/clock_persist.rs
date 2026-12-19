@@ -9,13 +9,13 @@ use core::cell::Cell;
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use mesh_core::reset::ResetCause;
 
 use crate::power::reset_cause;
 use crate::wall_clock::{
-    Checkpoint, ClockSource, Correction, boot_decision, claim, seeded_wall_clock_unix, wait_clock_changed,
-    wall_clock_unix,
+    Checkpoint, ClockSource, Correction, RATE_LEN, StoredRate, boot_decision, claim, maintain_discipline,
+    note_temperature, seeded_wall_clock_unix, take_unsaved_rate, wait_clock_changed, wall_clock_unix,
 };
 
 /// Outcome of restoring the wall-clock checkpoint at boot
@@ -90,17 +90,35 @@ impl RefreshSource {
 ///
 /// `period` is evaluated before each wait so the checkpoint interval can adapt to the active power
 /// mode.
+/// Each pass also applies or withdraws the rate estimate and stores a changed estimate.
 pub async fn refresh_loop(period: impl Fn() -> Duration, source: RefreshSource, mut write: impl FnMut(u32)) -> ! {
+    let mut temperature_read: Option<Instant> = None;
     loop {
         let _ = select(Timer::after(period()), wait_clock_changed()).await;
         if let Some(epoch) = source.epoch() {
             write(epoch);
+        }
+        // Before the estimate's validity is maintained below, which compares the reading with the learned temperature
+        if let Some(read) = TEMPERATURE_READER.lock(Cell::get)
+            && temperature_read.is_none_or(|at| at.elapsed() >= TEMPERATURE_PERIOD)
+        {
+            temperature_read = Some(Instant::now());
+            note_temperature(read());
         }
         // After the retained-RAM write, which a power loss erases
         if let Some(offer) = FLOOR_OFFER.lock(Cell::get)
             && let Some(seeded) = seeded_wall_clock_unix()
         {
             offer(seeded);
+        }
+        maintain_discipline();
+        if let Some(rate) = take_unsaved_rate() {
+            if let Some(save) = RATE_CHECKPOINT.lock(Cell::get) {
+                save(&rate.encode());
+            }
+            if let Some(offer) = RATE_OFFER.lock(Cell::get) {
+                offer(rate);
+            }
         }
     }
 }
@@ -114,6 +132,42 @@ static FLOOR_OFFER: FloorOffer = Mutex::new(Cell::new(None));
 /// Install the build's flash floor, once at boot
 pub fn set_floor_offer(offer: fn(u32)) {
     FLOOR_OFFER.lock(|slot| slot.set(Some(offer)));
+}
+
+type RateCheckpoint = Mutex<CriticalSectionRawMutex, Cell<Option<fn(&[u8; RATE_LEN])>>>;
+
+/// Writer of the retained rate record in the chip crate
+static RATE_CHECKPOINT: RateCheckpoint = Mutex::new(Cell::new(None));
+
+/// Receiver of each changed rate estimate, for a build that stores the estimate in flash
+static RATE_OFFER: Mutex<CriticalSectionRawMutex, Cell<Option<fn(StoredRate)>>> = Mutex::new(Cell::new(None));
+
+/// Restore the rate estimate from the retained record `loaded` and install `save` as the record's writer.
+/// Called once at boot by the chip crate.
+pub fn restore_rate(loaded: &[u8; RATE_LEN], save: fn(&[u8; RATE_LEN])) {
+    if let Some(stored) = StoredRate::decode(loaded) {
+        crate::wall_clock::restore_rate(stored);
+    }
+    RATE_CHECKPOINT.lock(|slot| slot.set(Some(save)));
+}
+
+/// Install the build's flash writer for the rate estimate, once at boot
+pub fn set_rate_offer(offer: fn(StoredRate)) {
+    RATE_OFFER.lock(|slot| slot.set(Some(offer)));
+}
+
+/// Interval between chip temperature readings
+const TEMPERATURE_PERIOD: Duration = Duration::from_secs(600);
+
+type TemperatureReader = Mutex<CriticalSectionRawMutex, Cell<Option<fn() -> Option<i16>>>>;
+
+/// Chip temperature reader in whole °C, returning `None` when a reading fails
+static TEMPERATURE_READER: TemperatureReader = Mutex::new(Cell::new(None));
+
+/// Install the chip crate's temperature reader, read by the checkpoint writer every [`TEMPERATURE_PERIOD`].
+/// Called once at boot.
+pub fn set_temperature_reader(read: fn() -> Option<i16>) {
+    TEMPERATURE_READER.lock(|slot| slot.set(Some(read)));
 }
 
 #[cfg(test)]
