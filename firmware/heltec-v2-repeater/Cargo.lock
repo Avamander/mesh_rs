@@ -1079,11 +1079,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "firmware-build"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "firmware-common"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "defmt 1.2.0",
  "embassy-futures",
@@ -1432,7 +1432,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mesh-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "aes",
  "defmt 1.2.0",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-lora-params"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "embedded-hal-async",
  "lora-phy",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-qos"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "defmt 1.2.0",
 ]
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-rs-sha512"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "minicbor"
