@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use crate::types::{Action, Instant, OutFrame, TxPriority};
 
 use super::advert::Role;
-use super::header::PayloadType;
+use super::header::{Frame, PayloadType};
 use super::state::{self, RoomPost, State};
 use super::{Event, MeshCoreProto, PERM_ACL_GUEST, PERM_ACL_ROLE_MASK, PacketFilter, ack, txt};
 
@@ -70,6 +70,36 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             state::PostAccept::Retransmit => RoomPostDecision::AckOnly,
             state::PostAccept::Stale => RoomPostDecision::Silent,
         }
+    }
+
+    /// Answer a member's `KEEP_ALIVE` request `raw`, `timestamp(4) | 0x02 | sync_since(4)`, with an ACK whose CRC
+    /// covers those 9 bytes and the member's public key, followed by the member's unsynced post count.
+    /// A nonzero `sync_since` moves the member's sync cursor, and any in-flight push is cleared.
+    /// A FLOOD request is answered with a PATH return carrying the ACK.
+    /// Returns `None` for a sender without a room session.
+    pub(super) fn room_keep_alive(
+        &mut self,
+        pkt: &Frame,
+        from: &[u8; 32],
+        raw: &[u8],
+        st: &mut State,
+        now: Instant,
+    ) -> Option<OutFrame> {
+        st.session_perms(from)?;
+        // A request shorter than 9 bytes reads the missing `sync_since` bytes as zero, in the cursor and the CRC
+        let mut inner = [0u8; 9];
+        for (byte, sent) in inner.iter_mut().zip(raw) {
+            *byte = *sent;
+        }
+        let since = u32::from_le_bytes([inner[5], inner[6], inner[7], inner[8]]);
+        st.keep_alive_cursor(from, since, now);
+        let mut payload = ack::ack_crc(&inner, from).to_vec();
+        payload.push(st.unsynced_count(from));
+        if pkt.route.is_flood() {
+            return self.build_path_return(st, from, &pkt.path, PayloadType::Ack as u8, &payload, None);
+        }
+        let bytes = self.ack_frame(st, from, payload)?.serialize().ok()?;
+        Some(OutFrame::new(bytes, TxPriority::Ack))
     }
 
     /// Poll one client per round and send a single unsynced post, advancing the cursor on receipt of an ACK.

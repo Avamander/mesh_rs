@@ -217,7 +217,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     Self::unsubscribe(from, raw, st, blob)
                 }
             }
-            _ => raw[..4].to_vec(), // KEEP_ALIVE / path-discovery: reflect the timestamp
+            _ => raw[..4].to_vec(), // KEEP_ALIVE outside a room, and path discovery: reflect the timestamp
         };
 
         if pkt.route.is_flood() {
@@ -332,7 +332,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     fn build_login_reply(&mut self, client: &[u8; 32], req: &Frame, perms: u8, st: &State) -> Option<OutFrame> {
         let secret = self.shared_with(st, client).ok()?;
         let blob = self.next_reply_blob();
-        let reply = login::build_reply_perms(self.unix_time, self.identity.role, perms, blob);
+        let role = self.identity.role;
+        let keep_alive = self.cfg.login.keep_alive_units(role);
+        let reply = login::build_reply_perms(self.unix_time, role, perms, keep_alive, blob);
 
         if req.route.is_flood() {
             self.build_path_return(st, client, &req.path, PayloadType::Response as u8, &reply, None)

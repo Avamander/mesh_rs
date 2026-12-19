@@ -83,9 +83,11 @@ pub fn prefix_name(prefix: &[u8; 4]) -> ContactName {
 /// Outer DM framing prefix: `[dest_hash(1)][src_hash(1)]`
 const DM_HDR: usize = 2;
 
-/// ProtocolRequest subtype (request inner byte 4) for a repeater or room stats block.
-/// `KEEP_ALIVE` (0x02) has no constant and is answered by the default bare reflected-timestamp reply.
+/// ProtocolRequest subtype (request inner byte 4) for a repeater or room stats block
 const REQ_TYPE_GET_STATUS: u8 = 0x01;
+/// ProtocolRequest subtype for a room member's keep-alive, answered by a room with an ACK.
+/// Every other role answers it with the bare reflected timestamp.
+const REQ_TYPE_KEEP_ALIVE: u8 = 0x02;
 pub use companion::{REQ_TYPE_GET_ACCESS_LIST, REQ_TYPE_GET_AVG_MIN_MAX, REQ_TYPE_GET_TELEMETRY_DATA};
 /// Paginated request for a node's direct-neighbour list (zero-hop repeaters, not role-gated)
 pub const REQ_TYPE_GET_NEIGHBOURS: u8 = 0x06;
@@ -714,25 +716,30 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 frames.push(OutFrame::new(bytes, TxPriority::Ack));
             }
         };
+        let Some(ack) = self.ack_frame(st, to, payload) else {
+            return frames;
+        };
+        if ack.route.is_direct()
+            && self.cfg.multi_acks > 0
+            && let Some(dup) = routing::multipart_ack_duplicate(&ack, 1)
+        {
+            push(dup);
+        }
+        push(ack);
+        frames
+    }
+
+    /// Wrap an ACK payload in one standalone ACK frame, DIRECT over the cached return path else flooded
+    fn ack_frame(&self, st: &State, to: &[u8; 32], payload: Vec<u8>) -> Option<Frame> {
         match st.contact(to).and_then(|c| c.out_path.clone()) {
-            Some(path) => {
-                let ack = Frame::originate(RouteType::Direct, PayloadType::Ack, path, payload);
-                if self.cfg.multi_acks > 0
-                    && let Some(dup) = routing::multipart_ack_duplicate(&ack, 1)
-                {
-                    push(dup);
-                }
-                push(ack);
-            }
+            Some(path) => Some(Frame::originate(RouteType::Direct, PayloadType::Ack, path, payload)),
             None => {
-                if let Ok(p) = Path::empty(self.identity.path_hash_size()) {
-                    let mut ack = Frame::originate(RouteType::Flood, PayloadType::Ack, p, payload);
-                    self.apply_origin_scope(&mut ack);
-                    push(ack);
-                }
+                let p = Path::empty(self.identity.path_hash_size()).ok()?;
+                let mut ack = Frame::originate(RouteType::Flood, PayloadType::Ack, p, payload);
+                self.apply_origin_scope(&mut ack);
+                Some(ack)
             }
         }
-        frames
     }
 
     /// Build a DM frame `[dest(1)|src(1)|encrypt_then_mac(secret, inner)]`, DIRECT if a return path is cached else

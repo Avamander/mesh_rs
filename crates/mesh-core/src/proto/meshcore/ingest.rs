@@ -827,7 +827,14 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                             if self.identity.role == Role::Room {
                                 st.record_client_activity(&from, now);
                             }
-                            if let Some(reply) = self.build_req_reply(pkt, &from, &raw, st, now) {
+                            let reply = if self.identity.role == Role::Room
+                                && raw.get(4) == Some(&REQ_TYPE_KEEP_ALIVE)
+                            {
+                                self.room_keep_alive(pkt, &from, &raw, st, now)
+                            } else {
+                                self.build_req_reply(pkt, &from, &raw, st, now)
+                            };
+                            if let Some(reply) = reply {
                                 out.push(Action::Reply(reply));
                                 // The request watermark advances only when a reply is sent
                                 if let Some(ts) = req_ts {

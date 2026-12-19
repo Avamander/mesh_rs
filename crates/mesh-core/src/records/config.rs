@@ -108,6 +108,8 @@ pub enum ConfigKey {
     #[cfg(feature = "repeater")]
     #[n(46)]
     QosOverrides = 46,
+    #[n(47)]
+    KeepAliveInterval = 47,
 }
 
 impl ConfigKey {
@@ -161,6 +163,7 @@ impl ConfigKey {
         ConfigKey::QosFlags,
         #[cfg(feature = "repeater")]
         ConfigKey::QosOverrides,
+        ConfigKey::KeepAliveInterval,
     ];
 
     /// Config store key byte for this setting, matching its CBOR index
@@ -368,6 +371,9 @@ pub enum ConfigValue {
     #[cfg(feature = "repeater")]
     #[n(46)]
     QosOverrides(#[n(0)] Vec<QosClassOverrideRecord>),
+    /// Keep-alive interval in seconds suggested to room clients, `0` when off
+    #[n(47)]
+    KeepAliveInterval(#[n(0)] u16),
 }
 
 /// Geographic coordinates in 1e-6 degrees
@@ -427,6 +433,7 @@ impl ConfigValue {
             NodeSetting::HomeRegion(key) => ConfigValue::HomeRegion(key.map(RegionKey)),
             NodeSetting::FloodMax(n) => ConfigValue::FloodMax(*n),
             NodeSetting::AllowReadOnly(on) => ConfigValue::AllowReadOnly(*on),
+            NodeSetting::KeepAliveInterval(secs) => ConfigValue::KeepAliveInterval(*secs),
             NodeSetting::KeyImport(on) => ConfigValue::KeyImport(*on),
             NodeSetting::GnssUserOff(off) => ConfigValue::GnssUserOff(*off),
             NodeSetting::BleEnabled(on) => ConfigValue::BleEnabled(*on),
@@ -529,6 +536,7 @@ impl ConfigValue {
             ConfigValue::HomeRegion(key) => NodeSetting::HomeRegion(key.map(|k| k.0)),
             ConfigValue::FloodMax(n) => NodeSetting::FloodMax(*n),
             ConfigValue::AllowReadOnly(on) => NodeSetting::AllowReadOnly(*on),
+            ConfigValue::KeepAliveInterval(secs) => NodeSetting::KeepAliveInterval(*secs),
             ConfigValue::KeyImport(on) => NodeSetting::KeyImport(*on),
             ConfigValue::GnssUserOff(off) => NodeSetting::GnssUserOff(*off),
             ConfigValue::BleEnabled(on) => NodeSetting::BleEnabled(*on),
@@ -668,6 +676,7 @@ impl ConfigValue {
             ConfigValue::HomeRegion(_) => ConfigKey::HomeRegion,
             ConfigValue::FloodMax(_) => ConfigKey::FloodMax,
             ConfigValue::AllowReadOnly(_) => ConfigKey::AllowReadOnly,
+            ConfigValue::KeepAliveInterval(_) => ConfigKey::KeepAliveInterval,
             ConfigValue::KeyImport(_) => ConfigKey::KeyImport,
             ConfigValue::GnssUserOff(_) => ConfigKey::GnssUserOff,
             ConfigValue::BleEnabled(_) => ConfigKey::BleEnabled,
