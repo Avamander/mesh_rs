@@ -4,8 +4,8 @@
 //! the TCXO supply voltage.
 //! The switch table and TCXO settings populate `lr11xx::Config`, which the driver reprograms on every cold start
 //! because a chip reset clears them.
-//! The carrier-sense reader is a second user of the chip, because the LBT gate reads RSSI and the preamble flag
-//! between windows, so the driver and the reader share one SPI handle.
+//! The carrier-sense reader reads RSSI through the driver, because a `GetRssiInst` reply is valid only after BUSY goes
+//! low.
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -19,17 +19,17 @@ use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, Tcxo, ops};
 use mesh_core::RadioConfig;
 
 use crate::BoardConfig;
-use crate::noise::Lr11xxRssi;
+use crate::noise::DriverRssi;
 use crate::radio::{RadioSched, SharedSpiDev, TxPath, build_sched};
 
-/// Radio SPI handle shared by the driver and the carrier-sense reader
+/// Radio SPI handle on the board's static SPI device
 pub type RadioSpi<S> = SharedSpiDev<S>;
 /// The device, its BUSY line `B` and the DIO9 IRQ line `I` lora-phy waits on
 pub type Radio<S, B, I> = Lr11xxRadio<RadioSpi<S>, B, I>;
 /// Scheduler state
 pub type Sched<S, B, I> = RadioSched<Radio<S, B, I>, Delay>;
-/// Carrier-sense reader for idle-window RSSI and the preamble-without-packet flag read by the LBT gate
-pub type Rssi<S> = Lr11xxRssi<RadioSpi<S>>;
+/// Carrier-sense reader for idle-window RSSI read by the noise floor estimate and the LBT gate
+pub type Rssi = DriverRssi;
 
 /// RF front-end configuration of a board
 pub struct Module {
@@ -79,7 +79,7 @@ pub async fn build<S, O, B, I>(
     cfg: &BoardConfig,
     jitter_seed: u64,
     heap_stats: fn() -> (usize, usize),
-) -> Result<(Sched<S, B, I>, Rssi<S>, ops::Version), RadioError>
+) -> Result<(Sched<S, B, I>, Rssi, ops::Version), RadioError>
 where
     S: SpiDevice + 'static,
     O: OutputPin,
@@ -106,5 +106,5 @@ where
         heap_stats,
     )
     .await?;
-    Ok((sched, Lr11xxRssi::new(spi), version))
+    Ok((sched, DriverRssi, version))
 }
