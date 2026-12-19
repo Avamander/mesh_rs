@@ -132,3 +132,6 @@ pub const DEDUP_CAPACITY: usize = ACTIVE.dedup_capacity;
 pub const PUBLISHED_READINGS: usize = ACTIVE.published_readings;
 pub const ADDON_COMMANDS: usize = ACTIVE.addon_commands;
 pub const ADDON_ALERTS: usize = ACTIVE.addon_alerts;
+
+/// Cells of cellular broadcast time stored by the last scan, the same on every tier since only PSRAM boards scan
+pub const CELL_TIME_CELLS: usize = 8;

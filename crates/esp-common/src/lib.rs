@@ -23,6 +23,8 @@ pub mod battery;
 pub mod bus;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub mod census;
+#[cfg(feature = "cell-time")]
+pub mod cell_capture;
 pub mod clock;
 #[cfg(feature = "esp32s3")]
 pub mod cpu_speed;

@@ -181,12 +181,21 @@ pub fn stack_on<const N: usize>(
 pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'static>) -> ! {
     // Set when a wait below started a beacon time turn
     let mut time_turn = false;
+    #[cfg(feature = "cell-time")]
+    crate::cell_capture::wifi_present();
     loop {
         netcfg::set_link(Link::none());
+        // Every controller below is created after this point, so a cell capture lease parks the link here
+        #[cfg(feature = "cell-time")]
+        crate::cell_capture::wifi_park().await;
         let sweep_turn = core::mem::take(&mut time_turn) || ambient::take_turn(Method::Wifi);
         // Surveys run on a fresh, unassociated controller and also feed beacon time.
         // If a survey ran during a beacon time turn without setting the clock, end the turn here.
         if H::SURVEY && wifisurvey::requested() {
+            // A cell capture lease ends the survey, which resumes after the lease while it is still requested
+            #[cfg(feature = "cell-time")]
+            select(H::serve_survey(&mut wifi), crate::cell_capture::wifi_wanted()).await;
+            #[cfg(not(feature = "cell-time"))]
             H::serve_survey(&mut wifi).await;
             if sweep_turn {
                 ambient::end_turn(Method::Wifi, false);
@@ -227,7 +236,12 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
                 let changed = Signal::new();
                 // Drop the association attempt for a survey, a beacon time turn, or power saving.
                 // The outer loop then waits or serves the survey or sweep on a fresh controller.
-                let link = associate_on(&mut radio, stack, &changed);
+                let link = async {
+                    #[cfg(feature = "cell-time")]
+                    select(associate_on(&mut radio, stack, &changed), crate::cell_capture::wifi_wanted()).await;
+                    #[cfg(not(feature = "cell-time"))]
+                    associate_on(&mut radio, stack, &changed).await;
+                };
                 let power = power_changes(&changed, true);
                 let time = ambient::wait_turn(Method::Wifi);
                 time_turn = if H::SURVEY {
@@ -481,8 +495,11 @@ async fn lease_or_link_moved(stack: Stack<'static>) {
     let _ = select(lease, link).await;
 }
 
-/// Wait for a credential change, scan request, or selected network
+/// Wait for a credential change, scan request, selected network, or cell capture lease
 async fn disturbed() {
+    #[cfg(feature = "cell-time")]
+    let _ = select3(netcfg::wait_changed(), wifiscan::wait_request(), crate::cell_capture::wifi_wanted()).await;
+    #[cfg(not(feature = "cell-time"))]
     let _ = select(netcfg::wait_changed(), wifiscan::wait_request()).await;
 }
 

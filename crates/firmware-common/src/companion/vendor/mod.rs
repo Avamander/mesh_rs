@@ -271,6 +271,18 @@ pub fn log(line: &str) -> bool {
     capture_line(line.as_bytes()) || push_vendor(codec::SUB_LOG, line.as_bytes())
 }
 
+/// Queue a log line, awaiting room in the queue, for console output that cannot lose a line.
+/// A line produced while a frame-CLI reply is collected joins that reply instead of the link.
+pub async fn log_all(line: &str) {
+    if capture_line(line.as_bytes()) {
+        return;
+    }
+    let mut f = Frame::new();
+    if codec::encode_vendor_push_into(&mut f, codec::SUB_LOG, line.as_bytes()) {
+        push(f).await;
+    }
+}
+
 /// Build a vendor push into a frame in place and queue it, allocating nothing.
 /// Dropped if the line
 /// overflows the frame or the queue is full.

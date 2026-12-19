@@ -600,7 +600,8 @@ impl Stores {
                 && key != LOGIN_KEY
                 && key != ADC_CAL_KEY
                 && key != CLOCK_FLOOR_KEY
-                && key != DASHBOARD_KEY,
+                && key != DASHBOARD_KEY
+                && key != CELL_TIME_KEY,
             "Byte overlaps reserved config variants"
         );
         self.map_set(flash, CONFIG, config_key(key), record).await

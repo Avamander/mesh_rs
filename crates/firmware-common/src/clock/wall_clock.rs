@@ -14,9 +14,16 @@ static CLOCK_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Separate from [`CLOCK_CHANGED`] because an `embassy` `Signal` holds only one waker.
 static CLOCK_CHANGED_AID: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Notifies a board's external RTC writer whenever a [`ClockSource::is_synced`] source sets the clock.
+/// Notifies a board's external RTC writer whenever a [`ClockSource::is_synced`] source sets the clock, and on an
+/// [`offer_ambient_to_rtc`] that allows the write.
 /// A third signal for the same single-waker reason as [`CLOCK_CHANGED_AID`].
 static CLOCK_SYNCED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Set by [`note_rtc_lost`] when the external RTC held no valid time at boot
+static RTC_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Set when a [`ClockSource::is_synced`] source sets the clock in this boot
+static SYNCED_SINCE_BOOT: AtomicBool = AtomicBool::new(false);
 
 /// Unix time corresponding to monotonic uptime zero
 static WALL_EPOCH_BASE: AtomicU32 = AtomicU32::new(0);
@@ -104,8 +111,8 @@ impl ClockSource {
     }
 
     /// Whether this source is a user entry or a time reference.
-    /// An external RTC is set from these sources only, never from a restored checkpoint or an
-    /// [`Ambient`](ClockSource::Ambient) source.
+    /// An external RTC is set from these sources, never from a restored checkpoint, and from an
+    /// [`Ambient`](ClockSource::Ambient) source only through [`offer_ambient_to_rtc`].
     #[must_use]
     pub fn is_synced(self) -> bool {
         matches!(self, ClockSource::Manual | ClockSource::App | ClockSource::Network | ClockSource::Gnss)
@@ -240,6 +247,7 @@ fn write(now_unix: u32, source: ClockSource, origin: u8) {
     CLOCK_CHANGED.signal(());
     CLOCK_CHANGED_AID.signal(());
     if source.is_synced() {
+        SYNCED_SINCE_BOOT.store(true, Ordering::Relaxed);
         CLOCK_SYNCED.signal(());
     }
 }
@@ -258,6 +266,24 @@ pub fn wait_clock_changed_aid() -> impl Future<Output = ()> {
 /// Wait until a [`ClockSource::is_synced`] source sets the wall clock, for a board's external RTC writer
 pub fn wait_clock_synced() -> impl Future<Output = ()> {
     CLOCK_SYNCED.wait()
+}
+
+/// Record that the external RTC held no valid time when the board read it at boot
+pub fn note_rtc_lost() {
+    RTC_LOST.store(true, Ordering::Relaxed);
+}
+
+/// Wake the external RTC writer for the [`ClockSource::Ambient`] clock when the part held no valid time at boot and
+/// no [`ClockSource::is_synced`] source has set the clock since.
+/// Returns whether the writer was woken.
+pub fn offer_ambient_to_rtc() -> bool {
+    let write = clock_source() == ClockSource::Ambient
+        && RTC_LOST.load(Ordering::Relaxed)
+        && !SYNCED_SINCE_BOOT.load(Ordering::Relaxed);
+    if write {
+        CLOCK_SYNCED.signal(());
+    }
+    write
 }
 
 /// Record when this firmware was built, as the settings are restored and as the engine starts
@@ -337,6 +363,8 @@ pub fn reset_for_test() {
     CLOCK_SOURCE.store(ClockSource::Unset as u8, Ordering::Relaxed);
     GNSS_SYNC.store(false, Ordering::Relaxed);
     AMBIENT_ORIGIN.store(0, Ordering::Relaxed);
+    RTC_LOST.store(false, Ordering::Relaxed);
+    SYNCED_SINCE_BOOT.store(false, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -490,6 +518,38 @@ mod tests {
         set_wall_clock_unix(ELSEWHERE, ClockSource::Manual);
         assert_eq!(clock_source(), ClockSource::Manual);
         assert!(reads(ELSEWHERE));
+    }
+
+    /// An ambient time wakes the external RTC writer only when the part lost its time at boot and no synced source
+    /// has set the clock since.
+    #[test]
+    fn ambient_rtc_write() {
+        let _guard = test_guard();
+        // RTC time lost at boot, sources that set the clock in order, and whether the writer wakes
+        let table: [(bool, &[ClockSource], bool); 10] = [
+            (true, &[ClockSource::Ambient], true),
+            (true, &[ClockSource::Restored, ClockSource::Ambient], true),
+            (true, &[ClockSource::Ambient, ClockSource::Ambient], true),
+            (true, &[ClockSource::Manual, ClockSource::Ambient], false),
+            (true, &[ClockSource::App, ClockSource::Ambient], false),
+            (true, &[ClockSource::Network, ClockSource::Ambient], false),
+            (true, &[ClockSource::Gnss, ClockSource::Ambient], false),
+            (true, &[ClockSource::Ambient, ClockSource::Gnss], false),
+            (true, &[], false),
+            (false, &[ClockSource::Ambient], false),
+        ];
+        for (lost, sources, wakes) in table {
+            reset();
+            if lost {
+                note_rtc_lost();
+            }
+            for (i, &source) in sources.iter().enumerate() {
+                set_wall_clock_unix(NOW + 60 * i as u32, source);
+            }
+            CLOCK_SYNCED.reset();
+            assert_eq!(offer_ambient_to_rtc(), wakes, "lost {lost}, sources {sources:?}");
+            assert_eq!(CLOCK_SYNCED.signaled(), wakes, "lost {lost}, sources {sources:?}");
+        }
     }
 }
 

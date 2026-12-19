@@ -112,7 +112,7 @@ macro_rules! claim_heap {
 /// Sentinel word written by [`paint_stack`] and scanned by [`stack_peak`]
 const STACK_PAINT: u32 = 0xA5A5_5A5A;
 /// Bytes skipped above `_stack_end` to avoid overwriting the stack guard word
-const STACK_FLOOR_SKIP: usize = 256;
+pub(crate) const STACK_FLOOR_SKIP: usize = 256;
 /// Sampling cadence for heap and stack telemetry
 const SAMPLE: Cadence = Cadence::new(500, 2_000, 5_000);
 /// Interval between periodic `defmt` memory summary logs
@@ -181,6 +181,11 @@ pub fn require_stack() {
 /// Return `(peak_used_bytes, total_bytes)` on the main stack since [`paint_stack`]
 #[must_use]
 pub fn stack_peak() -> (usize, usize) {
+    (scanned_peak(), stack_size())
+}
+
+/// Main stack bytes from `_stack_start` down to the lowest word that differs from [`STACK_PAINT`]
+pub(crate) fn scanned_peak() -> usize {
     let start = core::ptr::addr_of!(_stack_start) as usize;
     let floor = core::ptr::addr_of!(_stack_end) as usize + STACK_FLOOR_SKIP;
     let mut p = (floor + 3) & !3;
@@ -191,7 +196,21 @@ pub fn stack_peak() -> (usize, usize) {
         }
         p += 4;
     }
-    (start - p, start - core::ptr::addr_of!(_stack_end) as usize)
+    start - p
+}
+
+/// Fill `words` words from `base` with [`STACK_PAINT`] after a capture into the main stack has been copied out.
+///
+/// # Safety
+/// `base..base + 4 * words` must lie in painted main stack memory below the deepest frame, and no live frame may use
+/// it.
+#[cfg(feature = "cell-time")]
+pub(crate) unsafe fn repaint_stack(base: usize, words: usize) {
+    let first = base as *mut u32;
+    for k in 0..words {
+        // SAFETY: inside the unused stack range given by the caller
+        unsafe { first.add(k).write_volatile(STACK_PAINT) };
+    }
 }
 
 /// Sample and publish heap and stack usage on [`SAMPLE`] cadence and log a summary every minute

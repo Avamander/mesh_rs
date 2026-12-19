@@ -34,6 +34,7 @@ pub const CHANNELS_SEEDED_KEY: u8 = 0xE7;
 pub const OBSERVER2_KEY: u8 = 0xE6;
 pub const OBSERVER3_KEY: u8 = 0xE5;
 pub const DASHBOARD_KEY: u8 = 0xE4;
+pub const CELL_TIME_KEY: u8 = 0xE2;
 
 /// The relay filter's two settings, single-value records that keep the `ConfigKey` bytes they were
 /// first filed under, so a store written before keeps them.
@@ -100,6 +101,8 @@ pub enum SingleKey {
     Dashboard,
     FilterEnabled,
     AdvertRateLimit,
+    /// Cellular broadcast time setting and stored cells
+    CellTime,
 }
 
 impl SingleKey {
@@ -134,6 +137,7 @@ impl SingleKey {
             SingleKey::Dashboard => DASHBOARD_KEY,
             SingleKey::FilterEnabled => FILTER_ENABLED_KEY,
             SingleKey::AdvertRateLimit => ADVERT_RATE_LIMIT_KEY,
+            SingleKey::CellTime => CELL_TIME_KEY,
         }
     }
 }
