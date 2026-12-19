@@ -45,6 +45,10 @@ fn defmt_panic() -> ! {
 #[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash"))]
 #[inline(always)]
 fn stash_and_reset(args: Arguments<'_>) -> ! {
+    // Mask interrupts until the reset, so no other thread or handler runs while the stash is written and no exception
+    // frame overwrites a spilled register window during the call chain walk
+    // SAFETY: the restore state is never released, since this function ends in a reset.
+    let _masked = unsafe { critical_section::acquire() };
     let looping = record(args);
 
     // Report once.
@@ -56,17 +60,166 @@ fn stash_and_reset(args: Arguments<'_>) -> ! {
     }
 
     defmt::error!("panic: {}", defmt::Display2Format(&args));
-    let backtrace = esp_backtrace::Backtrace::capture();
-    for frame in backtrace.frames() {
-        defmt::error!("  {:#x}", frame.program_counter());
+    let (pcs, chain) = call_chain();
+    for &pc in pcs.iter().take(chain) {
+        defmt::error!("  {=u32:#x}", pc);
     }
     // A first message kept over this one keeps its chain too, so the stashed pair matches the first panic
     if !looping {
-        record_backtrace(&backtrace);
+        record_backtrace(pcs.get(..chain).unwrap_or(&[]));
     }
 
     halt_if_looping(looping);
     crate::reset::full_system_reset()
+}
+
+/// Call-chain PCs of the panicking thread, innermost frame first, and how many slots are filled.
+///
+/// A stack pointer inside the mapped PSRAM window selects [`walk_psram_stack`], since esp-backtrace accepts only
+/// frame pointers in internal DRAM and returns no frames there.
+/// Every other stack is walked by esp-backtrace.
+/// Inlined into `stash_and_reset` so both walks start at the caller of the panic handler.
+#[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash"))]
+#[inline(always)]
+fn call_chain() -> ([u32; PC_CAP], usize) {
+    #[cfg(feature = "psram")]
+    if let Some(psram) = psram_stack() {
+        return walk_psram_stack(psram);
+    }
+    let backtrace = esp_backtrace::Backtrace::capture();
+    let mut pcs = [0u32; PC_CAP];
+    let mut chain = 0;
+    for (slot, frame) in pcs.iter_mut().zip(backtrace.frames()) {
+        *slot = frame.program_counter() as u32;
+        chain += 1;
+    }
+    (pcs, chain)
+}
+
+/// Mapped PSRAM window as an address range, if the stack pointer lies inside it
+#[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "psram", feature = "panic-stash"))]
+#[inline(always)]
+fn psram_stack() -> Option<core::ops::Range<usize>> {
+    #[cfg(feature = "esp32s3")]
+    let sp = esp_hal::xtensa_lx::get_stack_pointer() as usize;
+    #[cfg(feature = "esp32p4")]
+    let sp: usize;
+    // SAFETY: copies the stack pointer register and touches no memory
+    #[cfg(feature = "esp32p4")]
+    unsafe {
+        core::arch::asm!("mv {0}, sp", out(reg) sp, options(nomem, nostack));
+    }
+    let (start, size) = crate::psram::mapped_range()?;
+    let window = start..start + size;
+    window.contains(&sp).then_some(window)
+}
+
+/// ESP32-S3 internal DRAM, the frame pointer range accepted by esp-backtrace
+#[cfg(all(feature = "esp32s3", feature = "psram", feature = "panic-stash"))]
+const DRAM: core::ops::Range<usize> = 0x3FC8_8000..0x3FD0_0000;
+
+/// Windowed-ABI base save area size in bytes, below a callee's stack pointer
+#[cfg(all(feature = "esp32s3", feature = "psram", feature = "panic-stash"))]
+const BASE_SAVE: usize = 16;
+
+/// Length in bytes of a windowed `call` instruction, subtracted from a return address as esp-backtrace does
+#[cfg(all(feature = "esp32s3", feature = "psram", feature = "panic-stash"))]
+const CALL_LEN: u32 = 3;
+
+/// Walk the Xtensa windowed-ABI frames of a stack in the mapped PSRAM window `psram`, as esp-backtrace walks a stack
+/// in internal DRAM.
+///
+/// The base save area 16 bytes below a callee's stack pointer holds the caller's a0 (return address) and a1 (stack
+/// pointer).
+/// The walk accepts frame pointers inside `psram` or internal DRAM and reads memory only, with no heap or lock.
+/// Not inlined, so the first base save area belongs to the panic handler and the first PC is in its caller.
+#[cfg(all(feature = "esp32s3", feature = "psram", feature = "panic-stash"))]
+#[inline(never)]
+fn walk_psram_stack(psram: core::ops::Range<usize>) -> ([u32; PC_CAP], usize) {
+    // Spill every live register window of the callers to its base save area
+    let _spilled = esp_backtrace::Backtrace::capture();
+
+    let valid = |fp: usize| {
+        fp.is_multiple_of(4) && [&psram, &DRAM].into_iter().any(|r| fp >= r.start + BASE_SAVE && fp <= r.end)
+    };
+    let mut pcs = [0u32; PC_CAP];
+    let mut chain = 0;
+    let mut fp = esp_hal::xtensa_lx::get_stack_pointer() as usize;
+    if valid(fp) {
+        for slot in &mut pcs {
+            // SAFETY: `fp` is word aligned and fp - 16 .. fp lies inside the mapped PSRAM window or internal DRAM, both
+            // readable, `stash_and_reset` masked interrupts, and the caller frames stay spilled until this function
+            // returns.
+            let (ra, next) = unsafe {
+                (
+                    core::ptr::read_volatile((fp - BASE_SAVE) as *const u32),
+                    core::ptr::read_volatile((fp - BASE_SAVE + 4) as *const u32),
+                )
+            };
+            // Bits 31:30 of a return address hold the caller's window increment, so restore the code region bits
+            let pc = (ra & 0x3FFF_FFFF) | 0x4000_0000;
+            if pc == 0x4000_0000 {
+                break;
+            }
+            fp = next as usize;
+            if !valid(fp) {
+                break;
+            }
+            *slot = pc - CALL_LEN;
+            chain += 1;
+        }
+    }
+    (pcs, chain)
+}
+
+/// ESP32-P4 internal DRAM, the frame pointer range accepted by esp-backtrace
+#[cfg(all(feature = "esp32p4", feature = "psram", feature = "panic-stash"))]
+const DRAM: core::ops::Range<usize> = 0x4FF4_0000..0x4FFA_DFC0;
+
+/// Length in bytes of a `jal` or `jalr`, subtracted from a return address as esp-backtrace does
+#[cfg(all(feature = "esp32p4", feature = "psram", feature = "panic-stash"))]
+const RA_OFFSET: u32 = 4;
+
+/// Walk the RISC-V frame pointer chain of a stack in the mapped PSRAM window `psram`, as esp-backtrace walks a stack
+/// in internal DRAM.
+///
+/// With `force-frame-pointers` a frame stores the return address at `fp - 4` and the caller's `fp` at `fp - 8`.
+/// The walk accepts frame pointers inside `psram` or internal DRAM and reads memory only, with no heap or lock.
+/// Not inlined, so the first frame belongs to the panic handler and the first PC is in its caller.
+#[cfg(all(feature = "esp32p4", feature = "psram", feature = "panic-stash"))]
+#[inline(never)]
+fn walk_psram_stack(psram: core::ops::Range<usize>) -> ([u32; PC_CAP], usize) {
+    let valid =
+        |fp: usize| fp.is_multiple_of(4) && [&psram, &DRAM].into_iter().any(|r| fp >= r.start + 8 && fp <= r.end);
+    let mut pcs = [0u32; PC_CAP];
+    let mut chain = 0;
+    let mut fp: usize;
+    // SAFETY: copies the frame pointer register s0 and touches no memory
+    unsafe {
+        core::arch::asm!("mv {0}, s0", out(reg) fp, options(nomem, nostack));
+    }
+    if valid(fp) {
+        for slot in &mut pcs {
+            // SAFETY: `fp` is word aligned and fp - 8 .. fp lies inside the mapped PSRAM window or internal DRAM, both
+            // readable, and `stash_and_reset` masked interrupts.
+            let (ra, next) = unsafe {
+                (
+                    core::ptr::read_volatile((fp - 4) as *const u32),
+                    core::ptr::read_volatile((fp - 8) as *const u32),
+                )
+            };
+            if ra == 0 {
+                break;
+            }
+            fp = next as usize;
+            if !valid(fp) {
+                break;
+            }
+            *slot = ra.wrapping_sub(RA_OFFSET);
+            chain += 1;
+        }
+    }
+    (pcs, chain)
 }
 
 /// Raised on the way into the handler and never lowered, this boot being over either way
@@ -159,10 +312,10 @@ static mut PANIC_PCS: [u32; PC_CAP] = [0; PC_CAP];
 /// Every slot is rewritten rather than only the frames that exist, or a shorter chain would leave
 /// the tail of a longer one behind it looking like part of this panic.
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
-pub fn record_backtrace(backtrace: &esp_backtrace::Backtrace) {
+pub fn record_backtrace(chain: &[u32]) {
     let pcs = core::ptr::addr_of_mut!(PANIC_PCS).cast::<u32>();
     for i in 0..PC_CAP {
-        let pc = backtrace.frames().get(i).map_or(0, |f| f.program_counter() as u32);
+        let pc = chain.get(i).copied().unwrap_or(0);
         // SAFETY: single-core, nothing else runs after a panic, and i < PC_CAP is in bounds
         unsafe { core::ptr::write_volatile(pcs.add(i), pc) };
     }
