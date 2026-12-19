@@ -101,6 +101,18 @@ impl Parser {
         self.payload_len = 0;
     }
 
+    /// True from a frame's first sync byte until the frame ends or the parser resynchronizes
+    #[must_use]
+    pub fn in_frame(&self) -> bool {
+        self.state != State::Sync0
+    }
+
+    /// True after a first sync byte that the second sync byte has not followed yet
+    #[must_use]
+    pub fn awaiting_sync(&self) -> bool {
+        self.state == State::Sync1
+    }
+
     /// Feed one byte. Returns the frame that ends at this byte, if one does and its checksum holds.
     ///
     /// A frame whose checksum or length is corrupt is dropped and the parser resynchronizes.
