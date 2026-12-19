@@ -120,6 +120,7 @@ pub enum Event<'a> {
     UnsupportedCoreset {
         rbs: usize,
         symbols: usize,
+        scs_30khz: bool,
     },
     SlotCaptureFailed {
         sfn: u16,
@@ -429,7 +430,11 @@ impl Cell {
             return Err(Event::ReservedCoreset);
         };
         if rbs != 48 || symbols != 1 || mib.scs_common_30khz {
-            return Err(Event::UnsupportedCoreset { rbs, symbols });
+            return Err(Event::UnsupportedCoreset {
+                rbs,
+                symbols,
+                scs_30khz: mib.scs_common_30khz,
+            });
         }
         let i = usize::from(mib.ssb_index);
         let first_slot = o + i * halves / 2;

@@ -38,8 +38,8 @@ impl Method {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Method::Wifi => "Wi-Fi",
-            Method::Cell => "cell",
+            Method::Wifi => "Wi-Fi beacon",
+            Method::Cell => "cell broadcast",
             Method::Tower => "clock tower",
         }
     }

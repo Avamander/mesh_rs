@@ -77,8 +77,8 @@ impl AmbientOrigin {
             AmbientOrigin::Rtc => "external RTC",
             AmbientOrigin::Receiver => "GNSS before fix",
             AmbientOrigin::Tower => "clock tower",
-            AmbientOrigin::Cell => "cell network",
-            AmbientOrigin::Wifi => "Wi-Fi",
+            AmbientOrigin::Cell => "cell broadcast",
+            AmbientOrigin::Wifi => "Wi-Fi beacon",
         }
     }
 }
