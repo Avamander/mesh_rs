@@ -3,8 +3,11 @@
 //! driver handle.
 
 use ::lr20xx::Lr20xx;
+use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
+use lora_phy::LoRa;
+use lora_phy::mod_traits::RadioKind;
 
 use crate::FreqErrorSource;
 use crate::noise::RssiSource;
@@ -17,7 +20,7 @@ use crate::radiodiag::{
 pub struct Rssi<S, B>(Lr20xx<S, B>);
 
 impl<S: SpiDevice, B: Wait> RssiSource for Rssi<S, B> {
-    async fn rssi_dbm(&mut self) -> Option<i16> {
+    async fn rssi_dbm<RK: RadioKind, DLY: DelayNs>(&mut self, _lora: &mut LoRa<RK, DLY>) -> Option<i16> {
         self.0.rssi().await.ok()
     }
 }

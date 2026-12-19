@@ -715,7 +715,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         Ok(()) => {
                             rx_arm.armed();
                             Timer::after_millis(2).await;
-                            if let Some(dbm) = rssi.rssi_dbm().await {
+                            if let Some(dbm) = rssi.rssi_dbm(&mut state.lora).await {
                                 gate.note_window(
                                     WindowObs {
                                         rssi_dbm: Some(dbm),
@@ -850,7 +850,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         Ok(()) => {
                             rx_arm.armed();
                             Timer::after_millis(2).await;
-                            if let Some(dbm) = rssi.rssi_dbm().await {
+                            if let Some(dbm) = rssi.rssi_dbm(&mut state.lora).await {
                                 gate.note_window(
                                     WindowObs {
                                         rssi_dbm: Some(dbm),
@@ -1281,7 +1281,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             if noise.due(now_ms, has_outbound || effective == LbtMode::Rssi) {
                 noise.stamp(now_ms);
                 Timer::after_millis(2).await;
-                if let Some(dbm) = rssi.rssi_dbm().await {
+                if let Some(dbm) = rssi.rssi_dbm(&mut state.lora).await {
                     window_rssi = Some(dbm);
                     let sample = noise.record(dbm);
                     let (latest, min, max) = sample;

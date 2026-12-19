@@ -33,7 +33,7 @@ pub type SpiDev = SharedBusDevice<'static, CriticalSectionRawMutex, Spi<'static,
 /// built with differ.
 pub type Sched = shared::Sched<SpiDev, Input<'static>, Input<'static>>;
 /// Carrier-sense reader
-pub type Rssi = shared::Rssi<SpiDev>;
+pub type Rssi = shared::Rssi;
 
 /// 32 MHz TCXO start-up allowance.
 /// One oscillator drives both chips' VTCXO pins, so one constant covers both the chips' programmed delay and the sniff

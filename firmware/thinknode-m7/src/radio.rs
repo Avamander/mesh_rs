@@ -16,7 +16,7 @@ use crate::board;
 /// Scheduler state
 pub type Sched = shared::Sched<board::SpiDev, Input<'static>, Input<'static>>;
 /// Carrier-sense reader
-pub type Rssi = shared::Rssi<board::SpiDev>;
+pub type Rssi = shared::Rssi;
 
 static RADIO_SPI: StaticCell<Mutex<CriticalSectionRawMutex, board::SpiDev>> = StaticCell::new();
 

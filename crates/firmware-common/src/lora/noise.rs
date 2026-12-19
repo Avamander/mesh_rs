@@ -1,11 +1,15 @@
 //! Noise-floor estimation and radio measurements used by listen-before-talk.
 //!
 //! The radio loop samples instantaneous RSSI during receive windows and updates the estimated noise floor.
-//! Readings use a second handle on the radio's SPI device, as in [`crate::freqcal`], because lora-phy owns the chip but
-//! does not expose these reads.
+//! SX126x and SX127x readings use a second handle on the radio's SPI device, as in [`crate::freqcal`].
+//! LR11xx readings go through the radio driver, because the reply is valid only after BUSY, a line held by the driver,
+//! goes low.
 //! Portable gating and ambient CAD calibration are implemented in [`mesh_core::lbt`].
 
+use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::spi::SpiDevice;
+use lora_phy::LoRa;
+use lora_phy::mod_traits::RadioKind;
 
 pub use mesh_core::lbt::{
     AmbientCad, CAD_PROBE_INTERVAL_MS, CadTune, LBT_FORCE_AFTER_MS, LbtDecision, LbtGate, WindowObs,
@@ -26,8 +30,9 @@ pub trait RssiSource {
     /// Whether this source can read at all, with the sampling path skipped entirely when false
     const AVAILABLE: bool = true;
 
-    /// The channel's instantaneous RSSI in dBm, read in receive mode, `None` when unsupported or when the read failed
-    async fn rssi_dbm(&mut self) -> Option<i16>;
+    /// The channel's instantaneous RSSI in dBm, read in receive mode through `lora` or a second handle on the chip,
+    /// `None` when unsupported or when the read failed.
+    async fn rssi_dbm<RK: RadioKind, DLY: DelayNs>(&mut self, lora: &mut LoRa<RK, DLY>) -> Option<i16>;
 }
 
 /// For radios with no instantaneous-RSSI read, or boards that do not sample the floor
@@ -36,7 +41,7 @@ pub struct NoRssi;
 impl RssiSource for NoRssi {
     const AVAILABLE: bool = false;
 
-    async fn rssi_dbm(&mut self) -> Option<i16> {
+    async fn rssi_dbm<RK: RadioKind, DLY: DelayNs>(&mut self, _lora: &mut LoRa<RK, DLY>) -> Option<i16> {
         None
     }
 }
@@ -57,7 +62,7 @@ impl<S: SpiDevice> Sx126xRssi<S> {
 }
 
 impl<S: SpiDevice> RssiSource for Sx126xRssi<S> {
-    async fn rssi_dbm(&mut self) -> Option<i16> {
+    async fn rssi_dbm<RK: RadioKind, DLY: DelayNs>(&mut self, _lora: &mut LoRa<RK, DLY>) -> Option<i16> {
         let mut rx = [0u8; 3];
         self.spi.transfer(&mut rx, &[SX126X_GET_RSSI_INST, 0, 0]).await.ok()?;
         Some(-(i16::from(rx[2])) / 2)
@@ -82,7 +87,7 @@ impl<S: SpiDevice> Sx127xRssi<S> {
 }
 
 impl<S: SpiDevice> RssiSource for Sx127xRssi<S> {
-    async fn rssi_dbm(&mut self) -> Option<i16> {
+    async fn rssi_dbm<RK: RadioKind, DLY: DelayNs>(&mut self, _lora: &mut LoRa<RK, DLY>) -> Option<i16> {
         let mut rx = [0u8; 2];
         self.spi
             .transfer(&mut rx, &[SX127X_REG_RSSI_VALUE & 0x7F, 0])
@@ -92,34 +97,13 @@ impl<S: SpiDevice> RssiSource for Sx127xRssi<S> {
     }
 }
 
-/// LR11xx command opcodes, two big-endian bytes.
-/// A command's reply arrives in the *next* SPI transaction, prefixed by a status byte whose command-status field (bits
-/// 3..1) must read `Data`.
-/// A reply read while the chip is still busy fails that check and the sample is dropped, which is also how this
-/// diagnostic reader survives having no BUSY pin.
-const LR11XX_GET_RSSI_INST: [u8; 2] = [0x02, 0x05];
-const LR11XX_CMD_STATUS_DATA: u8 = 3;
+/// Instantaneous RSSI read with the radio driver's `get_rssi`, for the LR11xx, whose `GetRssiInst` reply is clocked out
+/// in a second SPI frame after BUSY goes low.
+pub struct DriverRssi;
 
-/// LR11xx instantaneous RSSI ("if no RF packet is present, the value corresponds to the RF noise"), valid while the
-/// chip is in RX.
-pub struct Lr11xxRssi<S> {
-    spi: S,
-}
-
-impl<S: SpiDevice> Lr11xxRssi<S> {
-    #[must_use]
-    pub fn new(spi: S) -> Lr11xxRssi<S> {
-        Lr11xxRssi { spi }
-    }
-}
-
-impl<S: SpiDevice> RssiSource for Lr11xxRssi<S> {
-    async fn rssi_dbm(&mut self) -> Option<i16> {
-        let mut stat = [0u8; 2];
-        self.spi.transfer(&mut stat, &LR11XX_GET_RSSI_INST).await.ok()?;
-        let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[0, 0]).await.ok()?;
-        ((rx[0] >> 1) & 0x7 == LR11XX_CMD_STATUS_DATA).then(|| -(i16::from(rx[1])) / 2)
+impl RssiSource for DriverRssi {
+    async fn rssi_dbm<RK: RadioKind, DLY: DelayNs>(&mut self, lora: &mut LoRa<RK, DLY>) -> Option<i16> {
+        lora.get_rssi().await.ok()
     }
 }
 
