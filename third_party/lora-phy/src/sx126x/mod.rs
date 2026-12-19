@@ -1001,6 +1001,17 @@ where
         irq_state
     }
 
+    async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError> {
+        let lora_syncword_set = [
+            OpCode::WriteRegister.value(),
+            Register::LoRaSyncword.addr1(),
+            Register::LoRaSyncword.addr2(),
+        ];
+        self.intf
+            .write_with_payload(&lora_syncword_set, &convert_sync_word(sync_word), false)
+            .await
+    }
+
     async fn check(&mut self, sync_word: u8) -> Result<(), ChipFault> {
         let transfer = |reading: &'static str| move |_: RadioError| ChipFault::Transfer { reading };
 

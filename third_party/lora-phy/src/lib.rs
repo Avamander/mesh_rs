@@ -191,6 +191,18 @@ where
         self.radio_kind.check(self.sync_word).await
     }
 
+    /// Write `sync_word` to the chip for the following receptions.
+    /// [`LoRa::restore_sync_word`] writes the configured sync word back.
+    pub async fn use_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError> {
+        self.radio_kind.ensure_ready(self.radio_mode).await?;
+        self.radio_kind.set_lora_sync_word(sync_word).await
+    }
+
+    /// Write the sync word given at construction back to the chip
+    pub async fn restore_sync_word(&mut self) -> Result<(), RadioError> {
+        self.use_sync_word(self.sync_word).await
+    }
+
     /// Place the LoRa physical layer in standby mode
     pub async fn enter_standby(&mut self) -> Result<(), RadioError> {
         self.radio_kind.set_standby().await

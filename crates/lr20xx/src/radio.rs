@@ -540,6 +540,10 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
         self.dev.write(&sys::clear_irq_cmd(u32::MAX)).await
     }
 
+    async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError> {
+        self.dev.write(&lora::set_lora_syncword_cmd(sync_word)).await
+    }
+
     async fn check(&mut self, _sync_word: u8) -> Result<(), ChipFault> {
         let errors = self
             .dev

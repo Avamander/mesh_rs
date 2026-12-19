@@ -675,6 +675,11 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
         Ok(-(i16::from(raw)) / 2)
     }
 
+    async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError> {
+        self.dev.set_lora_sync_word(sync_word).await?;
+        Ok(())
+    }
+
     async fn check(&mut self, _sync_word: u8) -> Result<(), ChipFault> {
         // The command status of a GetStatus describes the command before it, so the first one only starts the sequence
         self.dev
