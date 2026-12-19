@@ -9,7 +9,7 @@ use core::num::NonZeroU32;
 use crate::airtime::Modem;
 use crate::types::{ProtoError, TimeTier};
 
-use super::{GroupChannel, LoginConfig, MeshCoreProto, PacketFilter, response, routing, transport};
+use super::{GroupChannel, LoginConfig, MeshCoreProto, PacketFilter, login, response, routing, transport};
 
 /// Advert location policy (`adv_loc_policy`) byte, reported in SELF_INFO. See [`AdvertLocPolicy`]
 pub const ADVERT_LOC_NONE: u8 = 0;
@@ -282,6 +282,10 @@ pub enum NodeSetting {
     /// Admit a login matching no password as a read-only guest (`set allow.read.only on|off`),
     /// active on a room server only.
     AllowReadOnly(bool),
+    /// Keep-alive interval in seconds suggested to room clients in the login reply, `0` when off
+    /// (`set room.keepalive <secs>`).
+    /// Rounded down to a multiple of 16 s on apply.
+    KeepAliveInterval(u16),
     /// Whether a connected companion app may replace this node's private key
     /// (`set key.import on|off`, `CMD_IMPORT_PRIVATE_KEY`).
     KeyImport(bool),
@@ -682,6 +686,12 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 self.cfg.clock_tower_interval_secs = secs.max(CLOCK_TOWER_INTERVAL_MIN_SECS);
             }
             NodeSetting::AllowReadOnly(on) => self.cfg.login.allow_read_only = on,
+            NodeSetting::KeepAliveInterval(secs) => {
+                if secs != 0 && !(login::KEEP_ALIVE_MIN_SECS..=login::KEEP_ALIVE_MAX_SECS).contains(&secs) {
+                    return Err(ProtoError::Other("keep-alive interval out of 800..=4080 s"));
+                }
+                self.cfg.login.keep_alive_secs = secs - secs % login::KEEP_ALIVE_UNIT_SECS;
+            }
             NodeSetting::KeyImport(on) => self.cfg.key_import = on,
             // Power, front end, and CAD pin settings are owned by the board, persisted and restored at boot
             NodeSetting::PowerPolicy(_)

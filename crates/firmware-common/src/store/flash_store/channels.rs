@@ -633,7 +633,7 @@ pub(crate) fn settle_write(write: StorageWrite, outcome: WriteOutcome) {
 }
 
 /// One slot per [`records::ConfigKey`] byte, through the highest
-const CONFIG_FP_SLOTS: usize = 47;
+const CONFIG_FP_SLOTS: usize = 48;
 
 /// Every key files inside the table, so a new one cannot fall past its end
 const _: () = {

@@ -307,6 +307,26 @@ fn signed_push(from: &Identity, to: &Identity, post_ts: u32, attempt: u8, text: 
     }
 }
 
+// Frame a DIRECT KEEP_ALIVE REQ DM, as a stock room client builds it: inner = timestamp(4) || 0x02 || sync_since(4).
+// Returns the frame and the 9-byte inner the ACK CRC covers.
+fn keep_alive_req(from: &Identity, to: &Identity, ts: u32, sync_since: u32) -> (Frame, Vec<u8>) {
+    let secret = crate::crypto::shared_secret(&from.scalar(), &to.public_key()).unwrap();
+    let mut inner = ts.to_le_bytes().to_vec();
+    inner.push(0x02);
+    inner.extend_from_slice(&sync_since.to_le_bytes());
+    let mut payload = vec![to.public_key()[0], from.public_key()[0]];
+    payload.extend_from_slice(&dm::encrypt_then_mac(&secret, &inner).unwrap());
+    let frame = Frame {
+        route: RouteType::Direct,
+        payload_type: PayloadType::Req as u8,
+        version: 0,
+        transport_codes: None,
+        path: Path::empty(1).unwrap(),
+        payload,
+    };
+    (frame, inner)
+}
+
 // Decrypt a login reply frame (PATH or RESPONSE) sealed to the client, returning the padded inner
 fn open_login_reply(client: &Identity, server: &Identity, frame: &Frame) -> Vec<u8> {
     let secret = crate::crypto::shared_secret(&client.scalar(), &server.public_key()).unwrap();
@@ -1815,6 +1835,8 @@ fn room_push_ack_advances_cursor() {
 
 // A member's own post is never pushed back to it: the selection skips posts the client authored,
 // and acking a later member's post advances the author's cursor past its own.
+// A member's KEEP_ALIVE is ACKed with its unsynced count and resets its cursor and push, and the login reply advertises
+// the configured keep-alive interval.
 #[test]
 fn own_post_not_pushed_back() {
     let author_id = ident(63, Role::Chat);
@@ -1934,6 +1956,62 @@ fn own_post_not_pushed_back() {
         st.next_unsynced_post(&author_pub).is_none() && st.next_unsynced_post(&reader_pub).is_none(),
         "both members are synced"
     );
+
+    // The author posts again and the push to the reader goes out, but the reader's ACK is lost.
+    // The reader's KEEP_ALIVE carries its own cursor, which clears the push and replaces the room's cursor.
+    server.ingest_first(
+        text_dm(&author_id, &server_id, 300, 0, b"again"),
+        None,
+        &mut st,
+        0,
+        &mut Vec::new(),
+    );
+    server.set_unix_time(5000 + 3 * state::POST_SYNC_DELAY_SECS);
+    tick_until_push(&mut server, &mut st, state::PUSH_NOTIFY_DELAY_MS);
+    assert!(matches!(session(&st, reader_pub).push, state::RoomPush::InFlight { .. }));
+    let (req, inner) = keep_alive_req(&reader_id, &server_id, 5100, own_ts);
+    let mut kout = Vec::new();
+    server.ingest_first(req, None, &mut st, 0, &mut kout);
+    let ack = Frame::parse(&reply_bytes(&kout)).unwrap();
+    assert_eq!(ack.payload_kind(), Some(PayloadType::Ack));
+    assert_eq!(
+        ack.payload[..4],
+        ack::ack_crc(&inner, &reader_pub)[..],
+        "the ACK CRC covers the 9-byte request and the reader's key"
+    );
+    assert_eq!(ack.payload[4], 1, "the author's newest post is the one unsynced post");
+    let s = session(&st, reader_pub);
+    assert_eq!(s.push, state::RoomPush::default(), "the keep-alive clears the in-flight push");
+    assert_eq!(s.sync_since, own_ts, "the reader's cursor replaces the room's");
+
+    // A zero cursor is absent or padding and leaves the room's cursor in place
+    let (req, _) = keep_alive_req(&reader_id, &server_id, 5101, 0);
+    let mut kout = Vec::new();
+    server.ingest_first(req, None, &mut st, 0, &mut kout);
+    assert_eq!(Frame::parse(&reply_bytes(&kout)).unwrap().payload[4], 1);
+    assert_eq!(session(&st, reader_pub).sync_since, own_ts);
+
+    // A configured keep-alive interval is advertised in the login reply in units of 16 s, rounded down
+    let mut configure = |secs| {
+        server.build(
+            Command::Configure(NodeSetting::KeepAliveInterval(secs)),
+            &mut st,
+            0,
+            &mut Vec::new(),
+        )
+    };
+    assert!(configure(799).is_err(), "below the 800 s floor");
+    configure(900).unwrap();
+    let mut lout = Vec::new();
+    server.ingest_first(
+        room_login_request(&reader_id, &server_id, b"roompw", 5102, own_ts),
+        None,
+        &mut st,
+        0,
+        &mut lout,
+    );
+    let reply = open_login_reply(&reader_id, &server_id, &Frame::parse(&reply_bytes(&lout)).unwrap());
+    assert_eq!(reply[5], 56, "900 s rounds down to 896 s");
 }
 
 // Room-server recovery paths: traffic from a paused member clears the push failure count that

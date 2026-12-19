@@ -890,6 +890,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         ("clock.tower", cli::GetKey::ClockTower),
         ("clock.tower.interval", cli::GetKey::ClockTowerInterval),
         ("allow.read.only", cli::GetKey::AllowReadOnly),
+        ("room.keepalive", cli::GetKey::KeepAliveInterval),
         ("key.import", cli::GetKey::KeyImport),
     ];
 
@@ -914,6 +915,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             GetKey::FloodMaxAdvert => alloc::format!("{}", u32::from(fwd.flood_max_advert)),
             GetKey::FloodMax => alloc::format!("{}", u32::from(fwd.flood_max)),
             GetKey::AllowReadOnly => on_off(cfg.login.allow_read_only),
+            GetKey::KeepAliveInterval => alloc::format!("{}", cfg.login.keep_alive_secs),
             GetKey::KeyImport => on_off(cfg.key_import),
             #[cfg(feature = "repeater")]
             GetKey::RepeatUnrestrictedHops => {

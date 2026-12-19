@@ -359,6 +359,11 @@ const FLOOD_ADVERT_INTERVAL: Expect = Expect::ZeroOrRange {
     hi: super::config::SELF_ADVERT_INTERVAL_MAX_HOURS as i32,
     unit: "hours",
 };
+const KEEP_ALIVE_INTERVAL: Expect = Expect::ZeroOrRange {
+    lo: super::login::KEEP_ALIVE_MIN_SECS as i32,
+    hi: super::login::KEEP_ALIVE_MAX_SECS as i32,
+    unit: "seconds",
+};
 const CLOCK_TOWER_INTERVAL: Expect = Expect::AtLeast {
     lo: super::config::CLOCK_TOWER_INTERVAL_MIN_SECS as i32,
     unit: "seconds",
@@ -451,6 +456,8 @@ pub enum GetKey {
     ClockTowerInterval,
     /// Whether a room admits a no-password login as a read-only guest (`get allow.read.only`)
     AllowReadOnly,
+    /// Keep-alive interval in seconds suggested to room clients, `0` when off (`get room.keepalive`)
+    KeepAliveInterval,
     /// Whether a connected app may replace this node's private key (`get key.import`)
     KeyImport,
     /// The guest password, empty when unset (`get guest.password`)
@@ -702,6 +709,13 @@ fn parse_set(param: &str, value: &str) -> AdminCommand {
             "allow.read.only",
             Expect::OnOff,
             parse_on_off(value).map(NodeSetting::AllowReadOnly),
+        ),
+        "room.keepalive" => (
+            "room.keepalive",
+            KEEP_ALIVE_INTERVAL,
+            zero_or_in(value, KEEP_ALIVE_INTERVAL)
+                .and_then(|secs| u16::try_from(secs.unwrap_or(0)).ok())
+                .map(NodeSetting::KeepAliveInterval),
         ),
         "key.import" => (
             "key.import",
@@ -975,6 +989,7 @@ fn parse_get(param: &str) -> AdminCommand {
         "flood.max.advert" => GetKey::FloodMaxAdvert,
         "flood.max" => GetKey::FloodMax,
         "allow.read.only" => GetKey::AllowReadOnly,
+        "room.keepalive" => GetKey::KeepAliveInterval,
         "key.import" => GetKey::KeyImport,
         "guest.password" => GetKey::GuestPassword,
         "ro.password" => GetKey::RoPassword,

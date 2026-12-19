@@ -151,7 +151,16 @@ pub struct LoginConfig {
     /// Off by default.
     /// Room-server only ([`allows_read_only`](LoginConfig::allows_read_only)).
     pub allow_read_only: bool,
+    /// Keep-alive interval in seconds advertised to room clients in the login reply, `0` when off
+    pub keep_alive_secs: u16,
 }
+
+/// Shortest nonzero room keep-alive interval in seconds
+pub const KEEP_ALIVE_MIN_SECS: u16 = 800;
+/// Longest room keep-alive interval in seconds, the 1-byte login reply field in units of 16 s
+pub const KEEP_ALIVE_MAX_SECS: u16 = 255 * KEEP_ALIVE_UNIT_SECS;
+/// Resolution of the login reply's keep-alive field in seconds
+pub const KEEP_ALIVE_UNIT_SECS: u16 = 16;
 
 /// Reason a login request was rejected on a login server (for operator logging)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +207,15 @@ impl LoginConfig {
     #[must_use]
     pub fn allows_read_only(&self, role: Role) -> bool {
         self.allow_read_only && role == Role::Room
+    }
+
+    /// Login reply keep-alive field for `role`: the interval in units of 16 s on a room, `0` on every other role
+    #[must_use]
+    pub fn keep_alive_units(&self, role: Role) -> u8 {
+        if role != Role::Room {
+            return 0;
+        }
+        u8::try_from(self.keep_alive_secs / KEEP_ALIVE_UNIT_SECS).unwrap_or(u8::MAX)
     }
 
     /// True when the node acts as a login server: a password `role` serves is set, or it admits
@@ -344,17 +362,18 @@ pub fn parse_reply(raw: &[u8]) -> Result<LoginReply, ProtoError> {
 /// `blob` is a 4-byte value keeping successive replies distinct under the packet-hash dedup.
 #[must_use]
 pub fn build_reply(now: u32, role: Role, grant: Grant, blob: [u8; 4]) -> [u8; REPLY_LEN] {
-    build_reply_perms(now, role, grant.perms(), blob)
+    build_reply_perms(now, role, grant.perms(), 0, blob)
 }
 
 /// Build the 13-byte login reply for a granted `perms` byte, the ACL-role form covering the
 /// read-only and read-write roles the two-variant [`Grant`] cannot express.
+/// `keep_alive` is the suggested client keep-alive interval in units of 16 s, `0` for none.
 #[must_use]
-pub fn build_reply_perms(now: u32, role: Role, perms: u8, blob: [u8; 4]) -> [u8; REPLY_LEN] {
+pub fn build_reply_perms(now: u32, role: Role, perms: u8, keep_alive: u8, blob: [u8; 4]) -> [u8; REPLY_LEN] {
     let mut reply = [0u8; REPLY_LEN];
     reply[0..4].copy_from_slice(&now.to_le_bytes());
     reply[4] = RESP_SERVER_LOGIN_OK;
-    reply[5] = 0; // legacy keep-alive interval
+    reply[5] = keep_alive;
     // 1 for admin, and a room server marks a client with no permissions at all as guest (2)
     reply[6] = if perms & PERM_ROLE_MASK == PERM_ADMIN {
         1

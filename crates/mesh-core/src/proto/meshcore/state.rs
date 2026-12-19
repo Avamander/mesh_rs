@@ -1564,6 +1564,30 @@ impl State {
         self.posts.iter().find(|p| p.timestamp > since && &p.author != client)
     }
 
+    /// Number of retained posts after `client`'s sync cursor and not authored by `client`
+    #[must_use]
+    pub fn unsynced_count(&self, client: &[u8; 32]) -> u8 {
+        let Some(since) = self.sessions.iter().find(|s| &s.client == client).map(|s| s.sync_since) else {
+            return 0;
+        };
+        let n = self.posts.iter().filter(|p| p.timestamp > since && &p.author != client).count();
+        u8::try_from(n).unwrap_or(u8::MAX)
+    }
+
+    /// Apply a `KEEP_ALIVE` from a room member: move the sync cursor to `since` when nonzero, clear any in-flight
+    /// push with its failure count, and schedule a push of whatever the member has missed.
+    /// A zero `since` is absent or padding.
+    pub fn keep_alive_cursor(&mut self, client: &[u8; 32], since: u32, now: Instant) {
+        let Some(s) = self.session_mut(client) else {
+            return;
+        };
+        if since != 0 {
+            s.sync_since = since;
+        }
+        s.push = RoomPush::default();
+        self.next_push = Some(now.saturating_add(PUSH_NOTIFY_DELAY_MS));
+    }
+
     /// Start a client's room session at the cursor it supplied, clearing any push left in flight
     /// from a previous session and scheduling a push of whatever it has missed.
     pub fn set_room_cursor(&mut self, client: &[u8; 32], sync_since: u32, now: Instant) {
