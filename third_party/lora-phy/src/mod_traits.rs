@@ -134,4 +134,6 @@ pub trait RadioKind {
     /// `init_lora`.
     /// An error names the first reading that failed or differs.
     async fn check(&mut self, sync_word: u8) -> Result<(), ChipFault>;
+    /// Write the LoRa sync word without reinitializing the chip, for receiving frames of another network
+    async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError>;
 }
