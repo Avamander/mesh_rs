@@ -2,6 +2,7 @@
 
 pub mod addr_fmt;
 pub mod battery;
+pub mod bulk;
 pub mod charger;
 #[cfg(feature = "hwcrypto-cc310")]
 pub mod hwcrypto;

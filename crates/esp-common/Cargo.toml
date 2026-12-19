@@ -74,6 +74,10 @@ status-panel-room = ["status-panel"]
 login = ["firmware-common/login"]
 # The headless SX1262 repeater and room boot the Heltec V3 and V4 share
 headless-node = ["panic-stash"]
+# Raw I/Q captures through the ESP32-S3 Wi-Fi PHY for cellular broadcast time
+cell-time = ["esp32s3", "dep:esp-phy", "dep:embassy-sync", "firmware-common/cell-time"]
+# Cell captures into dump bank 2 above the CPU0 stack end, shortened to the stack room, in place of bank 1
+cell-bank2 = ["cell-time"]
 # Store access above 16 MiB on an ESP32-S3 with 32 MiB quad flash, through 4-byte SPI1 commands
 wide-flash = ["esp32s3", "dep:esp-rom-sys", "dep:embedded-storage"]
 

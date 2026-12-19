@@ -30,6 +30,8 @@ macro_rules! diag {
     ($($arg:tt)*) => {{}};
 }
 
+#[cfg(feature = "cell-time")]
+pub mod cell;
 pub mod clock;
 pub use clock::*;
 pub mod companion;

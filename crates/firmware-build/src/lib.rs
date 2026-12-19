@@ -129,6 +129,19 @@ pub fn esp_linker() {
     println!("cargo:rustc-link-arg=-Tlinkall.x");
 }
 
+/// Link `esp-common/ld/cell-bank2.x` into the ESP32-S3 images of a board crate built with its `cell-time` feature, so
+/// the link fails when the CPU0 stack end reaches into dump bank 2.
+/// Call it after [`esp_linker`].
+pub fn esp_cell_bank2() {
+    if env::var_os("CARGO_FEATURE_CELL_TIME").is_none() {
+        return;
+    }
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../esp-common/ld");
+    println!("cargo:rerun-if-changed={}", dir.join("cell-bank2.x").display());
+    println!("cargo:rustc-link-search={}", dir.display());
+    println!("cargo:rustc-link-arg=-Tcell-bank2.x");
+}
+
 /// Registered with the linker as its error-handling script and re-entered as one when a symbol goes
 /// missing, with the failure kind and the symbol as argv.
 /// Maps the undefined symbols that indicate
