@@ -263,6 +263,11 @@ pub fn wait_clock_changed_aid() -> impl Future<Output = ()> {
     CLOCK_CHANGED_AID.wait()
 }
 
+/// Drop a pending [`wait_clock_changed_aid`] wake, called before a receiver task seeds the current clock
+pub fn clear_clock_changed_aid() {
+    CLOCK_CHANGED_AID.reset();
+}
+
 /// Wait until a [`ClockSource::is_synced`] source sets the wall clock, for a board's external RTC writer
 pub fn wait_clock_synced() -> impl Future<Output = ()> {
     CLOCK_SYNCED.wait()
