@@ -1,5 +1,7 @@
 //! LoRa radio: the radio loop, chip support, calibration and diagnostics
 
+#[cfg(feature = "beacon")]
+pub mod beacon_rx;
 #[cfg(feature = "firmware-debug")]
 pub mod diag;
 pub mod freqcal;

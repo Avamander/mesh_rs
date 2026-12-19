@@ -193,6 +193,10 @@ where
     CTRL: OutputPin,
     WAIT: Wait,
 {
+    crate::radiodiag::set_reference(match module.tcxo_ctrl {
+        Some(_) => crate::radiodiag::Reference::Tcxo,
+        None => crate::radiodiag::Reference::Crystal,
+    });
     let iv = Iv {
         reset: pins.reset,
         dio1: pins.dio1,

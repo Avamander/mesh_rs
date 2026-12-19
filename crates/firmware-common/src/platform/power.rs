@@ -58,12 +58,14 @@ static GNSS_ONCE: AtomicBool = AtomicBool::new(false);
 static GNSS_ONCE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Set while this loop holds the receiver stopped between periodic acquisitions
 static GNSS_LOOP_STOPPED: AtomicBool = AtomicBool::new(false);
+/// Set while a clock calibration session keeps the receiver running in every mode
+static GNSS_CALIBRATION: AtomicBool = AtomicBool::new(false);
 /// Set while a switch on the case cuts the receiver's supply
 static GNSS_HW_OFF: AtomicBool = AtomicBool::new(false);
 /// The receiver's last solution, its fix dimensions (0, 2 or 3) above its satellites used
 static GNSS_SOLUTION: AtomicU32 = AtomicU32::new(0);
-/// Set while external power keeps the receiver running through SleepListen, which holds the MCU
-/// awake with it so the receiver's stream is still read.
+/// Set while external power or a calibration session keeps the receiver running through SleepListen, which holds the
+/// MCU awake with it so the receiver's stream is still read.
 static GNSS_SUPPLY_HOLD: AtomicBool = AtomicBool::new(false);
 /// The low-battery floor, as the last state-of-charge reading left it
 static SOC_FLOOR: AtomicU8 = AtomicU8::new(SocFloor::Clear.as_u8());
@@ -778,6 +780,14 @@ pub fn request_gnss_once() -> GnssOnce {
         WAKE.signal(());
     }
     state
+}
+
+/// Keep the receiver running for a clock calibration session, or release it to the cadence and SleepListen stops.
+/// A receiver disabled by the operator is not started.
+pub fn set_gnss_calibration(on: bool) {
+    if GNSS_CALIBRATION.swap(on, Ordering::Relaxed) != on {
+        WAKE.signal(());
+    }
 }
 
 /// Power source of the board
@@ -1514,10 +1524,12 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
     let interval = gnss_fix_interval_secs().map(|secs| Duration::from_secs(u64::from(secs.get())));
     let sleep_listen = mode == PowerMode::SleepListen;
     let supplied = power_source().on_external_power();
-    GNSS_SUPPLY_HOLD.store(sleep_listen && supplied && !gnss_user_off(), Ordering::Relaxed);
-    // An operator period runs the cadence in every mode and on any supply
+    let calibrating = GNSS_CALIBRATION.load(Ordering::Relaxed) && !gnss_user_off();
+    GNSS_SUPPLY_HOLD.store(sleep_listen && (supplied || calibrating) && !gnss_user_off(), Ordering::Relaxed);
+    // An operator period runs the cadence in every mode and on any supply.
+    // A calibration session suspends both, as external power suspends the SleepListen stops.
     let periodic = GNSS_PERIODIC.load(Ordering::Relaxed) && interval.is_some();
-    let engaged = periodic || (sleep_listen && !supplied);
+    let engaged = (periodic || (sleep_listen && !supplied)) && !calibrating;
     if GNSS_ONCE.swap(false, Ordering::Relaxed)
         && let Some(retry) = start_once(gnss, hold, now)
     {
@@ -1750,6 +1762,7 @@ pub(crate) fn reset_for_test() {
     GNSS_ONCE.store(false, Ordering::Relaxed);
     GNSS_ONCE_ACTIVE.store(false, Ordering::Relaxed);
     GNSS_LOOP_STOPPED.store(false, Ordering::Relaxed);
+    GNSS_CALIBRATION.store(false, Ordering::Relaxed);
     GNSS_HW_OFF.store(false, Ordering::Relaxed);
     GNSS_SOLUTION.store(0, Ordering::Relaxed);
     GNSS_SUPPLY_HOLD.store(false, Ordering::Relaxed);

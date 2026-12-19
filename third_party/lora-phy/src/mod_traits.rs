@@ -136,4 +136,24 @@ pub trait RadioKind {
     async fn check(&mut self, sync_word: u8) -> Result<(), ChipFault>;
     /// Write the LoRa sync word without reinitializing the chip, for receiving frames of another network
     async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError>;
+
+    /// Configure an FSK capture at `frequency_in_hz` and receive continuously
+    async fn fsk_capture_start(&mut self, _frequency_in_hz: u32, _params: &FskCapture) -> Result<(), RadioError> {
+        Err(RadioError::FskUnsupported)
+    }
+
+    /// Read and clear the IRQ flags after an IRQ, returning the capture when one completed
+    async fn fsk_capture_read(&mut self, _out: &mut [u8]) -> Result<Option<FskFrame>, RadioError> {
+        Err(RadioError::FskUnsupported)
+    }
+
+    /// Receiver counters of the running capture
+    async fn fsk_capture_stats(&mut self) -> Result<FskStats, RadioError> {
+        Err(RadioError::FskUnsupported)
+    }
+
+    /// Return the chip to LoRa with `sync_word` after a capture
+    async fn fsk_capture_end(&mut self, _sync_word: u8) -> Result<(), RadioError> {
+        Err(RadioError::FskUnsupported)
+    }
 }

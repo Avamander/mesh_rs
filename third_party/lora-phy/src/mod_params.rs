@@ -33,6 +33,53 @@ pub enum RadioError {
     CadTimeout,
     DutyCycleUnsupported,
     RngUnsupported,
+    FskUnsupported,
+}
+
+/// Fixed-length (G)FSK capture after a syncword, with the packet handler CRC and whitening off
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+pub struct FskCapture {
+    /// Bit rate in bit/s
+    pub bitrate: u32,
+    /// Gaussian filter bandwidth-time product in tenths, 0 for no filter
+    pub bt_tenths: u8,
+    /// Smallest receiver bandwidth accepted, in Hz
+    pub rx_bw_hz: u32,
+    /// Frequency deviation in Hz
+    pub fdev_hz: u32,
+    /// Syncword in its `sync_bits` least significant bits, matched MSB first
+    pub sync: u64,
+    /// Syncword length, 1 to 64 bits
+    pub sync_bits: u8,
+    /// Capture length after the syncword in bytes
+    pub length: u16,
+}
+
+/// One FSK capture read from the chip
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+pub struct FskFrame {
+    /// RSSI at the syncword in dBm
+    pub rssi_sync: i16,
+    /// RSSI averaged over the capture in dBm
+    pub rssi_avg: i16,
+    /// Bytes read into the buffer
+    pub len: usize,
+}
+
+/// Receiver counters since the capture started
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+pub struct FskStats {
+    /// Captures completed
+    pub received: u16,
+    /// Syncword matches
+    pub sync_ok: u16,
+    /// Syncword detections that failed the match
+    pub sync_fail: u16,
+    /// Captures with a length error
+    pub len_error: u16,
 }
 
 /// A chip check reading that failed or differs from the value the setup configured

@@ -203,6 +203,32 @@ where
         self.use_sync_word(self.sync_word).await
     }
 
+    /// Configure an FSK capture and receive continuously, for chips that support one.
+    /// The next modem preparation recalibrates the image, and [`LoRa::fsk_capture_end`] returns the chip to LoRa.
+    pub async fn fsk_capture_start(&mut self, frequency_in_hz: u32, params: &FskCapture) -> Result<(), RadioError> {
+        self.radio_kind.ensure_ready(self.radio_mode).await?;
+        self.radio_mode = RadioMode::Standby;
+        self.calibrate_image = true;
+        self.radio_kind.fsk_capture_start(frequency_in_hz, params).await
+    }
+
+    /// Read and clear the IRQ flags after [`LoRa::wait_for_irq`], returning the capture when one completed
+    pub async fn fsk_capture_read(&mut self, out: &mut [u8]) -> Result<Option<FskFrame>, RadioError> {
+        self.radio_kind.fsk_capture_read(out).await
+    }
+
+    /// Receiver counters of the running FSK capture
+    pub async fn fsk_capture_stats(&mut self) -> Result<FskStats, RadioError> {
+        self.radio_kind.fsk_capture_stats().await
+    }
+
+    /// Return the chip to LoRa with the configured sync word
+    pub async fn fsk_capture_end(&mut self) -> Result<(), RadioError> {
+        self.radio_mode = RadioMode::Standby;
+        self.calibrate_image = true;
+        self.radio_kind.fsk_capture_end(self.sync_word).await
+    }
+
     /// Place the LoRa physical layer in standby mode
     pub async fn enter_standby(&mut self) -> Result<(), RadioError> {
         self.radio_kind.set_standby().await

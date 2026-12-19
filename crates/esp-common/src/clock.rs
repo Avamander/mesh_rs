@@ -11,7 +11,7 @@
 use esp_hal::rtc_cntl::{SocResetReason, reset_reason};
 use esp_hal::system::Cpu;
 use firmware_common::clock_persist::{self, BootFacts, RefreshSource};
-use firmware_common::wall_clock::{Checkpoint, LEN};
+use firmware_common::wall_clock::{Checkpoint, LEN, RATE_LEN};
 use mesh_core::reset::ResetCause;
 
 /// Map the SoC reset reason for CPU 0 to [`ResetCause`]
@@ -100,6 +100,28 @@ fn checkpoint_epoch(epoch: u32) {
     }
 }
 
+/// Persistent rate estimate of the uptime timebase in `rtc_fast` RAM, validated by its magic and check byte
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut RATE_RECORD: RateRecord = RateRecord { bytes: [0; RATE_LEN] };
+
+#[repr(C, align(4))]
+struct RateRecord {
+    bytes: [u8; RATE_LEN],
+}
+
+// SAFETY: `RateRecord` contains only a byte array valid for any bit pattern
+unsafe impl esp_hal::Persistable for RateRecord {}
+
+fn load_rate() -> [u8; RATE_LEN] {
+    // SAFETY: read once at boot on a single core before any tasks are spawned
+    unsafe { core::ptr::read_volatile(&raw const RATE_RECORD.bytes) }
+}
+
+fn save_rate(bytes: &[u8; RATE_LEN]) {
+    // SAFETY: single-core access to the persistent `rtc_fast` record
+    unsafe { core::ptr::write_volatile(&raw mut RATE_RECORD.bytes, *bytes) };
+}
+
 /// Restore the wall clock from `rtc_fast` memory at boot and write the updated boot record
 #[cfg(feature = "esp32")]
 pub fn restore(build_epoch: u32) -> BootFacts {
@@ -109,6 +131,7 @@ pub fn restore(build_epoch: u32) -> BootFacts {
 
     let facts = clock_persist::restore(load_record(), build_epoch);
     save_record(&facts.plant);
+    clock_persist::restore_rate(&load_rate(), save_rate);
 
     defmt::info!(
         "clock: {=str} ({=str}), warm boots {=u16}",
@@ -160,6 +183,8 @@ fn timer_epoch(rtc: &esp_hal::rtc_cntl::Rtc<'_>) -> u32 {
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub fn restore(rtc: &esp_hal::rtc_cntl::Rtc<'_>, build_epoch: u32) -> BootFacts {
     firmware_common::power::note_reset_cause(reset_cause());
+    // `esp_hal::time::Instant`, read by the embassy time driver, is a SYSTIMER count
+    firmware_common::wall_clock::note_timebase(firmware_common::wall_clock::Timebase::EspSystimerXtal);
     // Register the hardware RNG before any task starts
     crate::random::install();
 
@@ -170,6 +195,8 @@ pub fn restore(rtc: &esp_hal::rtc_cntl::Rtc<'_>, build_epoch: u32) -> BootFacts 
     let facts = clock_persist::restore(loaded, build_epoch);
     WARM_BOOTS.store(facts.warm_boots, core::sync::atomic::Ordering::Relaxed);
     save_record(&facts.plant);
+    clock_persist::restore_rate(&load_rate(), save_rate);
+    clock_persist::set_temperature_reader(crate::tsens::die_temperature_c);
 
     defmt::info!(
         "clock: {=str} ({=str}), warm boots {=u16}",

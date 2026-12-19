@@ -522,6 +522,8 @@ pub fn parse(line: &str) -> AdminCommand {
         "contact.timesource" => parse_contact_timesource(rest.trim_ascii()),
         "clock" => match rest.trim_ascii() {
             "sync" => AdminCommand::SyncClock,
+            // Intentional divergence: upstream replies with the time to any `clock` line, and these reach the console
+            "rate" | "calibrate" | "beacon" | "beacon on" | "beacon off" => AdminCommand::Unknown,
             _ => AdminCommand::GetClock,
         },
         "time" => parse_u32(rest.trim_ascii()).map_or(AdminCommand::Unknown, AdminCommand::SetClock),

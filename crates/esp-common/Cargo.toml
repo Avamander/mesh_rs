@@ -49,6 +49,7 @@ esp32p4 = [
     "dep:embassy-sync",
     "dep:static_cell",
     "dep:nb",
+    "dep:esp32p4",
 ]
 
 hwcrypto = []
@@ -99,6 +100,8 @@ esp-rtos = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d538
 esp-backtrace = { optional = true, git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt"] }
 
 esp-storage = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["embedded-storage", "defmt"] }
+# The PAC of the esp-hal revision, for LP_TSENS, which esp-hal does not expose
+esp32p4 = { version = "0.4", optional = true, features = ["critical-section"], git = "https://github.com/esp-rs/esp-pacs.git", rev = "33d9b66" }
 esp-rom-sys = { optional = true, git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1" }
 embedded-storage = { version = "0.3", optional = true }
 

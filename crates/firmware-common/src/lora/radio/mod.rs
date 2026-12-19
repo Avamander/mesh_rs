@@ -616,7 +616,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         }
 
         // A hook that took the chip left it off the mesh's channel, so this pass serves no traffic
-        if primary && RS::AVAILABLE && hooks.sweep(&mut state.lora, &mut rssi).await {
+        if primary && RS::AVAILABLE && hooks.sweep(&mut state.lora, &mut rssi, &mut freq_error).await {
             continue;
         }
 
@@ -2027,6 +2027,12 @@ static SETTLED_CAL: embassy_sync::blocking_mutex::Mutex<
 /// Install what the boot restore read, once, before the radio loop starts
 pub fn restore_freqcal(record: Option<crate::records::FreqCalRecord>) {
     SETTLED_CAL.lock(|cell| cell.set(record.map(|r| (r.base_hz, r.applied_hz))));
+}
+
+/// Settled carrier as `(base_hz, applied_hz)`, the offset in Hz applied on the carrier `base_hz`
+#[must_use]
+pub fn settled_freqcal() -> Option<(u32, i32)> {
+    SETTLED_CAL.lock(core::cell::Cell::get)
 }
 
 /// A calibration for `base_hz`, starting from a stored offset where one was measured on this same carrier.
