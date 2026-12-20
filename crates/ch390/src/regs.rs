@@ -40,6 +40,11 @@ pub const PAR: u8 = 0x10;
 /// Multicast address hash table registers (8 bytes, `0x16..=0x1D`, bit 63 enables broadcast)
 pub const MAR: u8 = 0x16;
 
+/// General purpose register, whose bit 0 PHYPD is set by power-on reset
+pub const GPR: u8 = 0x1F;
+/// PHY power-down: `1` keeps the PHY in sleep mode, `0` powers it up
+pub const GPR_PHYPD: u8 = 1 << 0;
+
 /// Vendor ID low byte (followed by VIDH, PIDL, PIDH, and CHIPR)
 pub const VIDL: u8 = 0x28;
 /// Expected CH390 product ID (`0x9151`)

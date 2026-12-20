@@ -151,6 +151,8 @@ fn init_write_order() {
     assert_eq!(d.spi.wrote_reg(regs::RCR), Some(regs::RCR_DIS_CRC | regs::RCR_RXEN));
 
     let pos = |reg: u8| writes.iter().position(|(r, _)| *r == reg).expect("written");
+    assert_eq!(d.spi.wrote_reg(regs::GPR).map(|v| v & regs::GPR_PHYPD), Some(0), "PHY powered up");
+    assert!(pos(regs::GPR) < pos(regs::RCR), "PHY powered up before receiver");
     assert!(pos(regs::PAR) < pos(regs::RCR), "address before receiver");
     assert!(pos(regs::IMR) < pos(regs::RCR), "interrupts before receiver");
     assert!(
