@@ -138,6 +138,11 @@ impl<SPI: SpiDevice, D: DelayNs> Ch390<SPI, D> {
             });
         }
 
+        // Power up the PHY, which power-on reset leaves in sleep mode, and allow the 100 µs
+        // required by the datasheet before the next access (CH390DS1 5.19).
+        self.write_reg(regs::GPR, 0).await?;
+        self.delay.delay_ms(1).await;
+
         self.write_reg(regs::MLEDCR, regs::MLEDCR_MODE1).await?;
         self.write_reg(
             regs::INTCR,
