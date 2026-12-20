@@ -157,7 +157,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         )
         .await
         {
-            Ok((sched, rssi, version)) => {
+            Ok(radio::Bringup::Radio(sched, rssi, version)) => {
                 info!(
                     "lr1110 hw {=u8:#04x} fw {=u8}.{=u8}",
                     version.hw_version(),
@@ -178,6 +178,16 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
                     .expect("spawn radio"),
                 );
                 firmware_common::engine::attach_radio_ctrl(headless.radio_ctrl_sender());
+            }
+            // The node runs without a radio until the service boot reboots
+            #[cfg(feature = "radio-update")]
+            Ok(radio::Bringup::Service { dev, version, request }) => {
+                info!(
+                    "lr1110 hw {=u8:#04x} fw {=u16:#06x}",
+                    version.hw_version(),
+                    version.fw(),
+                );
+                spawner.spawn(radio::service_task(dev, version, request).expect("spawn radio service"));
             }
             Err(err) => defmt::error!("LR1110 initialization failed: {}", err),
         }

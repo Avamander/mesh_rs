@@ -1,4 +1,4 @@
-//! Retained wall-clock, clock-rate and panic records in uninitialized RAM.
+//! Retained wall-clock, clock-rate, panic and radio service records in uninitialized RAM.
 //!
 //! The records occupy pinned `.retained` sections that startup code does not zero, so they survive
 //! resets other than power loss.
@@ -64,6 +64,37 @@ pub(crate) fn load_rate() -> [u8; RATE_LEN] {
 pub(crate) fn save_rate(bytes: &[u8; RATE_LEN]) {
     // SAFETY: as above
     unsafe { core::ptr::write_volatile(&raw mut RATE.bytes, *bytes) };
+}
+
+#[cfg(feature = "radio-update")]
+pub(crate) use radio::{load_radio, save_radio};
+
+#[cfg(feature = "radio-update")]
+mod radio {
+    use firmware_common::lora::radio_service::RECORD_LEN;
+
+    /// LR11xx radio service request and outcome, validated by its magic and check byte
+    #[used]
+    #[unsafe(link_section = ".retained.radio")]
+    static mut RADIO: RadioRecord = RadioRecord { bytes: [0; RECORD_LEN] };
+
+    #[repr(C, align(4))]
+    struct RadioRecord {
+        bytes: [u8; RECORD_LEN],
+    }
+
+    /// Read the retained radio service record
+    #[must_use]
+    pub(crate) fn load_radio() -> [u8; RECORD_LEN] {
+        // SAFETY: single-core, and this static is the sole owner of the region
+        unsafe { core::ptr::read_volatile(&raw const RADIO.bytes) }
+    }
+
+    /// Write the retained radio service record
+    pub(crate) fn save_radio(bytes: &[u8; RECORD_LEN]) {
+        // SAFETY: as above
+        unsafe { core::ptr::write_volatile(&raw mut RADIO.bytes, *bytes) };
+    }
 }
 
 #[cfg(feature = "panic-stash")]

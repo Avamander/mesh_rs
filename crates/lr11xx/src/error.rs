@@ -16,6 +16,8 @@ pub enum Error {
     Busy(digital::ErrorKind),
     #[error("Value error")]
     Value,
+    #[error("BUSY stayed high past the time limit")]
+    Timeout,
 }
 
 impl defmt::Format for Error {
@@ -27,6 +29,7 @@ impl defmt::Format for Error {
             Self::Spi(_kind) => defmt::write!(fmt, "Spi"),
             Self::Busy(_kind) => defmt::write!(fmt, "Busy"),
             Self::Value => defmt::write!(fmt, "Value"),
+            Self::Timeout => defmt::write!(fmt, "Timeout"),
         }
     }
 }

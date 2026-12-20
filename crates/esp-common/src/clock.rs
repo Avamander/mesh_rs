@@ -11,6 +11,8 @@
 use esp_hal::rtc_cntl::{SocResetReason, reset_reason};
 use esp_hal::system::Cpu;
 use firmware_common::clock_persist::{self, BootFacts, RefreshSource};
+#[cfg(feature = "radio-update")]
+use firmware_common::lora::radio_service::RECORD_LEN as RADIO_LEN;
 use firmware_common::wall_clock::{Checkpoint, LEN, RATE_LEN};
 use mesh_core::reset::ResetCause;
 
@@ -122,6 +124,33 @@ fn save_rate(bytes: &[u8; RATE_LEN]) {
     unsafe { core::ptr::write_volatile(&raw mut RATE_RECORD.bytes, *bytes) };
 }
 
+/// Persistent LR11xx radio service request and outcome in `rtc_fast` RAM, validated by its magic and check byte
+#[cfg(feature = "radio-update")]
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut RADIO_RECORD: RadioRecord = RadioRecord { bytes: [0; RADIO_LEN] };
+
+#[cfg(feature = "radio-update")]
+#[repr(C, align(4))]
+struct RadioRecord {
+    bytes: [u8; RADIO_LEN],
+}
+
+// SAFETY: `RadioRecord` contains only a byte array valid for any bit pattern
+#[cfg(feature = "radio-update")]
+unsafe impl esp_hal::Persistable for RadioRecord {}
+
+#[cfg(feature = "radio-update")]
+fn load_radio() -> [u8; RADIO_LEN] {
+    // SAFETY: single-core access to the persistent `rtc_fast` record
+    unsafe { core::ptr::read_volatile(&raw const RADIO_RECORD.bytes) }
+}
+
+#[cfg(feature = "radio-update")]
+fn save_radio(bytes: &[u8; RADIO_LEN]) {
+    // SAFETY: single-core access to the persistent `rtc_fast` record
+    unsafe { core::ptr::write_volatile(&raw mut RADIO_RECORD.bytes, *bytes) };
+}
+
 /// Restore the wall clock from `rtc_fast` memory at boot and write the updated boot record
 #[cfg(feature = "esp32")]
 pub fn restore(build_epoch: u32) -> BootFacts {
@@ -132,6 +161,8 @@ pub fn restore(build_epoch: u32) -> BootFacts {
     let facts = clock_persist::restore(load_record(), build_epoch);
     save_record(&facts.plant);
     clock_persist::restore_rate(&load_rate(), save_rate);
+    #[cfg(feature = "radio-update")]
+    firmware_common::lora::radio_service::install(load_radio, save_radio);
 
     defmt::info!(
         "clock: {=str} ({=str}), warm boots {=u16}",
@@ -196,6 +227,8 @@ pub fn restore(rtc: &esp_hal::rtc_cntl::Rtc<'_>, build_epoch: u32) -> BootFacts 
     WARM_BOOTS.store(facts.warm_boots, core::sync::atomic::Ordering::Relaxed);
     save_record(&facts.plant);
     clock_persist::restore_rate(&load_rate(), save_rate);
+    #[cfg(feature = "radio-update")]
+    firmware_common::lora::radio_service::install(load_radio, save_radio);
     clock_persist::set_temperature_reader(crate::tsens::die_temperature_c);
 
     defmt::info!(

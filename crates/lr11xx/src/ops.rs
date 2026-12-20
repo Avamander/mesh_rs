@@ -409,6 +409,14 @@ pub struct Version {
     hw_version: u8,
 }
 
+impl Version {
+    /// Firmware version as FW Major in the high byte and FW Minor in the low byte, the bootloader version in
+    /// bootloader mode.
+    pub fn fw(&self) -> u16 {
+        u16::from_be_bytes([self.fw_major(), self.fw_minor()])
+    }
+}
+
 #[bitfield(u32, debug, default = 0)]
 pub struct Interrupt {
     /// Packet transmission completed

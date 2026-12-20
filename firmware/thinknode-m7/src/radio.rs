@@ -45,8 +45,15 @@ fn module() -> Module {
     }
 }
 
-/// Build the scheduler state and the carrier-sense reader, and return the chip version for the
-/// caller to log.
+/// Bring-up result over the LR1110 lines
+pub type Bringup = shared::Bringup<board::SpiDev, Input<'static>, Input<'static>>;
+
+/// LR1110 driver of a radio service boot
+#[cfg(feature = "radio-update")]
+pub type ServiceDev = lr11xx::Lr11xx<shared::RadioSpi<board::SpiDev>, Input<'static>>;
+
+/// Build the scheduler state and the carrier-sense reader, or open the chip for a radio service boot, and return
+/// the chip version for the caller to log.
 pub async fn build_radio(
     spi: board::SpiDev,
     reset: Output<'static>,
@@ -55,17 +62,29 @@ pub async fn build_radio(
     cfg: &BoardConfig,
     preset: RadioConfig,
     jitter_seed: u64,
-) -> Result<(Sched, Rssi, ops::Version), RadioError> {
-    shared::build(
-        RADIO_SPI.init(Mutex::new(spi)),
-        RESET_PIN.init(reset),
-        busy,
-        irq,
-        module(),
-        preset,
-        cfg,
-        jitter_seed,
-        esp_common::census::heap_stats,
-    )
-    .await
+) -> Result<Bringup, RadioError> {
+    let spi = RADIO_SPI.init(Mutex::new(spi));
+    let reset = RESET_PIN.init(reset);
+    let heap_stats = esp_common::census::heap_stats;
+    #[cfg(feature = "radio-update")]
+    {
+        shared::build_or_service(spi, reset, busy, irq, module(), preset, cfg, jitter_seed, heap_stats).await
+    }
+    #[cfg(not(feature = "radio-update"))]
+    {
+        shared::build(spi, reset, busy, irq, module(), preset, cfg, jitter_seed, heap_stats)
+            .await
+            .map(|(sched, rssi, version)| Bringup::Radio(sched, rssi, version))
+    }
+}
+
+/// Radio service boot with images from the resource server
+#[cfg(feature = "radio-update")]
+#[embassy_executor::task]
+pub async fn service_task(
+    dev: ServiceDev,
+    version: ops::Version,
+    request: Option<firmware_common::lora::radio_service::Request>,
+) {
+    firmware_common::lora::radio_service::serve(dev, version, request, true).await
 }

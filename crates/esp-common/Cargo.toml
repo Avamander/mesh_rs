@@ -63,6 +63,8 @@ wifi = ["net", "dep:esp-radio", "dep:esp-phy", "esp-radio/wifi", "esp-rtos/esp-r
 # Time from 802.11 Time Advertisement elements, received by a promiscuous channel sweep
 wifi-time = ["wifi", "esp-radio/sniffer", "firmware-common/wifi-time"]
 panic-stash = []
+# The LR11xx radio service record in `rtc_fast` RAM, for a board with radio firmware updates
+radio-update = ["firmware-common/radio-update"]
 status-panel = [
     "firmware-common/status-panel",
     "firmware-common/net",

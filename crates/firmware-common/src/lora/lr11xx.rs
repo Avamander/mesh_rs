@@ -71,7 +71,7 @@ pub async fn hard_reset<O: OutputPin, B: InputPin>(reset: &mut O, busy: &mut B) 
 pub async fn build<S, O, B, I>(
     spi: &'static Mutex<CriticalSectionRawMutex, S>,
     reset: &mut O,
-    mut busy: B,
+    busy: B,
     irq: I,
     module: Module,
     // Modulation preset, overlaid with persisted params
@@ -86,13 +86,45 @@ where
     B: InputPin + Wait,
     I: Wait,
 {
+    let dev = start(spi, reset, busy).await?;
+    finish(dev, irq, module, preset, cfg, jitter_seed, heap_stats).await
+}
+
+/// Reset the chip and open the driver
+async fn start<S, O, B>(
+    spi: &'static Mutex<CriticalSectionRawMutex, S>,
+    reset: &mut O,
+    mut busy: B,
+) -> Result<Lr11xx<RadioSpi<S>, B>, RadioError>
+where
+    S: SpiDevice + 'static,
+    O: OutputPin,
+    B: InputPin + Wait,
+{
     if !hard_reset(reset, &mut busy).await {
         return Err(RadioError::Reset);
     }
     // Every `Module` drives a TCXO on VTCXO
     crate::radiodiag::set_reference(crate::radiodiag::Reference::Tcxo);
-    let spi = SharedSpiDev::new(spi);
-    let dev = Lr11xx::new(spi, busy).await?;
+    Ok(Lr11xx::new(SharedSpiDev::new(spi), busy).await?)
+}
+
+/// Configure the opened chip and build the scheduler state
+#[allow(clippy::too_many_arguments, reason = "the board's lines, front end and radio settings")]
+async fn finish<S, B, I>(
+    dev: Lr11xx<RadioSpi<S>, B>,
+    irq: I,
+    module: Module,
+    preset: RadioConfig,
+    cfg: &BoardConfig,
+    jitter_seed: u64,
+    heap_stats: fn() -> (usize, usize),
+) -> Result<(Sched<S, B, I>, Rssi, ops::Version), RadioError>
+where
+    S: SpiDevice + 'static,
+    B: InputPin + Wait,
+    I: Wait,
+{
     let mut radio = Lr11xxRadio::new(dev, irq, module.config(cfg.sniff_wake_us));
     let version = radio.dev.version().await?;
     // `false` picks the private-network syncword
@@ -109,4 +141,51 @@ where
     )
     .await?;
     Ok((sched, DriverRssi, version))
+}
+
+/// Bring-up result, with the service boot variant on a board with radio firmware updates
+pub enum Bringup<S: SpiDevice + 'static, B: InputPin + Wait, I: Wait> {
+    /// The chip is configured, so the board starts the radio task
+    Radio(Sched<S, B, I>, Rssi, ops::Version),
+    /// A radio service boot, so the board runs [`crate::lora::radio_service::serve`] instead of the radio task
+    #[cfg(feature = "radio-update")]
+    Service {
+        dev: Lr11xx<RadioSpi<S>, B>,
+        version: ops::Version,
+        request: Option<crate::lora::radio_service::Request>,
+    },
+}
+
+/// [`build`] for a board with radio firmware updates, returning the opened chip instead of configuring it when the
+/// retained service request is set or the chip is in the bootloader.
+/// Takes the service request, so call it once per boot after [`crate::lora::radio_service::install`].
+#[cfg(feature = "radio-update")]
+#[allow(clippy::too_many_arguments, reason = "the board's lines, front end and radio settings")]
+pub async fn build_or_service<S, O, B, I>(
+    spi: &'static Mutex<CriticalSectionRawMutex, S>,
+    reset: &mut O,
+    busy: B,
+    irq: I,
+    module: Module,
+    preset: RadioConfig,
+    cfg: &BoardConfig,
+    jitter_seed: u64,
+    heap_stats: fn() -> (usize, usize),
+) -> Result<Bringup<S, B, I>, RadioError>
+where
+    S: SpiDevice + 'static,
+    O: OutputPin,
+    B: InputPin + Wait,
+    I: Wait,
+{
+    let request = crate::lora::radio_service::take_request();
+    crate::lora::radio_service::log_outcome();
+    let mut dev = start(spi, reset, busy).await?;
+    let version = dev.version().await?;
+    crate::lora::radio_service::set_radio_version(version);
+    if request.is_some() || version.use_case() == Ok(ops::UseCase::Bootloader) {
+        return Ok(Bringup::Service { dev, version, request });
+    }
+    let (sched, rssi, version) = finish(dev, irq, module, preset, cfg, jitter_seed, heap_stats).await?;
+    Ok(Bringup::Radio(sched, rssi, version))
 }

@@ -17,6 +17,10 @@ pub use device::*;
 
 mod system;
 
+pub mod bootloader;
+
+pub mod update;
+
 mod radio;
 
 mod lora;
