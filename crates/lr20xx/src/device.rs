@@ -92,7 +92,7 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
     }
 
     pub(crate) async fn load_patch(&mut self) -> Result<(), RadioError> {
-        const IMAGE: &[u8; 560 * 4] = include_bytes!("../vendor/lr2021-pram.bin");
+        const IMAGE: &[u8; 563 * 4] = include_bytes!("../vendor/lr2021-pram.bin");
         const BLOCK_BYTES: usize = 32 * 4;
         // GetVersion distinguishes the LR2021 ROM from the other LR20xx parts
         if self.version().await? != (1, 0x18) {
