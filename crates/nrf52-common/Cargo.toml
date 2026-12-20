@@ -12,6 +12,8 @@ test = false
 
 [features]
 panic-stash = []
+# The LR11xx radio service record in retained RAM, for a board with radio firmware updates
+radio-update = ["firmware-common/radio-update"]
 softdevice = ["dep:nrf-softdevice"]
 boot-markers = []
 sx1262 = ["dep:lora-phy", "dep:embedded-hal-bus"]

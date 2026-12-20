@@ -558,7 +558,8 @@ impl ConsoleCommand {
             b"storage" => Some(Self::StorageStatus),
             b"config" => Some(Self::Config),
             b"battery" => Some(Self::Battery),
-            b"radio" => Some(Self::Radio),
+            // A `radio` line with a subcommand is left to the vendor hook
+            b"radio" if second.is_none() => Some(Self::Radio),
             b"cad" => Some(Self::Cad),
             b"identify" | b"board" => Some(Self::Identify),
             b"dfu" => Some(Self::Dfu),

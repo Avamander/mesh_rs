@@ -103,6 +103,8 @@ pub(crate) fn restore(build_epoch: u32) -> BootFacts {
     WARM_BOOTS.store(facts.warm_boots, Ordering::Relaxed);
     retained::save(&facts.plant);
     clock_persist::restore_rate(&retained::load_rate(), retained::save_rate);
+    #[cfg(feature = "radio-update")]
+    firmware_common::lora::radio_service::install(retained::load_radio, retained::save_radio);
     clock_persist::set_temperature_reader(die_temperature_c);
     facts
 }

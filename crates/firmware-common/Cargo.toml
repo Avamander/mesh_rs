@@ -47,6 +47,8 @@ wifi-time = ["net"]
 
 # Shared LR11xx radio bring-up
 lr11xx = ["dep:lr11xx"]
+# LR11xx program memory updates in a radio service boot
+radio-update = ["lr11xx"]
 # Shared LR20xx chip readers
 lr20xx = ["dep:lr20xx"]
 

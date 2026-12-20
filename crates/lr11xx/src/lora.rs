@@ -28,6 +28,7 @@ impl From<Error> for lora_phy::mod_params::RadioError {
             Error::Spi(_kind) => Self::SPI,
             Error::Busy(_kind) => Self::Busy,
             Error::Value => Self::OpError(0xfd),
+            Error::Timeout => Self::Busy,
         }
     }
 }

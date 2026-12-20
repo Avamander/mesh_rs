@@ -85,12 +85,12 @@ pub fn mapped_range() -> Option<(usize, usize)> {
 }
 
 /// Reserve `capacity` elements of `T` in the mapped PSRAM region, as an otherwise ordinary (empty) `Vec`, or `None`
-/// where the region has no room.
+/// where no PSRAM is mapped or the region has no room.
 ///
 /// The allocation still comes from the global allocator (`esp_alloc::HEAP`), just requested with the `External`
 /// capability instead of left unfiltered, so the `Vec` frees normally through the same allocator and downstream code is
 /// independent of its placement.
-#[cfg(feature = "psram")]
+/// Available without the `psram` feature for a transfer buffer on a board that maps PSRAM as heap overflow only.
 #[must_use]
 pub fn external_vec<T>(capacity: usize) -> Option<alloc::vec::Vec<T>> {
     vec_with_caps(MemoryCapability::External.into(), capacity)
