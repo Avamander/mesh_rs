@@ -1,7 +1,7 @@
 #![no_std]
 //! Airtime-based repeater Quality of Service: signed hierarchical token buckets, CBQ priority
 //! borrowing, ambient channel-utilization throttling, heavy-hitter flood fairness, and optional
-//! CAD-slotted Sift pacing.
+//! adaptive contention pacing.
 
 extern crate alloc;
 
@@ -15,7 +15,7 @@ pub mod snapshot;
 pub use defaults::{DEFAULT_CLASSES, PROFILE_VERSION};
 pub use heavy::{HEAVY_SLOTS, HeavySlot};
 pub use htb::{ClassStats, Decision, QosEngine};
-pub use pacing::pacing_delay_ms;
+pub use pacing::{PacingLoop, lbt_post_rx_delay_ms, pacing_delay_ms, post_budget_jitter_ms};
 pub use snapshot::{ClassSnapshot, QosSnapshot};
 
 /// Number of relay traffic classes
@@ -289,7 +289,7 @@ impl QosFlags {
     pub const ADMISSION: u8 = 1 << 0;
     /// Class-aware `TxQueue`, preemption, hop-ordered flood ties, ADRR, and stale-TTL expiry
     pub const SCHEDULER: u8 = 1 << 1;
-    /// EDCA `AIFS` and CAD-slotted Sift adaptive contention pacing (default off)
+    /// EDCA uniform adaptive contention pacing with closed-loop LBT/CRC AIMD (default off)
     pub const PACING: u8 = 1 << 2;
     /// Five-minute EWMA per-flow heavy-hitter dampener for `fint`, `fadv`, and `bulk`
     pub const FAIRNESS: u8 = 1 << 3;
@@ -365,7 +365,7 @@ impl QosRadioConfig {
         matches!(self.mode, QosMode::On) && self.flags.contains(QosFlags::SCHEDULER)
     }
 
-    /// True when adaptive EDCA/Sift contention pacing is active
+    /// True when adaptive contention pacing is active
     #[must_use]
     pub const fn pacing_active(self) -> bool {
         matches!(self.mode, QosMode::On) && self.flags.contains(QosFlags::PACING)

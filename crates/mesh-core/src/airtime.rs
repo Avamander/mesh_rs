@@ -272,6 +272,36 @@ impl AirtimeWindow {
         self.total_us
     }
 
+    /// Earliest instant at or after `now` when `airtime_us` fits within `max_airtime_us`, or `None` if it exceeds the
+    /// cap.
+    pub fn next_available_ms(&mut self, airtime_us: u32, max_airtime_us: u64, now: Instant) -> Option<Instant> {
+        self.prune(now);
+        let air = u64::from(airtime_us);
+        if air > max_airtime_us {
+            return None;
+        }
+        if self.total_us.saturating_add(air) <= max_airtime_us {
+            return Some(now);
+        }
+        let need_to_free = self.total_us.saturating_add(air) - max_airtime_us;
+        let mut freed = 0u64;
+        for &(ts, entry_us) in &self.history {
+            freed = freed.saturating_add(u64::from(entry_us));
+            if freed >= need_to_free {
+                return Some(ts.saturating_add(self.window_ms));
+            }
+        }
+        None
+    }
+
+    /// Earliest instant at or after `now` when the rolling window becomes empty
+    pub fn next_empty_ms(&mut self, now: Instant) -> Instant {
+        self.prune(now);
+        self.history
+            .back()
+            .map_or(now, |&(ts, _)| ts.saturating_add(self.window_ms))
+    }
+
     fn prune(&mut self, now: Instant) {
         while let Some(&(ts, airtime)) = self.history.front() {
             if now.saturating_sub(ts) >= self.window_ms {
@@ -466,6 +496,30 @@ mod tests {
             10_000,
             "the stale older entry ages out despite arriving last"
         );
+    }
+
+    #[test]
+    fn next_available_ms_empty_and_fits() {
+        let mut w = AirtimeWindow::new(60_000);
+        assert_eq!(w.next_available_ms(400_000, 600_000, 10_000), Some(10_000));
+        w.record(200_000, 1_000);
+        assert_eq!(w.next_available_ms(400_000, 600_000, 10_000), Some(10_000));
+    }
+
+    #[test]
+    fn next_available_ms_waits_for_oldest_expiry() {
+        let mut w = AirtimeWindow::new(60_000);
+        w.record(400_000, 1_000);
+        w.record(200_000, 5_000);
+        assert_eq!(w.next_available_ms(300_000, 600_000, 10_000), Some(61_000));
+        assert_eq!(w.next_available_ms(500_000, 600_000, 10_000), Some(65_000));
+        assert_eq!(w.next_empty_ms(10_000), 65_000);
+    }
+
+    #[test]
+    fn next_available_ms_impossible_returns_none() {
+        let mut w = AirtimeWindow::new(60_000);
+        assert_eq!(w.next_available_ms(600_001, 600_000, 10_000), None);
     }
 
     #[test]
