@@ -119,6 +119,12 @@ impl LbtGate {
         LbtDecision::Recover
     }
 
+    /// Clear the force clock and recovery state after a clean overheard reception
+    pub fn clear_busy_clock(&mut self) {
+        self.busy_since_ms = None;
+        self.recovered = false;
+    }
+
     /// Drop every observation and the force clock: the channel this evidence described is gone
     pub fn reset(&mut self) {
         *self = LbtGate::new();
@@ -260,14 +266,13 @@ impl AmbientCad {
 
     /// Fold a pre-transmit consult's result into the window when a probe is due, so a burst of
     /// transmits cannot advance through a full window at once.
-    /// This samples the channel during
-    /// active traffic at the same detPeak and resets the probe timer.
-    pub fn note_consult(&mut self, busy: bool, now_ms: u64) -> Option<CadTune> {
+    /// When `allow_desensitize` is false (high ambient `ChUtil`), busy windows reset without raising `offset`.
+    pub fn note_consult(&mut self, busy: bool, now_ms: u64, allow_desensitize: bool) -> Option<CadTune> {
         if !self.due(now_ms) {
             return None;
         }
         self.stamp(now_ms);
-        self.note_ambient_probe(busy)
+        self.note_ambient_probe(busy, allow_desensitize)
     }
 
     /// Record that a probe ran at `now_ms`, resetting the cadence
@@ -278,19 +283,17 @@ impl AmbientCad {
     /// Fold one ambient probe's result into the window and adjust the offset, reporting which way
     /// it moved.
     /// Scan errors are not probes and must not be recorded.
-    /// A window that reaches [`CAD_BUSY_RAISE`] busy probe results raises the offset immediately, even before it
-    /// fills, and a full quiet window lowers it.
+    /// A window that reaches [`CAD_BUSY_RAISE`] busy probe results raises the offset when unpinned
+    /// and `allow_desensitize` is true, and a full quiet window lowers it.
     /// Either resolution resets the window.
-    /// A pinned offset holds
-    /// through both, with the window still counted for the readback.
-    pub fn note_ambient_probe(&mut self, busy: bool) -> Option<CadTune> {
+    pub fn note_ambient_probe(&mut self, busy: bool, allow_desensitize: bool) -> Option<CadTune> {
         self.count += 1;
         if busy {
             self.hits += 1;
         }
         let before = self.offset;
         if self.hits >= CAD_BUSY_RAISE {
-            if !self.pinned {
+            if !self.pinned && allow_desensitize {
                 self.offset = (self.offset + 1).min(CAD_MAX_OFFSET);
             }
             self.reset_window();

@@ -165,7 +165,7 @@ fn reset_clears_evidence() {
 
 fn feed(cad: &mut AmbientCad, busy: bool, n: usize) {
     for _ in 0..n {
-        let _ = cad.note_ambient_probe(busy);
+        let _ = cad.note_ambient_probe(busy, true);
     }
 }
 
@@ -200,20 +200,20 @@ fn pinned_step_reports_nothing() {
     let mut cad = AmbientCad::new();
     // The raise lands on the probe that reaches the busy threshold
     feed(&mut cad, true, CAD_BUSY_RAISE as usize - 1);
-    assert_eq!(cad.note_ambient_probe(true), Some(CadTune::Desensitized));
+    assert_eq!(cad.note_ambient_probe(true, true), Some(CadTune::Desensitized));
     // The lower lands on the probe that fills a quiet window
     feed(&mut cad, false, CAD_WINDOW as usize - 1);
-    assert_eq!(cad.note_ambient_probe(false), Some(CadTune::Sensitized));
+    assert_eq!(cad.note_ambient_probe(false, true), Some(CadTune::Sensitized));
     // Floored: the same quiet window resolves with nothing to report
     feed(&mut cad, false, CAD_WINDOW as usize - 1);
-    assert_eq!(cad.note_ambient_probe(false), None);
+    assert_eq!(cad.note_ambient_probe(false, true), None);
     for _ in 0..CAD_MAX_OFFSET {
         feed(&mut cad, true, CAD_BUSY_RAISE as usize);
     }
     assert_eq!(cad.offset(), CAD_MAX_OFFSET);
     // Ceilinged: a noisy window resolves with nothing to report either
     feed(&mut cad, true, CAD_BUSY_RAISE as usize - 1);
-    assert_eq!(cad.note_ambient_probe(true), None);
+    assert_eq!(cad.note_ambient_probe(true, true), None);
 }
 
 /// An idle probe runs only in Cad mode, only while no frame is queued, and only on the cadence.
@@ -245,7 +245,7 @@ fn idle_probe_conditions() {
 fn consult_replaces_due_probe() {
     let mut cad = AmbientCad::new();
     assert!(cad.probe_due(LbtMode::Cad, true, CAD_PROBE_INTERVAL_MS));
-    assert_eq!(cad.note_consult(true, CAD_PROBE_INTERVAL_MS), None);
+    assert_eq!(cad.note_consult(true, CAD_PROBE_INTERVAL_MS, true), None);
     assert!(
         !cad.probe_due(LbtMode::Cad, true, CAD_PROBE_INTERVAL_MS),
         "the consult replaces the idle probe for this interval"
@@ -253,17 +253,17 @@ fn consult_replaces_due_probe() {
 
     // A burst of consults inside one interval contributes exactly the one sample
     for _ in 0..50 {
-        assert_eq!(cad.note_consult(true, CAD_PROBE_INTERVAL_MS + 1), None);
+        assert_eq!(cad.note_consult(true, CAD_PROBE_INTERVAL_MS + 1, true), None);
     }
     // The raise then takes the full CAD_BUSY_RAISE intervals
     let mut at = CAD_PROBE_INTERVAL_MS;
     for _ in 0..(CAD_BUSY_RAISE - 2) {
         at += CAD_PROBE_INTERVAL_MS;
-        assert_eq!(cad.note_consult(true, at), None);
+        assert_eq!(cad.note_consult(true, at, true), None);
     }
     at += CAD_PROBE_INTERVAL_MS;
     assert_eq!(
-        cad.note_consult(true, at),
+        cad.note_consult(true, at, true),
         Some(CadTune::Desensitized),
         "the tenth busy sample, one per interval, raises the offset"
     );
@@ -293,4 +293,44 @@ fn retune_clears_offset() {
         feed(&mut cad, true, 1);
         assert_eq!(cad.offset(), want_offset, "{label}");
     }
+}
+
+/// Clearing the busy clock after a clean neighbor RX prevents voluntary deferrals from forcing a transmit
+#[test]
+fn lbt_gate_clear_busy_clock_prevents_forced_tx() {
+    let mut gate = LbtGate::new();
+    gate.note_cad(true);
+    assert_eq!(gate.allow_tx(0), LbtDecision::Busy);
+    gate.clear_busy_clock();
+    gate.note_cad(true);
+    assert_eq!(gate.allow_tx(LBT_FORCE_AFTER_MS), LbtDecision::Busy);
+    assert_eq!(gate.allow_tx(2 * LBT_FORCE_AFTER_MS - 1), LbtDecision::Busy);
+    assert_eq!(gate.allow_tx(2 * LBT_FORCE_AFTER_MS), LbtDecision::Recover);
+}
+
+/// High ambient channel utilization suppresses CAD desensitization on both idle probes and consults
+#[test]
+fn ambient_cad_skips_desensitize_on_probe_and_consult_when_disallowed() {
+    let mut cad = AmbientCad::new();
+    for _ in 0..CAD_BUSY_RAISE {
+        assert_eq!(cad.note_ambient_probe(true, false), None);
+    }
+    assert_eq!(cad.offset(), 0);
+    assert_eq!(cad.window(), (0, 0));
+
+    let mut at = CAD_PROBE_INTERVAL_MS;
+    for _ in 0..CAD_BUSY_RAISE {
+        assert_eq!(cad.note_consult(true, at, false), None);
+        at += CAD_PROBE_INTERVAL_MS;
+    }
+    assert_eq!(cad.offset(), 0);
+
+    // Lowering still operates on quiet windows even when desensitizing is gated off
+    feed(&mut cad, true, CAD_BUSY_RAISE as usize);
+    assert_eq!(cad.offset(), 1);
+    for _ in 0..(CAD_WINDOW - 1) {
+        assert_eq!(cad.note_ambient_probe(false, false), None);
+    }
+    assert_eq!(cad.note_ambient_probe(false, false), Some(CadTune::Sensitized));
+    assert_eq!(cad.offset(), 0);
 }

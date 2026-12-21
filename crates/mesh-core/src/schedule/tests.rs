@@ -358,6 +358,7 @@ fn qos_queue_preempts_delayed_flood_for_direct() {
                 borrowed: false,
                 admitted: true,
             },
+            budget_deferred: false,
             airtime_us: 1_000_000,
             frame: vec![0xAA],
         },
@@ -376,6 +377,7 @@ fn qos_queue_preempts_delayed_flood_for_direct() {
                 borrowed: false,
                 admitted: true,
             },
+            budget_deferred: false,
             airtime_us: 300_000,
             frame: vec![0xDD],
         },
@@ -416,6 +418,7 @@ fn qos_queue_hop_ordering_and_drop_head() {
                     borrowed: false,
                     admitted: true,
                 },
+                budget_deferred: false,
                 airtime_us: 1_000_000,
                 frame: vec![i],
             },
@@ -459,6 +462,7 @@ fn qos_queue_stale_ttl_expires_and_reports() {
                 borrowed: false,
                 admitted: true,
             },
+            budget_deferred: false,
             airtime_us: 400_000,
             frame: vec![1],
         },
@@ -469,7 +473,15 @@ fn qos_queue_stale_ttl_expires_and_reports() {
     assert!(expired.is_empty());
     // Bulk TTL is 10_000 ms, so at 11_001 ms it expires
     q.purge_expired(11_001, &cfg, &mut expired);
-    assert_eq!(expired, vec![(QosClass::Bulk, 400_000, crate::tx_tag(&[1]))]);
+    assert_eq!(
+        expired,
+        vec![ExpiredFrame {
+            class: QosClass::Bulk,
+            airtime_us: 400_000,
+            admitted: true,
+            tag: crate::tx_tag(&[1]),
+        }]
+    );
     assert!(q.is_empty());
 }
 
@@ -497,6 +509,7 @@ fn qos_queue_adrr_balances_flood_bands() {
                     borrowed: false,
                     admitted: true,
                 },
+                budget_deferred: false,
                 airtime_us: 600_000,
                 frame: vec![0x10 + i],
             },
@@ -515,6 +528,7 @@ fn qos_queue_adrr_balances_flood_bands() {
                     borrowed: false,
                     admitted: true,
                 },
+                budget_deferred: false,
                 airtime_us: 600_000,
                 frame: vec![0x20 + i],
             },
@@ -586,6 +600,7 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
                 prio: TxPriority::Data,
                 pacing: TxPacing::Relay { after_ms: 600 },
                 qos: qos_first,
+                budget_deferred: false,
                 airtime_us: 200_000,
                 frame: vec![1],
             },
@@ -598,6 +613,7 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
                 prio: TxPriority::Data,
                 pacing: TxPacing::Hold { ms: 300 },
                 qos: qos_extra,
+                budget_deferred: false,
                 airtime_us: 200_000,
                 frame: vec![2],
             },
@@ -610,6 +626,7 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
                 prio: TxPriority::Data,
                 pacing: TxPacing::Hold { ms: 300 },
                 qos: qos_extra,
+                budget_deferred: false,
                 airtime_us: 200_000,
                 frame: vec![3],
             },
@@ -633,4 +650,174 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
         let c3 = q.pop_ready(1_900, &cfg, &mut expired).expect("plain ACK last");
         assert_eq!(c3.frame, vec![3]);
     }
+}
+
+#[cfg(feature = "repeater")]
+fn make_queued_frame(band: TxBand, ready_at_ms: u64, airtime_us: u32, admitted: bool, byte: u8) -> QueuedFrame {
+    QueuedFrame {
+        enqueued_ms: 0,
+        ready_at_ms,
+        prio: TxPriority::Data,
+        pacing: TxPacing::Relay { after_ms: 0 },
+        qos: OutQos {
+            band,
+            hops: 1,
+            hash_size: 2,
+            borrowed: false,
+            admitted,
+        },
+        budget_deferred: false,
+        airtime_us,
+        frame: alloc::vec![byte],
+    }
+}
+
+#[cfg(feature = "repeater")]
+fn pacing_radio_cfg() -> QosRadioConfig {
+    let mut cfg = QosRadioConfig::default();
+    cfg.flags.set(mesh_qos::QosFlags::PACING, true);
+    cfg
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn queued_frame_size_regression() {
+    #[cfg(target_pointer_width = "32")]
+    assert!(core::mem::size_of::<QueuedFrame>() <= 48);
+    #[cfg(target_pointer_width = "64")]
+    assert!(core::mem::size_of::<QueuedFrame>() <= 56);
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn can_send_band_enforces_20pct_control_reserve() {
+    let mut budget = DutyCycleBudget::new(1_000); // 1_000_000 us total, 800_000 us flood cap
+    budget.record(700_000, 0);
+    assert!(budget.can_send_band(TxBand::FloodInteractive, 100_000, 100, true));
+    assert!(!budget.can_send_band(TxBand::FloodInteractive, 100_001, 100, true));
+    assert!(budget.can_send_band(TxBand::Local, 300_000, 100, true));
+    assert!(budget.can_send_band(TxBand::DirectControl, 300_000, 100, true));
+    // Single-frame liveness guard applies to Local/Direct when the window is empty, never to floods
+    let mut tight = DutyCycleBudget::new(600);
+    assert!(tight.can_send_band(TxBand::Local, 700_000, 0, true));
+    assert!(!tight.can_send_band(TxBand::FloodAdvert, 700_000, 0, true));
+    assert_eq!(tight.next_available_ms(TxBand::FloodAdvert, 700_000, 0, true), None);
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn oversized_flood_dropped_with_admitted_flag_at_1pct() {
+    let cfg = pacing_radio_cfg();
+    let mut budget = DutyCycleBudget::new(600); // 1% Narrow: 480 ms flood cap
+    let mut rng = Rng::new(7);
+    let mut q = QosTxQueue::default();
+    let mut expired = alloc::vec::Vec::new();
+    let _ = q.push(make_queued_frame(TxBand::FloodAdvert, 0, 1_170_000, true, 0xA1), true);
+    let _ = q.push(make_queued_frame(TxBand::FloodGroup, 0, 670_000, false, 0xA2), true);
+    let _ = q.push(make_queued_frame(TxBand::FloodInteractive, 0, 460_000, true, 0xA3), true);
+
+    let popped = q
+        .pop_ready_budget(100, &cfg, &mut budget, 18, &mut rng, &mut expired)
+        .expect("460 ms fint fits inside 480 ms flood cap");
+    assert_eq!(popped.frame, alloc::vec![0xA3]);
+    // Pop remaining oversized floods so both drop with accurate admitted flags
+    assert!(q.pop_ready_budget(100, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    assert_eq!(expired.len(), 2);
+    assert!(expired.iter().any(|e| e.class == QosClass::FloodAdvert && e.admitted));
+    assert!(expired.iter().any(|e| e.class == QosClass::FloodGroup && !e.admitted));
+    assert!(q.is_empty());
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn purge_expired_reports_unadmitted_frames_for_settle() {
+    let cfg = QosRadioConfig::default();
+    let mut q = QosTxQueue::default();
+    let mut expired = alloc::vec::Vec::new();
+    let _ = q.push(make_queued_frame(TxBand::Bulk, 50_000, 400_000, false, 0x55), true);
+    q.purge_expired(11_000, &cfg, &mut expired);
+    assert_eq!(
+        expired,
+        alloc::vec![ExpiredFrame {
+            class: QosClass::Bulk,
+            airtime_us: 400_000,
+            admitted: false,
+            tag: crate::tx_tag(&[0x55]),
+        }]
+    );
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn pop_ready_budget_skips_blocked_flood_for_local() {
+    let cfg = pacing_radio_cfg();
+    let mut budget = DutyCycleBudget::new(1_000); // 800 ms flood cap
+    budget.record(750_000, 1_000);
+    let mut rng = Rng::new(11);
+    let mut q = QosTxQueue::default();
+    let mut expired = alloc::vec::Vec::new();
+    let _ = q.push(make_queued_frame(TxBand::FloodInteractive, 0, 200_000, true, 0xF1), true);
+    let _ = q.push(make_queued_frame(TxBand::Local, 0, 200_000, false, 0x10), true);
+
+    let first = q
+        .pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired)
+        .expect("Local uses the 20% control reserve");
+    assert_eq!(first.frame, alloc::vec![0x10]);
+    // Flood defers to exact 60 s window expiry (61_000 ms) instead of returning now
+    assert!(q.pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    assert_eq!(q.next_ready_ms(), Some(61_000));
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn redraw_floods_after_neighbor_tx_skips_budget_deferred_and_hold() {
+    let cfg = pacing_radio_cfg();
+    let mut rng = Rng::new(19);
+    let mut q = QosTxQueue::default();
+
+    let normal = make_queued_frame(TxBand::FloodInteractive, 1_500, 460_000, true, 0x01);
+    let mut deferred = make_queued_frame(TxBand::FloodGroup, 61_000, 500_000, true, 0x02);
+    deferred.budget_deferred = true;
+    let mut held = make_queued_frame(TxBand::FloodAdvert, u64::MAX, 500_000, true, 0x03);
+    held.pacing = TxPacing::Hold { ms: 300 };
+
+    let _ = q.push(normal, true);
+    let _ = q.push(deferred, true);
+    let _ = q.push(held, true);
+
+    q.redraw_floods_after_neighbor_tx(2_000, 1_000, &cfg, 18, 2_000, &mut rng);
+    let frames = q.drain_frames();
+    let f1 = frames.iter().find(|f| f.frame == alloc::vec![0x01]).unwrap();
+    let f2 = frames.iter().find(|f| f.frame == alloc::vec![0x02]).unwrap();
+    let f3 = frames.iter().find(|f| f.frame == alloc::vec![0x03]).unwrap();
+    assert!(f1.ready_at_ms >= 2_000, "normal flood redrawn from now_ms");
+    assert_eq!(f2.ready_at_ms, 61_000, "budget_deferred flood kept its wake time");
+    assert_eq!(f3.ready_at_ms, u64::MAX, "TxPacing::Hold flood untouched");
+}
+
+#[cfg(feature = "repeater")]
+#[test]
+fn post_budget_jitter_requeues_non_blocking_once_on_wakeup() {
+    let cfg = pacing_radio_cfg();
+    let mut budget = DutyCycleBudget::new(1_000);
+    budget.record(750_000, 1_000);
+    let mut rng = Rng::new(0x1234_5678_9ABC_DEF1);
+    let mut q = QosTxQueue::default();
+    let mut expired = alloc::vec::Vec::new();
+    let _ = q.push(make_queued_frame(TxBand::FloodInteractive, 0, 200_000, true, 0x77), true);
+
+    // At t = 2_000, budget rejects and marks budget_deferred with wake at 61_000
+    assert!(q.pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    assert_eq!(q.next_ready_ms(), Some(61_000));
+
+    // At t = 61_000, budget frees and non-blocking post-budget jitter re-queues once with budget_deferred cleared
+    let res = q.pop_ready_budget(61_000, &cfg, &mut budget, 18, &mut rng, &mut expired);
+    assert!(res.is_none(), "waking frame re-queues non-blockingly with positive jitter");
+    let wake = q.next_ready_ms().expect("re-queued with positive jitter");
+    assert!(wake > 61_000 && wake <= 61_000 + 1_500, "wake={wake}");
+    let popped = q
+        .pop_ready_budget(wake, &cfg, &mut budget, 18, &mut rng, &mut expired)
+        .expect("second pop succeeds without re-applying jitter");
+    assert_eq!(popped.frame, alloc::vec![0x77]);
+    assert!(!popped.budget_deferred);
 }

@@ -23,6 +23,16 @@ const CW_BASE_PERCENT: u64 = 52;
 /// Fixed hold before an originated DIRECT frame keys up
 pub const DIRECT_ORIGIN_HOLD_MS: u64 = 500;
 
+/// Share of the rolling duty-cycle budget available to floods when adaptive pacing is active (`80%`).
+/// The top `20%` is reserved for `Local`, `DirectControl`, and `DirectData` frames.
+#[cfg(feature = "repeater")]
+const FLOOD_BUDGET_PERMILLE: u64 = 800;
+
+#[cfg(feature = "repeater")]
+const fn is_priority_band(band: TxBand) -> bool {
+    matches!(band, TxBand::Local | TxBand::DirectControl | TxBand::DirectData)
+}
+
 /// Rolling duty-cycle budget: transmit airtime within the last minute may not exceed
 /// `max_airtime_per_minute`.
 /// A thin admission gate over [`AirtimeWindow`], which owns the accounting.
@@ -49,6 +59,52 @@ impl DutyCycleBudget {
     /// Whether transmitting `airtime_us` now fits the budget
     pub fn can_send(&mut self, airtime_us: u32, now_ms: u64) -> bool {
         self.used_us(now_ms) + u64::from(airtime_us) <= self.max_airtime_us
+    }
+
+    /// Whether transmitting `airtime_us` for `band` fits the budget at `now_ms`.
+    /// When `pacing_active` is true, floods are capped at `80%` of the budget to reserve `20%`
+    /// for `Local`/`Direct`, and `Local`/`Direct` allow one oversized frame when the window is empty.
+    #[cfg(feature = "repeater")]
+    pub fn can_send_band(&mut self, band: TxBand, airtime_us: u32, now_ms: u64, pacing_active: bool) -> bool {
+        let used = self.used_us(now_ms);
+        let air = u64::from(airtime_us);
+        if !pacing_active {
+            return used.saturating_add(air) <= self.max_airtime_us;
+        }
+        if is_priority_band(band) {
+            used.saturating_add(air) <= self.max_airtime_us || (used == 0 && air > self.max_airtime_us)
+        } else {
+            let flood_cap = (self.max_airtime_us * FLOOD_BUDGET_PERMILLE) / 1_000;
+            used.saturating_add(air) <= flood_cap
+        }
+    }
+
+    /// Earliest instant at or after `now_ms` when `band` can send `airtime_us`, or `None` for an oversized flood
+    #[cfg(feature = "repeater")]
+    pub fn next_available_ms(
+        &mut self,
+        band: TxBand,
+        airtime_us: u32,
+        now_ms: u64,
+        pacing_active: bool,
+    ) -> Option<u64> {
+        if self.can_send_band(band, airtime_us, now_ms, pacing_active) {
+            return Some(now_ms);
+        }
+        let air = u64::from(airtime_us);
+        if !pacing_active {
+            return self.window.next_available_ms(airtime_us, self.max_airtime_us, now_ms);
+        }
+        if is_priority_band(band) {
+            if air > self.max_airtime_us {
+                Some(self.window.next_empty_ms(now_ms))
+            } else {
+                self.window.next_available_ms(airtime_us, self.max_airtime_us, now_ms)
+            }
+        } else {
+            let flood_cap = (self.max_airtime_us * FLOOD_BUDGET_PERMILLE) / 1_000;
+            self.window.next_available_ms(airtime_us, flood_cap, now_ms)
+        }
     }
 
     /// Record a transmit of `airtime_us` at `now_ms`
@@ -272,8 +328,20 @@ pub struct QueuedFrame {
     pub prio: TxPriority,
     pub pacing: TxPacing,
     pub qos: OutQos,
+    pub budget_deferred: bool,
     pub airtime_us: u32,
     pub frame: Vec<u8>,
+}
+
+/// Expired or oversized flood frame removed from [`QosTxQueue`].
+/// `admitted` is true only when QoS admission debited tokens for the frame.
+#[cfg(feature = "repeater")]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct ExpiredFrame {
+    pub class: QosClass,
+    pub airtime_us: u32,
+    pub admitted: bool,
+    pub tag: crate::TxTag,
 }
 
 /// Outcome of pushing a frame into [`QosTxQueue`]
@@ -389,9 +457,9 @@ impl QosTxQueue {
         arm_front_hold(&mut self.bands[idx], now_ms);
     }
 
-    /// Purge frames whose sojourn time exceeds their class `stale_ttl_ms`, appending `(class, airtime_us, tag)`
-    /// to `expired` only for frames whose tokens were debited by QoS admission.
-    pub fn purge_expired(&mut self, now_ms: u64, cfg: &QosRadioConfig, expired: &mut Vec<(QosClass, u32, crate::TxTag)>) {
+    /// Purge frames whose sojourn time exceeds their class `stale_ttl_ms`, appending one [`ExpiredFrame`]
+    /// per dropped frame so callers settle TX bookkeeping unconditionally and refund tokens only when `admitted`.
+    pub fn purge_expired(&mut self, now_ms: u64, cfg: &QosRadioConfig, expired: &mut Vec<ExpiredFrame>) {
         if !cfg.scheduler_active() {
             return;
         }
@@ -404,10 +472,13 @@ impl QosTxQueue {
             let mut i = 0;
             while i < q.len() {
                 if now_ms.saturating_sub(q[i].enqueued_ms) > ttl {
-                    if let Some(old) = q.remove(i)
-                        && old.qos.admitted
-                    {
-                        expired.push((class, old.airtime_us, crate::tx_tag(&old.frame)));
+                    if let Some(old) = q.remove(i) {
+                        expired.push(ExpiredFrame {
+                            class,
+                            airtime_us: old.airtime_us,
+                            admitted: old.qos.admitted,
+                            tag: crate::tx_tag(&old.frame),
+                        });
                     }
                 } else {
                     i += 1;
@@ -425,7 +496,7 @@ impl QosTxQueue {
         &mut self,
         now_ms: u64,
         cfg: &QosRadioConfig,
-        expired: &mut Vec<(QosClass, u32, crate::TxTag)>,
+        expired: &mut Vec<ExpiredFrame>,
     ) -> Option<QueuedFrame> {
         self.purge_expired(now_ms, cfg, expired);
         if !cfg.scheduler_active() {
@@ -485,6 +556,129 @@ impl QosTxQueue {
             }
         }
         None
+    }
+
+    /// Budget-aware pop used when adaptive pacing is active.
+    /// Evaluates [`DutyCycleBudget::can_send_band`] per candidate, defers budget-blocked frames to their exact
+    /// wake instant, drops oversized floods that cannot fit the flood cap, and re-queues waking frames with
+    /// non-blocking [`mesh_qos::post_budget_jitter_ms`] so the radio stays in RX during the jitter.
+    pub fn pop_ready_budget(
+        &mut self,
+        now_ms: u64,
+        cfg: &QosRadioConfig,
+        budget: &mut DutyCycleBudget,
+        cad_ms: u32,
+        rng: &mut Rng,
+        expired: &mut Vec<ExpiredFrame>,
+    ) -> Option<QueuedFrame> {
+        if !cfg.pacing_active() {
+            return self.pop_ready(now_ms, cfg, expired);
+        }
+        self.purge_expired(now_ms, cfg, expired);
+        if !cfg.scheduler_active() {
+            for band in &mut self.bands {
+                if let Some(pos) = resolve_ready_budget(band, false, now_ms, budget, cad_ms, rng, expired) {
+                    return band.remove(pos);
+                }
+            }
+            return None;
+        }
+        // Strictly prioritize Local, DirectControl, and DirectData ready frames
+        for band_idx in [
+            TxBand::Local.index(),
+            TxBand::DirectControl.index(),
+            TxBand::DirectData.index(),
+        ] {
+            if let Some(pos) =
+                resolve_ready_budget(&mut self.bands[band_idx], false, now_ms, budget, cad_ms, rng, expired)
+            {
+                return self.bands[band_idx].remove(pos);
+            }
+        }
+        // Check for any flood band with a ready frame
+        let mut any_ready = false;
+        for (slot, &band_idx) in FLOOD_BANDS.iter().enumerate() {
+            if self.bands[band_idx].iter().any(|f| f.ready_at_ms <= now_ms) {
+                any_ready = true;
+            } else {
+                self.flood_deficit_us[slot] = 0;
+            }
+        }
+        if !any_ready {
+            return None;
+        }
+        // Advance ADRR over ready flood bands, resolving budget eligibility before debiting deficit
+        for _ in 0..8 {
+            let slot = self.flood_cursor;
+            self.flood_cursor = (self.flood_cursor + 1) % FLOOD_BANDS.len();
+            let band_idx = FLOOD_BANDS[slot];
+            let Some(pos) =
+                resolve_ready_budget(&mut self.bands[band_idx], true, now_ms, budget, cad_ms, rng, expired)
+            else {
+                continue;
+            };
+            let class_idx = band_idx - 1;
+            let weight = i64::from(cfg.min_permille[class_idx].max(10));
+            let quantum = (ADRR_QUANTUM_BASE_US * weight) / 1000;
+            self.flood_deficit_us[slot] = (self.flood_deficit_us[slot] + quantum).min(ADRR_QUANTUM_BASE_US * 2);
+            let air = i64::from(self.bands[band_idx][pos].airtime_us);
+            if self.flood_deficit_us[slot] >= air {
+                self.flood_deficit_us[slot] -= air;
+                return self.bands[band_idx].remove(pos);
+            }
+        }
+        for &band_idx in &FLOOD_BANDS {
+            if let Some(pos) =
+                resolve_ready_budget(&mut self.bands[band_idx], true, now_ms, budget, cad_ms, rng, expired)
+            {
+                return self.bands[band_idx].remove(pos);
+            }
+        }
+        None
+    }
+
+    /// Redraw contention timers for queued floods that were scheduled at or after `rx_start_ms`
+    /// when a neighbor transmission completes cleanly.
+    /// Skips `budget_deferred` frames and chained `TxPacing::Hold` frames.
+    pub fn redraw_floods_after_neighbor_tx(
+        &mut self,
+        now_ms: u64,
+        rx_start_ms: u64,
+        cfg: &QosRadioConfig,
+        cad_ms: u32,
+        alpha_permille: u16,
+        rng: &mut Rng,
+    ) {
+        if !cfg.pacing_active() {
+            return;
+        }
+        if cfg.scheduler_active() {
+            for &band_idx in &FLOOD_BANDS {
+                redraw_band(&mut self.bands[band_idx], now_ms, rx_start_ms, cad_ms, alpha_permille, rng);
+            }
+        } else {
+            for band in &mut self.bands {
+                redraw_band(band, now_ms, rx_start_ms, cad_ms, alpha_permille, rng);
+            }
+        }
+    }
+
+    /// Apply class-weighted post-RX jitter to queued frames that came due during a CANL passive reception.
+    /// Pass `non_flood_only = true` after a clean RX where floods were already redrawn, or `false` after a
+    /// payload CRC drop that deferred queued frames.
+    pub fn defer_due_after_rx(&mut self, now_ms: u64, non_flood_only: bool, cad_ms: u32, rng: &mut Rng) {
+        for band in &mut self.bands {
+            for f in band.iter_mut() {
+                if f.budget_deferred || matches!(f.pacing, TxPacing::Hold { .. }) || f.ready_at_ms > now_ms {
+                    continue;
+                }
+                if non_flood_only && f.qos.band.class().is_some_and(QosClass::is_flood_class) {
+                    continue;
+                }
+                let jitter = mesh_qos::lbt_post_rx_delay_ms(f.qos.band, cad_ms, rng.next_u32());
+                f.ready_at_ms = now_ms.saturating_add(jitter);
+            }
+        }
     }
 
     /// Earliest armed `ready_at_ms` across all queued frames, or `None` when none is armed
@@ -585,7 +779,97 @@ fn pick_flood_ready(q: &VecDeque<QueuedFrame>, now_ms: u64) -> Option<usize> {
     best.map(|(i, _, _)| i)
 }
 
-/// Compute the initial release delay (ms) for a newly enqueued frame, selecting EDCA/Sift adaptive
+/// Resolve budget eligibility for ready candidates inside `q`, returning the first ready index
+/// that can transmit now without re-queuing.
+#[cfg(feature = "repeater")]
+fn resolve_ready_budget(
+    q: &mut VecDeque<QueuedFrame>,
+    is_flood: bool,
+    now_ms: u64,
+    budget: &mut DutyCycleBudget,
+    cad_ms: u32,
+    rng: &mut Rng,
+    expired: &mut Vec<ExpiredFrame>,
+) -> Option<usize> {
+    loop {
+        let pos = if is_flood {
+            pick_flood_ready(q, now_ms)
+        } else {
+            pick_fifo_ready(q, now_ms)
+        }?;
+        let air = q[pos].airtime_us;
+        let band = q[pos].qos.band;
+        if air == 0 {
+            return Some(pos);
+        }
+        if budget.can_send_band(band, air, now_ms, true) {
+            if q[pos].budget_deferred {
+                q[pos].budget_deferred = false;
+                let jitter = mesh_qos::post_budget_jitter_ms(band, cad_ms, rng.next_u32());
+                if jitter > 0 {
+                    q[pos].ready_at_ms = now_ms.saturating_add(jitter);
+                    continue;
+                }
+            }
+            return Some(pos);
+        }
+        match budget.next_available_ms(band, air, now_ms, true) {
+            Some(wake_ms) => {
+                q[pos].budget_deferred = true;
+                q[pos].ready_at_ms = wake_ms.max(now_ms.saturating_add(1));
+            }
+            None => {
+                if let Some(old) = q.remove(pos)
+                    && let Some(class) = old.qos.band.class()
+                {
+                    expired.push(ExpiredFrame {
+                        class,
+                        airtime_us: old.airtime_us,
+                        admitted: old.qos.admitted,
+                        tag: crate::tx_tag(&old.frame),
+                    });
+                }
+                arm_front_hold(q, now_ms);
+            }
+        }
+    }
+}
+
+/// Redraw contention timers for eligible flood frames in one band after a neighbor RX completes
+#[cfg(feature = "repeater")]
+fn redraw_band(
+    q: &mut VecDeque<QueuedFrame>,
+    now_ms: u64,
+    rx_start_ms: u64,
+    cad_ms: u32,
+    alpha_permille: u16,
+    rng: &mut Rng,
+) {
+    for f in q.iter_mut() {
+        if f.budget_deferred || matches!(f.pacing, TxPacing::Hold { .. }) || f.ready_at_ms < rx_start_ms {
+            continue;
+        }
+        if !f.qos.band.class().is_some_and(QosClass::is_flood_class) {
+            continue;
+        }
+        let delay = mesh_qos::pacing_delay_ms(
+            f.qos.band,
+            f.airtime_us,
+            f.qos.hash_size,
+            f.qos.borrowed,
+            cad_ms,
+            alpha_permille,
+            rng.next_u32(),
+        );
+        let after_ms = match f.pacing {
+            TxPacing::Relay { after_ms } => u64::from(after_ms),
+            _ => 0,
+        };
+        f.ready_at_ms = now_ms.saturating_add(delay).saturating_add(after_ms);
+    }
+}
+
+/// Compute the initial release delay (ms) for a newly enqueued frame, selecting adaptive EDCA
 /// pacing when `qos_cfg.pacing_active()` is true and legacy `tx_delay_factor` pacing otherwise.
 /// Random draws are bounded by [`MAX_DELAY_MS`] while explicit `after_ms` holds (such as multipart ACK holds)
 /// are added unclipped so multipart jitter is preserved.
@@ -602,7 +886,7 @@ pub fn compute_release_delay_ms(
     flood_score: Option<f32>,
     qos_cfg: &QosRadioConfig,
     cad_ms: u32,
-    chutil_permille: u16,
+    alpha_permille: u16,
 ) -> u64 {
     let after_ms = match pacing {
         TxPacing::Hold { ms } => return u64::from(ms),
@@ -617,7 +901,7 @@ pub fn compute_release_delay_ms(
             qos.hash_size,
             qos.borrowed,
             cad_ms,
-            chutil_permille,
+            alpha_permille,
             rng.next_u32(),
         )
     } else if is_flood {
