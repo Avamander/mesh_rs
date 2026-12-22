@@ -723,6 +723,8 @@ fn oversized_flood_dropped_with_admitted_flag_at_1pct() {
     // Pop remaining oversized floods so both drop with accurate admitted flags
     assert!(q.pop_ready_budget(100, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
     assert_eq!(expired.len(), 2);
+    assert_eq!(q.oversized_drops(), 2);
+    assert_eq!(q.budget_deferred(), 0);
     assert!(expired.iter().any(|e| e.class == QosClass::FloodAdvert && e.admitted));
     assert!(expired.iter().any(|e| e.class == QosClass::FloodGroup && !e.admitted));
     assert!(q.is_empty());
@@ -766,6 +768,8 @@ fn pop_ready_budget_skips_blocked_flood_for_local() {
     // Flood defers to exact 60 s window expiry (61_000 ms) instead of returning now
     assert!(q.pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
     assert_eq!(q.next_ready_ms(), Some(61_000));
+    assert_eq!(q.budget_deferred(), 1);
+    assert_eq!(q.oversized_drops(), 0);
 }
 
 #[cfg(feature = "repeater")]

@@ -124,6 +124,30 @@ impl Stats {
     }
 }
 
+/// Radio-loop pacing, listen-before-talk, and CRC-drop counters exported inside `"qos"."pacing"`
+#[cfg(feature = "repeater")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PacingStats {
+    /// Current closed-loop AIMD contention multiplier in per-mille (`600..=2500`, where `1000` is `1.0x`)
+    pub alpha_pm: u16,
+    /// Transmit consults held by a busy CAD scan
+    pub lbt_cad_busy: u32,
+    /// Transmit consults held by an active preamble or header wait
+    pub lbt_preamble_busy: u32,
+    /// Transmit consults held by high RSSI
+    pub lbt_rssi_busy: u32,
+    /// Transmits forced past the LBT force cap
+    pub lbt_forced: u32,
+    /// Receiver cold-recoveries performed at the LBT force cap before forcing
+    pub lbt_recoveries: u32,
+    /// Whole received frames dropped due to a CRC or header error
+    pub crc_drops: u32,
+    /// Frames deferred because the rolling duty-cycle budget was full
+    pub budget_deferred: u32,
+    /// Flood frames dropped because their airtime exceeded the flood budget cap
+    pub oversized_drops: u32,
+}
+
 /// Content of a `status` message
 pub struct Status<'a> {
     pub origin: Origin<'a>,
@@ -143,6 +167,9 @@ pub struct Status<'a> {
     /// Repeater QoS telemetry snapshot, included only when enabled for this observer slot
     #[cfg(feature = "repeater")]
     pub qos: Option<mesh_core::mesh_qos::QosSnapshot>,
+    /// Radio-loop pacing and LBT counters, written as `"pacing"` inside `"qos"` when both are present
+    #[cfg(feature = "repeater")]
+    pub pacing: Option<PacingStats>,
 }
 
 /// Write a `status` message.
@@ -199,23 +226,39 @@ pub fn write_status<W: Write>(w: &mut W, s: &Status<'_>) -> fmt::Result {
     }
     #[cfg(feature = "repeater")]
     if let Some(qos) = &s.qos {
-        write_qos(w, qos)?;
+        write_qos(w, qos, s.pacing.as_ref())?;
     }
     w.write_char('}')
 }
 
 /// Write the optional `"qos":{...}` telemetry block without allocating
 #[cfg(feature = "repeater")]
-fn write_qos<W: Write>(w: &mut W, q: &mesh_core::mesh_qos::QosSnapshot) -> fmt::Result {
+fn write_qos<W: Write>(w: &mut W, q: &mesh_core::mesh_qos::QosSnapshot, pacing: Option<&PacingStats>) -> fmt::Result {
     write!(
         w,
-        ",\"qos\":{{\"mode\":\"{}\",\"flags\":{},\"profile\":{},\"budget_ms\":{},\"chutil_pm\":{},\"classes\":{{",
+        ",\"qos\":{{\"mode\":\"{}\",\"flags\":{},\"profile\":{},\"budget_ms\":{},\"chutil_pm\":{}",
         q.mode.as_str(),
         q.flags.bits(),
         q.profile_version,
         q.budget_ms_per_min,
         q.chutil_permille,
     )?;
+    if let Some(p) = pacing {
+        write!(
+            w,
+            ",\"pacing\":{{\"alpha_pm\":{},\"lbt_cad_busy\":{},\"lbt_preamble_busy\":{},\"lbt_rssi_busy\":{},\"lbt_forced\":{},\"lbt_recoveries\":{},\"crc_drops\":{},\"budget_deferred\":{},\"oversized_drops\":{}}}",
+            p.alpha_pm,
+            p.lbt_cad_busy,
+            p.lbt_preamble_busy,
+            p.lbt_rssi_busy,
+            p.lbt_forced,
+            p.lbt_recoveries,
+            p.crc_drops,
+            p.budget_deferred,
+            p.oversized_drops,
+        )?;
+    }
+    w.write_str(",\"classes\":{")?;
     for (i, class) in mesh_core::mesh_qos::QosClass::ALL.iter().enumerate() {
         if i > 0 {
             w.write_char(',')?;

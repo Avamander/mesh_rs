@@ -383,6 +383,10 @@ pub struct QosTxQueue {
     flood_deficit_us: [i64; 4],
     /// Next flood band slot inspected by ADRR
     flood_cursor: usize,
+    /// Frames deferred because the rolling duty-cycle budget was full
+    budget_deferred: u32,
+    /// Flood frames dropped because their airtime exceeded the flood budget cap
+    oversized_drops: u32,
 }
 
 #[cfg(feature = "repeater")]
@@ -392,6 +396,8 @@ impl Default for QosTxQueue {
             bands: core::array::from_fn(|_| VecDeque::new()),
             flood_deficit_us: [0; 4],
             flood_cursor: 0,
+            budget_deferred: 0,
+            oversized_drops: 0,
         }
     }
 }
@@ -577,7 +583,17 @@ impl QosTxQueue {
         self.purge_expired(now_ms, cfg, expired);
         if !cfg.scheduler_active() {
             for band in &mut self.bands {
-                if let Some(pos) = resolve_ready_budget(band, false, now_ms, budget, cad_ms, rng, expired) {
+                if let Some(pos) = resolve_ready_budget(
+                    band,
+                    false,
+                    now_ms,
+                    budget,
+                    cad_ms,
+                    rng,
+                    expired,
+                    &mut self.budget_deferred,
+                    &mut self.oversized_drops,
+                ) {
                     return band.remove(pos);
                 }
             }
@@ -589,9 +605,17 @@ impl QosTxQueue {
             TxBand::DirectControl.index(),
             TxBand::DirectData.index(),
         ] {
-            if let Some(pos) =
-                resolve_ready_budget(&mut self.bands[band_idx], false, now_ms, budget, cad_ms, rng, expired)
-            {
+            if let Some(pos) = resolve_ready_budget(
+                &mut self.bands[band_idx],
+                false,
+                now_ms,
+                budget,
+                cad_ms,
+                rng,
+                expired,
+                &mut self.budget_deferred,
+                &mut self.oversized_drops,
+            ) {
                 return self.bands[band_idx].remove(pos);
             }
         }
@@ -612,9 +636,17 @@ impl QosTxQueue {
             let slot = self.flood_cursor;
             self.flood_cursor = (self.flood_cursor + 1) % FLOOD_BANDS.len();
             let band_idx = FLOOD_BANDS[slot];
-            let Some(pos) =
-                resolve_ready_budget(&mut self.bands[band_idx], true, now_ms, budget, cad_ms, rng, expired)
-            else {
+            let Some(pos) = resolve_ready_budget(
+                &mut self.bands[band_idx],
+                true,
+                now_ms,
+                budget,
+                cad_ms,
+                rng,
+                expired,
+                &mut self.budget_deferred,
+                &mut self.oversized_drops,
+            ) else {
                 continue;
             };
             let class_idx = band_idx - 1;
@@ -628,9 +660,17 @@ impl QosTxQueue {
             }
         }
         for &band_idx in &FLOOD_BANDS {
-            if let Some(pos) =
-                resolve_ready_budget(&mut self.bands[band_idx], true, now_ms, budget, cad_ms, rng, expired)
-            {
+            if let Some(pos) = resolve_ready_budget(
+                &mut self.bands[band_idx],
+                true,
+                now_ms,
+                budget,
+                cad_ms,
+                rng,
+                expired,
+                &mut self.budget_deferred,
+                &mut self.oversized_drops,
+            ) {
                 return self.bands[band_idx].remove(pos);
             }
         }
@@ -705,6 +745,28 @@ impl QosTxQueue {
             }
         }
         mask
+    }
+
+    /// Frames deferred because the rolling duty-cycle budget was full
+    #[must_use]
+    pub fn budget_deferred(&self) -> u32 {
+        self.budget_deferred
+    }
+
+    /// Flood frames dropped because their airtime exceeded the flood budget cap
+    #[must_use]
+    pub fn oversized_drops(&self) -> u32 {
+        self.oversized_drops
+    }
+
+    /// Count a frame deferred for duty-cycle exhaustion outside [`pop_ready_budget`](Self::pop_ready_budget)
+    pub fn note_budget_deferred(&mut self) {
+        self.budget_deferred = self.budget_deferred.saturating_add(1);
+    }
+
+    /// Count an oversized flood dropped outside [`pop_ready_budget`](Self::pop_ready_budget)
+    pub fn note_oversized_drop(&mut self) {
+        self.oversized_drops = self.oversized_drops.saturating_add(1);
     }
 
     /// Total frames waiting across all bands
@@ -782,6 +844,7 @@ fn pick_flood_ready(q: &VecDeque<QueuedFrame>, now_ms: u64) -> Option<usize> {
 /// Resolve budget eligibility for ready candidates inside `q`, returning the first ready index
 /// that can transmit now without re-queuing.
 #[cfg(feature = "repeater")]
+#[expect(clippy::too_many_arguments, reason = "internal queue budget resolution helper")]
 fn resolve_ready_budget(
     q: &mut VecDeque<QueuedFrame>,
     is_flood: bool,
@@ -790,6 +853,8 @@ fn resolve_ready_budget(
     cad_ms: u32,
     rng: &mut Rng,
     expired: &mut Vec<ExpiredFrame>,
+    budget_deferred: &mut u32,
+    oversized_drops: &mut u32,
 ) -> Option<usize> {
     loop {
         let pos = if is_flood {
@@ -815,10 +880,14 @@ fn resolve_ready_budget(
         }
         match budget.next_available_ms(band, air, now_ms, true) {
             Some(wake_ms) => {
+                if !q[pos].budget_deferred {
+                    *budget_deferred = budget_deferred.saturating_add(1);
+                }
                 q[pos].budget_deferred = true;
                 q[pos].ready_at_ms = wake_ms.max(now_ms.saturating_add(1));
             }
             None => {
+                *oversized_drops = oversized_drops.saturating_add(1);
                 if let Some(old) = q.remove(pos)
                     && let Some(class) = old.qos.band.class()
                 {

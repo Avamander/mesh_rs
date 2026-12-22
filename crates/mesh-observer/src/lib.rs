@@ -32,6 +32,8 @@ pub mod topic;
 /// Value for the `client_version` field of `status` messages, with the version of this crate
 pub const CLIENT_VERSION: &str = concat!("mesh-rs/", env!("CARGO_PKG_VERSION"));
 
+#[cfg(feature = "repeater")]
+pub use message::PacingStats;
 pub use message::{
     Neighbor, NeighborStatus, Neighbors, Packet, Position, Stats, Status, write_neighbors, write_packet, write_status,
 };
