@@ -46,4 +46,4 @@ Changed:
 - `src/config.rs`, `src/key_schedule.rs`, `src/connection.rs`, `src/handshake/binder.rs` and `src/handshake/finished.rs`: replaced `generic-array` with `hybrid-array`, replaced `AeadInPlace` with `AeadInOut`, and changed the HKDF label buffer to a 70-byte `heapless::Vec`.
 - `src/config.rs`: implemented `SignerMut` directly on `NoSign` and the new `P256Signer`, because `signature` 3 has no blanket impl from `Signer`.
 - `src/handshake/client_hello.rs`: generated the key share through `KeyRng`, which adapts the provider's `rand_core` 0.6 RNG (implemented by `reqwless` 0.14) to the `rand_core` 0.10 traits required by `p256` 0.14.
-- `src/pki.rs`: updated `CertificateChain::new` to start verification below the configured CA when present in the server's chain, so an intermediate CA works as a trust anchor even when the server also sends certificates above it.
+- `src/pki.rs`: updated `CertificateChain::new` to start verification below the configured CA when present in the server's chain, so an intermediate CA works as a trust anchor even when the server also sends certificates above it, CA flag enforcement. SAN support.
