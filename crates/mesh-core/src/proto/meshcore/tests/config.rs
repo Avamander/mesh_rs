@@ -352,6 +352,31 @@ fn admin_cli_dm_applies() {
     )));
 }
 
+// A `clock sync` from the local link has no message timestamp: the reply states that and the clock is not written,
+// whether or not it was set before.
+#[test]
+fn local_clock_sync_has_no_timestamp() {
+    for unix_time in [0, 1_767_323_045] {
+        let cfg = Config {
+            clock_settable: true,
+            ..Config::default()
+        };
+        let (mut node, mut st) = MeshCoreProto::new(ident(2, Role::Repeater), cfg);
+        node.set_unix_time(unix_time);
+        let mut out = Vec::new();
+        node.run_frame_cli(b"clock sync", Some(7), &mut st, 0, &mut out);
+        assert!(
+            matches!(
+                delivered(&out).as_slice(),
+                [Event::CliReply { token: Some(7), handled: true, text }]
+                    if text == b"Error: command has no timestamp, use time <unix seconds>"
+            ),
+            "one reply and no clock write at {unix_time}"
+        );
+        assert_eq!(node.unix_time, unix_time);
+    }
+}
+
 // `time <secs>` and `clock sync` write the wall clock only where the host opted in (`clock_settable`), guarded against
 // moving backwards, and announce it via Event::ClockSet.
 // The `clock` read responds in either case.
