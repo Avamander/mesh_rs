@@ -77,6 +77,24 @@ fn preamble_gates_in_cad_mode() {
     );
 }
 
+/// A clear CAD alone does not lift preamble evidence.
+/// Expiry lifts it and leaves the CAD result in force.
+#[test]
+fn expired_preamble_releases() {
+    let mut gate = LbtGate::new();
+    gate.note_window(obs(None, true), LbtMode::Cad, -90);
+    gate.note_cad(false);
+    assert_eq!(gate.allow_tx(0), LbtDecision::Busy);
+    gate.expire_preamble();
+    gate.note_cad(false);
+    assert_eq!(gate.allow_tx(200), LbtDecision::Clear);
+
+    gate.note_window(obs(None, true), LbtMode::Cad, -90);
+    gate.expire_preamble();
+    gate.note_cad(true);
+    assert_eq!(gate.allow_tx(400), LbtDecision::Busy, "a busy CAD still holds");
+}
+
 /// A channel that never reads quiet must not block transmission: at the cap the gate recovers
 /// the receiver and drops its evidence, a fresh busy past the cap forces the send, and the
 /// clock re-arms.
