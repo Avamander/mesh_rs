@@ -1766,6 +1766,135 @@ fn stored_snapshot(public_key: [u8; 32]) -> ContactSnapshot {
     }
 }
 
+/// Fill every slot with a contact heard at `now` or just before it, flagged by `flags`
+fn fill_table(state: &mut State, now: Instant, flags: u8) {
+    for i in 0..state.contact_cap() {
+        let mut pk = [0xEE; 32];
+        pk[1] = (i & 0xFF) as u8;
+        pk[2] = (i >> 8) as u8;
+        let seen = now - i as u64;
+        let stored = state.upsert_contact_record(
+            pk,
+            Role::Chat,
+            flags,
+            b"c",
+            None,
+            None,
+            0,
+            0,
+            seen,
+            None,
+            WhenFull::Reject,
+        );
+        assert!(matches!(stored, ContactPush::Stored { evicted: None }));
+    }
+}
+
+/// Stored contacts sharing the sender's hash byte are only candidates.
+/// A full table loads the one that decrypts the frame, wherever it is in the list, and demotes a single resident.
+#[test]
+fn cold_resume_loads_sender() {
+    let alice = ident(1, Role::Chat);
+    let bob = ident(2, Role::Chat);
+    let decoy = |i: u8| {
+        let mut pk = ident(100 + i, Role::Chat).public_key();
+        pk[0] = alice.public_key()[0];
+        stored_snapshot(pk)
+    };
+    for sender_at in [0, 3, 6] {
+        let (mut a_proto, mut a_state) = resident_node(alice.clone(), Config::default());
+        let (mut b_proto, mut b_state) = resident_node(bob.clone(), Config::default());
+        a_proto.set_unix_time(1000);
+        b_proto.set_unix_time(1000);
+        b_proto.set_cold_contacts(true);
+        // Up for months, so a restored record ranks by its real age, below every resident
+        let now = 10_000_000_000;
+        fill_table(&mut b_state, now, 0);
+
+        let mut a_out = Vec::new();
+        a_proto
+            .build(
+                Command::SendText {
+                    txt_type: txt::TxtType::Plain,
+                    attempt: 0,
+                    timestamp: None,
+                    to: bob.public_key(),
+                    text: b"hi bob".to_vec(),
+                    token: None,
+                },
+                &mut a_state,
+                now,
+                &mut a_out,
+            )
+            .unwrap();
+        let mut records: Vec<ContactSnapshot> = (0..6).map(decoy).collect();
+        records.insert(sender_at, stored_snapshot(alice.public_key()));
+
+        let mut b_out = Vec::new();
+        b_proto
+            .build(
+                Command::ResumeContact {
+                    fault: ContactFault {
+                        hash_prefix: alice.public_key()[0],
+                        frame: reply_bytes(&a_out),
+                    },
+                    records,
+                },
+                &mut b_state,
+                now,
+                &mut b_out,
+            )
+            .unwrap();
+        let events = delivered(&b_out);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Text { from, .. } if *from == alice.public_key())),
+            "sender at {sender_at} decrypts, got {events:?}"
+        );
+        let demoted = events
+            .iter()
+            .filter(|e| matches!(e, Event::ContactDemoted { .. }))
+            .count();
+        assert_eq!(demoted, 1, "sender at {sender_at}: only the sender takes a slot");
+    }
+}
+
+/// With evicted contacts kept in flash, a peer in an active exchange outranks a favourite.
+/// The one non-favourite slot of a table of favourites would otherwise be reclaimed by the next advert.
+#[test]
+fn dm_pin_outranks_favourite() {
+    let now = 10_000_000;
+    let mut state = State::default();
+    fill_table(&mut state, now, 1);
+    let peer = state.contacts[0].public_key;
+    state.contacts[0].flags = 0;
+    state.touch_contact(&peer, now, 0);
+
+    let push = |state: &mut State, key: u8, when_full| {
+        state.upsert_contact_record(
+            [key; 32],
+            Role::Repeater,
+            0,
+            b"new",
+            None,
+            None,
+            0,
+            0,
+            now,
+            None,
+            when_full,
+        )
+    };
+    let stored = push(&mut state, 1, WhenFull::TakeAny);
+    assert!(matches!(stored, ContactPush::Stored { evicted: Some(e) } if e.flags & 1 != 0));
+    assert!(state.contact(&peer).is_some(), "the peer stays resident");
+
+    // An idle non-favourite is still taken ahead of every favourite
+    let stored = push(&mut state, 2, WhenFull::TakeAny);
+    assert!(matches!(stored, ContactPush::Stored { evicted: Some(e) } if e.public_key == [1; 32]));
+}
+
 /// A command for a contact absent from the table fails outright only on a RAM-only node.
 /// With flash behind it the command suspends, the driver reads the record by key, and the command runs again,
 /// so a peer outside the hot set is addressable, deletable and shareable.

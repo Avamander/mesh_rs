@@ -189,6 +189,8 @@ fn anon_req_non_contact_reply() {
     server.ingest_first(req, None, &mut sst, 0, &mut sout);
     let reply = Frame::parse(&reply_bytes(&sout)).unwrap();
     assert!(cst.contact(&to).is_none(), "precondition: the peer is not a contact");
+    // The pending query holds the peer's key, so a node with stored contacts reads none of them for the reply
+    client.set_cold_contacts(true);
 
     let mut cout = Vec::new();
     client.ingest_first(reply, None, &mut cst, 0, &mut cout);
@@ -787,6 +789,122 @@ fn stale_rejected_no_session() {
     }
 }
 
+// A repeater login and the admin request after it, on a node whose table is full of favourites and whose other contacts
+// are in flash.
+// New adverts between each request and its reply evict favourites and leave the repeater resident, so the replies
+// decrypt without a flash read.
+// A repeater demoted regardless is loaded back from among stored contacts with the same hash byte.
+#[test]
+fn login_reply_full_table() {
+    for demoted in [false, true] {
+        let server_id = ident(22, Role::Repeater);
+        let to = server_id.public_key();
+        let (mut client, mut cst) = resident_node(ident(21, Role::Chat), Config::default());
+        let (mut server, mut sst) = resident_node(server_id, login_cfg(None, Some(b"admin123")));
+        client.set_unix_time(5000);
+        server.set_unix_time(5000);
+        learn_each_other(&mut server, &mut sst, &mut client, &mut cst);
+        client.set_cold_contacts(true);
+        // Up for months, so a restored record ranks by its real age, below every resident
+        let now = 10_000_000_000;
+        for i in 1..cst.contact_cap() {
+            let mut key = [0xEE; 32];
+            key[1] = i as u8;
+            let stored = cst.upsert_contact_record(
+                key,
+                Role::Chat,
+                1,
+                b"favourite",
+                None,
+                None,
+                0,
+                0,
+                now,
+                None,
+                WhenFull::Reject,
+            );
+            assert!(matches!(stored, ContactPush::Stored { evicted: None }));
+        }
+
+        let requests = [
+            Command::SendLogin {
+                to,
+                password: b"admin123".to_vec(),
+                token: Some(7),
+            },
+            Command::SendBinaryReq {
+                to,
+                req_type: REQ_TYPE_GET_ACCESS_LIST,
+                data: vec![0, 0],
+                token: Some(8),
+            },
+        ];
+        for (n, cmd) in requests.into_iter().enumerate() {
+            let is_login = n == 0;
+            client.set_unix_time(5001 + n as u32);
+            let mut out = Vec::new();
+            client.build(cmd, &mut cst, now, &mut out).unwrap();
+            let mut sout = Vec::new();
+            let req = Frame::parse(&reply_bytes(&out)).unwrap();
+            server.ingest_first(req, None, &mut sst, now, &mut sout);
+            let reply = Frame::parse(&reply_bytes(&sout)).unwrap();
+            assert!(
+                sst.contacts.is_empty(),
+                "the repeater serves a client whose advert it never heard"
+            );
+
+            for seed in 0..3 {
+                let (mut other, mut ost) =
+                    resident_node(ident(100 + 10 * n as u8 + seed, Role::Chat), Config::default());
+                other.set_unix_time(5000);
+                learn_each_other(&mut other, &mut ost, &mut client, &mut cst);
+            }
+            assert!(
+                cst.contact(&to).is_some(),
+                "request {n}: adverts leave the repeater resident"
+            );
+
+            let mut cout = Vec::new();
+            if demoted {
+                let mut stored = ContactSnapshot::from(cst.contact(&to).unwrap());
+                stored.last_active = core::num::NonZeroU32::new(1);
+                cst.contacts.retain(|c| c.public_key != to);
+                client.ingest_first(reply, None, &mut cst, now, &mut cout);
+                let Some(Event::ContactFault(fault)) = deliver(&cout) else {
+                    panic!("request {n}: expected ContactFault, got {:?}", delivered(&cout));
+                };
+                let fault = fault.clone();
+                let mut records = vec![stored];
+                for seed in 0..5 {
+                    let mut other = records[0].clone();
+                    other.public_key = ident(200 + seed, Role::Chat).public_key();
+                    other.public_key[0] = to[0];
+                    records.push(other);
+                }
+                cout.clear();
+                let cmd = Command::ResumeContact { fault, records };
+                client.build(cmd, &mut cst, now, &mut cout).unwrap();
+            } else {
+                client.ingest_first(reply, None, &mut cst, now, &mut cout);
+            }
+            let events = delivered(&cout);
+            assert!(
+                events.iter().any(|e| match e {
+                    Event::LoginResult {
+                        success,
+                        is_admin,
+                        token,
+                        ..
+                    } => is_login && *success && *is_admin && *token == Some(7),
+                    Event::BinaryResponse { token, .. } => !is_login && *token == Some(8),
+                    _ => false,
+                }),
+                "request {n}, demoted {demoted}: got {events:?}"
+            );
+        }
+    }
+}
+
 // A SendLogin is an ANON_REQ reported without a CRC, flooded without a cached path and DIRECT with
 // one.
 // The server replies to a flood with a PATH return containing the login reply as its RESPONSE extra, and to a DIRECT
@@ -1111,9 +1229,15 @@ fn status_reply_token() {
         }
     };
     let errors = alloc::format!("\"errors\":{raised},");
-    assert!(cli(b"stats-core").contains(&errors), "stats-core reports the raised flags");
+    assert!(
+        cli(b"stats-core").contains(&errors),
+        "stats-core reports the raised flags"
+    );
     cli(b"clear stats");
-    assert!(cli(b"stats-core").contains("\"errors\":0,"), "clear stats clears the flags");
+    assert!(
+        cli(b"stats-core").contains("\"errors\":0,"),
+        "clear stats clears the flags"
+    );
 }
 
 // GET_ACCESS_LIST enumerates authenticated sessions and standing ACL grants (setperm) as pubkey_prefix(6) | perms(1)
@@ -1446,7 +1570,10 @@ fn req_and_cli_replay_gates() {
             !replied(&mut server, &mut st, cli(5010, b"set name first")),
             "{label}: a replayed CLI text gets no reply"
         );
-        assert_eq!(server.identity.name, b"second", "{label}: a replayed CLI text is not run");
+        assert_eq!(
+            server.identity.name, b"second",
+            "{label}: a replayed CLI text is not run"
+        );
 
         // After a reboot the watermarks are zero and only the ACL grant is restored.
         // Once a clock source is set, frames stamped more than 15 minutes before that time are replays.
@@ -1460,14 +1587,20 @@ fn req_and_cli_replay_gates() {
                 !replied(&mut server, &mut st, cli(5010, b"set name first")),
                 "a CLI text from before the reboot gets no reply"
             );
-            assert_ne!(server.identity.name, b"first", "a CLI text from before the reboot is not run");
+            assert_ne!(
+                server.identity.name, b"first",
+                "a CLI text from before the reboot is not run"
+            );
             assert!(
                 !replied(&mut server, &mut st, status_req(5050)),
                 "a REQ from before the reboot gets no reply"
             );
             replied(&mut server, &mut st, cli(100_001, b"set name third"));
             assert_eq!(server.identity.name, b"third", "a new CLI text runs");
-            assert!(replied(&mut server, &mut st, status_req(100_002)), "a new REQ is answered");
+            assert!(
+                replied(&mut server, &mut st, status_req(100_002)),
+                "a new REQ is answered"
+            );
         }
     }
 }
@@ -1968,7 +2101,10 @@ fn own_post_not_pushed_back() {
     );
     server.set_unix_time(5000 + 3 * state::POST_SYNC_DELAY_SECS);
     tick_until_push(&mut server, &mut st, state::PUSH_NOTIFY_DELAY_MS);
-    assert!(matches!(session(&st, reader_pub).push, state::RoomPush::InFlight { .. }));
+    assert!(matches!(
+        session(&st, reader_pub).push,
+        state::RoomPush::InFlight { .. }
+    ));
     let (req, inner) = keep_alive_req(&reader_id, &server_id, 5100, own_ts);
     let mut kout = Vec::new();
     server.ingest_first(req, None, &mut st, 0, &mut kout);
@@ -1981,7 +2117,11 @@ fn own_post_not_pushed_back() {
     );
     assert_eq!(ack.payload[4], 1, "the author's newest post is the one unsynced post");
     let s = session(&st, reader_pub);
-    assert_eq!(s.push, state::RoomPush::default(), "the keep-alive clears the in-flight push");
+    assert_eq!(
+        s.push,
+        state::RoomPush::default(),
+        "the keep-alive clears the in-flight push"
+    );
     assert_eq!(s.sync_since, own_ts, "the reader's cursor replaces the room's");
 
     // A zero cursor is absent or padding and leaves the room's cursor in place

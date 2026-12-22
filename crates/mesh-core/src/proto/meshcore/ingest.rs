@@ -799,13 +799,15 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                         for_us = true; // a RESPONSE that decrypts is addressed to the local node
                         Self::handle_contact_response(&from, &raw, st, out);
                     }
-                    DmOpen::Cold(hash_prefix) => Self::fault_cold_contact(pkt, hash_prefix, out),
-                    DmOpen::NotForUs => {
+                    unopened => {
                         // An anonymous query's reply can come from a peer not in the contact
                         // table, so the pending entry's full key derives the shared secret.
+                        // It is tried before the stored contacts, which need a flash scan.
                         if let Some((from, raw)) = self.open_pending_query_response(pkt, st) {
                             for_us = true;
                             Self::handle_contact_response(&from, &raw, st, out);
+                        } else if let DmOpen::Cold(hash_prefix) = unopened {
+                            Self::fault_cold_contact(pkt, hash_prefix, out);
                         }
                     }
                 }

@@ -9,7 +9,7 @@ use crate::flash_store::{Stores, advert_key, contact_key, contact_prefix};
 use crate::flash_window::{Health, Snapshot};
 use crate::records::{self, ContactRecord};
 
-/// Maximum stored contacts returned for a cold-contact DM fault.
+/// Maximum distinct stored contacts returned for a cold-contact DM fault.
 /// The lookup key is a 1-byte prefix, so multiple contacts can collide,
 /// and any colliding sender beyond this limit will not be decrypted.
 const CONTACT_FAULT_CANDIDATES: usize = 8;
@@ -111,8 +111,8 @@ async fn read_contacts_by_hash<F: NorFlash + MultiwriteNorFlash>(
 ) -> Vec<ContactRecord> {
     // A 1-byte hash can match many records, so cap the result vector to bound heap allocation
     let cap = CONTACT_FAULT_CANDIDATES;
-    let mut records = Vec::with_capacity(cap);
-    let mut past_cap = 0usize;
+    let mut found = Vec::with_capacity(cap);
+    let mut past_cap = false;
     let result = stores
         .contacts_for_each(session, |key, bytes| {
             // Match the key's first pubkey byte before decoding, so only a real hash hit is parsed
@@ -124,13 +124,8 @@ async fn read_contacts_by_hash<F: NorFlash + MultiwriteNorFlash>(
                 return;
             }
             match records::from_slice::<ContactRecord>(bytes) {
-                Ok(rec) => {
-                    if records.len() < cap {
-                        records.push(rec);
-                    } else {
-                        past_cap += 1;
-                    }
-                }
+                // The scan also returns superseded versions of a rewritten record, folded into one slot
+                Ok(rec) => past_cap |= !records::fold_distinct(&mut found, rec, cap),
                 Err(_) => defmt::warn!("storage: contact unreadable"),
             }
         })
@@ -138,15 +133,14 @@ async fn read_contacts_by_hash<F: NorFlash + MultiwriteNorFlash>(
     if result.is_err() {
         defmt::warn!("storage: contact-by-hash read failed");
     }
-    if past_cap > 0 {
+    if past_cap {
         defmt::warn!(
-            "storage: {=usize} stored contacts beyond the {=usize}-entry lookup limit share that \
-             key prefix, so a message from one of them may not decrypt",
-            past_cap,
+            "storage: more than {=usize} stored contacts share a key prefix, so a message from one \
+             of them may not decrypt",
             cap
         );
     }
-    records
+    found
 }
 
 /// Stream stored contacts not present in the resident table to the engine task one page at a time.

@@ -626,7 +626,7 @@ pub enum WhenFull {
     Reject,
     /// Evict the least recently seen non-favourite, rejecting when every slot holds a favourite
     TakeStranger,
-    /// Evict the least recently seen resident whatever its flag
+    /// Evict the least recently seen non-favourite, or a favourite when every other slot is in an active conversation
     TakeAny,
 }
 
@@ -810,29 +810,35 @@ impl State {
     /// The slot to reclaim when the table is full, or `None` when `when_full` allows none.
     /// The slot is the least-recently-seen contact, and of two seen at the same time the one with the longer route
     /// (a contact without a route counts as farthest).
-    /// A favourite is evicted only under [`WhenFull::TakeAny`], and only when there is no non-favourite.
     /// A peer DMed within [`DM_PIN_SECS`] is evicted only when every other candidate was also DMed within it, so
     /// high-volume advert traffic cannot evict an active conversation.
+    /// A favourite is a candidate only under [`WhenFull::TakeAny`], ranked after the non-favourites but before a peer
+    /// in an active conversation, whose reply decrypts only from a resident contact.
     #[must_use]
     fn evict_candidate(&self, now: Instant, when_full: WhenFull) -> Option<usize> {
-        let least = |favourite: bool| {
+        let least = |favourites: bool| {
             self.contacts
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| (c.flags & 1 != 0) == favourite)
+                .filter(|(_, c)| favourites || c.flags & 1 == 0)
                 .min_by_key(|(_, c)| {
                     let distance = c.out_path.as_ref().map_or(usize::MAX, |p| p.hops().len());
                     let in_conversation = c
                         .last_dm_secs
                         .is_some_and(|dm| monotonic_secs(now).get().saturating_sub(dm.get()) < DM_PIN_SECS);
-                    (in_conversation, c.last_seen, core::cmp::Reverse(distance))
+                    (
+                        in_conversation,
+                        c.flags & 1 != 0,
+                        c.last_seen,
+                        core::cmp::Reverse(distance),
+                    )
                 })
                 .map(|(i, _)| i)
         };
         match when_full {
             WhenFull::Reject => None,
             WhenFull::TakeStranger => least(false),
-            WhenFull::TakeAny => least(false).or_else(|| least(true)),
+            WhenFull::TakeAny => least(true),
         }
     }
 
