@@ -95,7 +95,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     /// Apply a parsed admin command in-RAM and return the reply text.
     /// `advert` pushes its frame into `out`, and reads report the live value.
-    /// `sender_ts` is the timestamp of the command message, used by `clock sync`.
+    /// `sender_ts` is the timestamp of the command message, used by `clock sync`, and 0 on the local link.
     pub(super) fn apply_admin_cli(
         &mut self,
         cmd: cli::AdminCommand,
@@ -233,6 +233,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 String::from(reply)
             }
             cli::AdminCommand::SetClock(secs) => self.admin_set_clock(secs, false, out),
+            // A local command has no message timestamp to adopt
+            cli::AdminCommand::SyncClock if sender_ts == 0 && self.cfg.clock_settable => String::from(CLOCK_NO_TIMESTAMP),
             cli::AdminCommand::SyncClock => self.admin_set_clock(sender_ts, true, out),
             cli::AdminCommand::GetClock => {
                 let (year, month, day, hour, minute, _) = crate::civil::utc_fields_from_unix(i64::from(self.unix_time));
@@ -1112,6 +1114,8 @@ fn gnss_report(read: Option<crate::GnssReader>, format: fn(&crate::GnssReadback)
 const BAD_REGION_NAME: &str = "Error: bad region name";
 const UNKNOWN_REGION: &str = "Error: unknown region";
 const CLOCK_HOST_MANAGED: &str = "Error: clock is host-managed";
+/// Refusal of a `clock sync` without a message timestamp
+const CLOCK_NO_TIMESTAMP: &str = "Error: command has no timestamp, use time <unix seconds>";
 
 /// Seconds in one unit rounded down, as upstream spells an age or a duration (`45s`, `12m`, `3h`)
 struct Dur(u32);
