@@ -95,19 +95,8 @@ impl<'a> KeyShareEntry<'a> {
 mod tests {
     use super::*;
 
-    use std::sync::Once;
-
-    static INIT: Once = Once::new();
-
-    fn setup() {
-        INIT.call_once(|| {
-            env_logger::init();
-        });
-    }
-
     #[test]
     fn test_parse_empty() {
-        setup();
         let buffer = [
             0x00, 0x17, // Secp256r1
             0x00, 0x00, // key_exchange length = 0 bytes
@@ -120,7 +109,6 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        setup();
         let buffer = [
             0x00, 0x17, // Secp256r1
             0x00, 0x02, // key_exchange length = 2 bytes
