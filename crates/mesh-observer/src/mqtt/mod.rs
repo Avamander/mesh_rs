@@ -15,7 +15,7 @@ pub mod ws;
 pub use backoff::Backoff;
 pub use codec::{ConnectOptions, ConnectReturnCode, QoS, Will};
 pub use stream::{CountingSink, WINDOW};
-pub use token::{Claims, Login, TOKEN_MAX, TOKEN_TTL_SECS, USERNAME_MAX, login, mint, write_username};
+pub use token::{Claims, Login, TOKEN_MAX, TOKEN_TTL_SECS, USERNAME_MAX, login, mint, owner_token, write_username};
 
 use core::fmt;
 

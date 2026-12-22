@@ -1,8 +1,10 @@
 //! MeshCore auth token, the MQTT login of brokers that authenticate by signature.
 //!
-//! The token is a JWT with the claims `publicKey`, `iat`, `exp` and `aud`, signed with the identity key of the node.
+//! The token is a JWT with the claims `publicKey`, `iat`, `exp`, `aud` and `owner`, signed with the identity key of the
+//! node.
 //! The broker verifies the signature against the `publicKey` claim, so it shares no secret with the node.
-//! The `aud` claim restricts the token to one broker.
+//! The `aud` claim restricts the token to one broker, and `owner` identifies the account that owns the observer.
+//! The same token without `aud` is the payload of the retained `owner` message.
 //!
 //! The format has two differences from a JWS with an RFC 8037 signature, and brokers reject tokens without them:
 //!
@@ -13,8 +15,9 @@
 
 use core::fmt::{self, Write};
 
-/// Maximum token length in bytes
-pub const TOKEN_MAX: usize = 512;
+/// Maximum token length in bytes.
+/// The longest token with an unescaped 64-byte audience is 545 bytes: 20-digit times, the audience and an owner.
+pub const TOKEN_MAX: usize = 576;
 
 /// Capacity in bytes for a username, which is 67 bytes for a token login: `v1_` and 64 hex characters
 pub const USERNAME_MAX: usize = 68;
@@ -78,13 +81,39 @@ pub fn login(
         &Claims {
             public_key,
             issued_at: now_unix,
-            expires_at: now_unix + TOKEN_TTL_SECS,
+            expires_at: now_unix.saturating_add(TOKEN_TTL_SECS),
             audience,
+            owner: settings.owner.as_ref(),
         },
         sign,
     )?;
     login.password.truncate(n);
     Ok(login)
+}
+
+/// Build the payload of the retained `owner` message into `out`, returning its length.
+/// The token has the claims `publicKey`, `iat`, `exp` and `owner`, and no `aud`.
+///
+/// # Errors
+/// Returns [`TokenError::BufferTooSmall`] if `out` is shorter than the token.
+pub fn owner_token(
+    out: &mut [u8],
+    public_key: &[u8; 32],
+    owner: &[u8; 32],
+    now_unix: u64,
+    sign: impl FnOnce(&[u8]) -> [u8; 64],
+) -> Result<usize, TokenError> {
+    mint(
+        out,
+        &Claims {
+            public_key,
+            issued_at: now_unix,
+            expires_at: now_unix.saturating_add(TOKEN_TTL_SECS),
+            audience: "",
+            owner: Some(owner),
+        },
+        sign,
+    )
 }
 
 /// Claims of a token
@@ -97,6 +126,8 @@ pub struct Claims<'a> {
     pub expires_at: u64,
     /// `aud`, target broker audience, omitted when empty
     pub audience: &'a str,
+    /// `owner`, public key of the account that owns the observer, omitted when `None`
+    pub owner: Option<&'a [u8; 32]>,
 }
 
 /// Build a token into `out`, returning its length.
@@ -129,6 +160,9 @@ pub fn mint(out: &mut [u8], claims: &Claims<'_>, sign: impl FnOnce(&[u8]) -> [u8
     );
     if !claims.audience.is_empty() {
         let _ = write!(payload, r#","aud":"{}""#, JsonStr(claims.audience));
+    }
+    if let Some(owner) = claims.owner {
+        let _ = write!(payload, r#","owner":"{}""#, HexUpper(owner));
     }
     let _ = payload.write_char('}');
     let overflowed = payload.full;
@@ -309,6 +343,7 @@ mod tests {
                 issued_at: 1_700_000_000,
                 expires_at: 1_700_003_600,
                 audience: "mqtt.waev.app",
+                owner: None,
             },
             |input| id.sign(input),
         )
@@ -375,6 +410,7 @@ mod tests {
                 issued_at: NOW,
                 expires_at: NOW + TOKEN_TTL_SECS,
                 audience: "mqtt.waev.app",
+                owner: None,
             },
             |input| id.sign(input),
         )
@@ -401,6 +437,7 @@ mod tests {
                 issued_at: 1,
                 expires_at: 2,
                 audience: "",
+                owner: None,
             },
             |input| id.sign(input),
         )
@@ -425,6 +462,7 @@ mod tests {
                         issued_at: 1,
                         expires_at: 2,
                         audience: "b",
+                        owner: None,
                     },
                     |input| id.sign(input),
                 ),
@@ -440,5 +478,60 @@ mod tests {
         let mut out = String::new();
         write_username(&mut out, &[0x0a, 0xbc]).unwrap();
         assert_eq!(out, "v1_0ABC");
+    }
+
+    /// `owner_token` signs `publicKey`, `iat`, `exp`, and `owner` without `aud`, and `login` includes `owner` when set
+    #[test]
+    fn owner_token_and_login_owner_claim() {
+        const NOW: u64 = 1_700_000_000;
+        let id = signer();
+        let public = id.public_key();
+        let owner = [0xABu8; 32];
+        let mut buf = [0u8; TOKEN_MAX];
+        let n = owner_token(&mut buf, &public, &owner, NOW, |input| id.sign(input)).expect("fits in TOKEN_MAX");
+
+        let token = core::str::from_utf8(&buf[..n]).expect("ASCII");
+        let parts: Vec<&str> = token.split('.').collect();
+        assert_eq!(parts.len(), 3, "a JWS has three segments: {token}");
+        assert_eq!(
+            String::from_utf8(decode_b64url(parts[0])).unwrap(),
+            r#"{"alg":"Ed25519","typ":"JWT"}"#
+        );
+
+        let claims = String::from_utf8(decode_b64url(parts[1])).unwrap();
+        assert!(
+            claims.contains(&alloc::format!(r#""publicKey":"{}""#, HexUpper(&public))),
+            "{claims}"
+        );
+        assert!(claims.contains(r#""iat":1700000000"#), "{claims}");
+        assert!(claims.contains(r#""exp":1700003600"#), "{claims}");
+        assert!(
+            claims.contains(&alloc::format!(r#""owner":"{}""#, HexUpper(&owner))),
+            "{claims}"
+        );
+        assert!(!claims.contains(r#""aud""#), "{claims}");
+
+        let signing_input = &token[..token.rfind('.').unwrap()];
+        let sig_bytes: Vec<u8> = (0..parts[2].len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&parts[2][i..i + 2], 16).expect("hex"))
+            .collect();
+        let sig: [u8; 64] = sig_bytes.try_into().expect("64 bytes");
+        mesh_core::crypto::sig::verify(&public, signing_input.as_bytes(), &sig)
+            .expect("owner token must verify against its publicKey claim");
+
+        let settings = crate::Settings {
+            audience: heapless::Vec::from_slice(b"mqtt.waev.app").unwrap(),
+            owner: Some(owner),
+            ..Default::default()
+        };
+        let signed = login(&settings, &public, NOW, |input| id.sign(input)).expect("a token");
+        let login_token = core::str::from_utf8(signed.password.as_slice()).expect("ASCII");
+        let login_claims = String::from_utf8(decode_b64url(login_token.split('.').nth(1).unwrap())).unwrap();
+        assert!(login_claims.contains(r#""aud":"mqtt.waev.app""#), "{login_claims}");
+        assert!(
+            login_claims.contains(&alloc::format!(r#""owner":"{}""#, HexUpper(&owner))),
+            "{login_claims}"
+        );
     }
 }

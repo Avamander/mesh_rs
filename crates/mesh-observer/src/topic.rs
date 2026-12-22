@@ -20,6 +20,8 @@ pub enum MessageType {
     Packets,
     /// Repeaters received at zero hops
     Neighbors,
+    /// Signed statement of the account that owns the observer, retained
+    Owner,
 }
 
 impl MessageType {
@@ -30,6 +32,7 @@ impl MessageType {
             MessageType::Status => "status",
             MessageType::Packets => "packets",
             MessageType::Neighbors => "neighbors",
+            MessageType::Owner => "owner",
         }
     }
 }
