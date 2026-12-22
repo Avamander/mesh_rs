@@ -18,8 +18,8 @@ use embassy_net::{Config, DhcpConfig, HardwareAddress, IpAddress, IpEndpoint};
 use embassy_time::{Duration, Instant, Timer, WithTimeout, with_deadline};
 use embedded_hal::digital::OutputPin;
 use firmware_common::addr_fmt::Ipv4;
-use firmware_common::engine::STEP_THRESHOLD_SECS;
 use firmware_common::sntp;
+use firmware_common::wall_clock::{self, Phase};
 
 /// Handle to the network stack.
 /// Re-exported so a board can name it in its own task without depending on the stack crate.
@@ -231,8 +231,20 @@ pub async fn offer_from_dhcp(stack: Stack<'static>) -> Option<sntp::DhcpOffer> {
     None
 }
 
-/// Query one NTP server and return its transmit timestamp as Unix seconds
-pub async fn sntp_query(stack: Stack<'static>, server: IpAddress) -> Option<u32> {
+/// Timeout for a usable NTP reply
+const NTP_WINDOW: Duration = Duration::from_secs(5);
+
+/// Value returned by the server in its reply, from the uptime on a chip without a registered RNG
+fn ntp_nonce() -> u64 {
+    match (firmware_common::random::draw_u32(), firmware_common::random::draw_u32()) {
+        (Some(high), Some(low)) => (u64::from(high) << 32) | u64::from(low),
+        _ => Instant::now().as_ticks(),
+    }
+}
+
+/// Query one NTP server and return the time at the reception of its reply.
+/// Unusable replies are skipped until [`NTP_WINDOW`] elapses.
+pub async fn sntp_query(stack: Stack<'static>, server: IpAddress) -> Option<Phase> {
     let mut rx_meta = [PacketMetadata::EMPTY; 2];
     // Allow extension and authentication fields after the base response
     let mut rx_buf = [0u8; 256];
@@ -241,17 +253,43 @@ pub async fn sntp_query(stack: Stack<'static>, server: IpAddress) -> Option<u32>
     let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx_buf, &mut tx_meta, &mut tx_buf);
     // Bind an ephemeral client port
     socket.bind(0).ok()?;
+    let nonce = ntp_nonce();
+    let request = sntp::request(nonce);
+    let sent = Instant::now();
     socket
-        .send_to(&sntp::request(), IpEndpoint::new(server, sntp::SERVER_PORT))
+        .send_to(&request, IpEndpoint::new(server, sntp::SERVER_PORT))
         .await
         .ok()?;
 
-    // Parse directly from the socket buffer to allow extended responses
-    socket
-        .recv_from_with(|reply, _| sntp::transmit_timestamp(reply))
-        .with_timeout(Duration::from_secs(5))
+    let deadline = sent + NTP_WINDOW;
+    loop {
+        // Parse directly from the socket buffer to allow extended responses
+        let phase = with_deadline(
+            deadline,
+            socket.recv_from_with(|reply, _| {
+                sntp::reply_phase(reply, nonce, sent.as_micros(), Instant::now().as_micros())
+            }),
+        )
         .await
-        .ok()?
+        .ok()?;
+        if let Some(phase) = phase {
+            defmt::info!(
+                "sntp: round trip {=u64} us, uncertainty {=u32} us",
+                phase.uptime_us.saturating_sub(sent.as_micros()),
+                phase.sigma_us
+            );
+            return Some(phase);
+        }
+        defmt::warn!("sntp: unusable reply skipped");
+    }
+}
+
+/// Network time minus the wall clock in milliseconds, `None` while the clock is unset
+fn clock_offset_ms(phase: &Phase) -> Option<i64> {
+    let clock_ms = wall_clock::seeded_wall_clock_unix_ms()?;
+    let elapsed_us = Instant::now().as_micros().saturating_sub(phase.uptime_us);
+    let network_ms = phase.reference_unix_us.saturating_add(elapsed_us) / 1_000;
+    Some(network_ms.cast_signed() - clock_ms.cast_signed())
 }
 
 /// Return the DHCP-leased default gateway as raw IPv4 octets, if present
@@ -308,8 +346,8 @@ pub async fn sync_once(stack: Stack<'static>, host: &'static str) -> bool {
     for address in &leased {
         queried = true;
         let [a, b, c, d] = *address;
-        if let Some(unix) = sntp_query(stack, IpAddress::v4(a, b, c, d)).await {
-            answer = Some((Some(*address), unix));
+        if let Some(phase) = sntp_query(stack, IpAddress::v4(a, b, c, d)).await {
+            answer = Some((Some(*address), phase));
             break;
         }
         defmt::warn!("sntp: {} did not answer", Ipv4(*address));
@@ -318,7 +356,7 @@ pub async fn sync_once(stack: Stack<'static>, host: &'static str) -> bool {
     if answer.is_none() {
         if let Some(server) = resolve(stack, host).await {
             queried = true;
-            answer = sntp_query(stack, server).await.map(|unix| (None, unix));
+            answer = sntp_query(stack, server).await.map(|phase| (None, phase));
         }
     }
     // No upstream server answered and the pool did not resolve, so query the gateway.
@@ -332,12 +370,12 @@ pub async fn sync_once(stack: Stack<'static>, host: &'static str) -> bool {
         defmt::info!("sntp: using gateway fallback {}", Ipv4(gateway));
         answer = sntp_query(stack, IpAddress::v4(a, b, c, d))
             .await
-            .map(|unix| (Some(gateway), unix));
+            .map(|phase| (Some(gateway), phase));
         if answer.is_none() {
             defmt::warn!("sntp: gateway {} fallback did not answer", Ipv4(gateway));
         }
     }
-    let Some((server, unix)) = answer else {
+    let Some((server, phase)) = answer else {
         if queried {
             defmt::warn!("sntp: no usable reply");
             sntp::fetched(sntp::SyncState::NoReply, leased.first().copied());
@@ -347,15 +385,19 @@ pub async fn sync_once(stack: Stack<'static>, host: &'static str) -> bool {
         }
         return false;
     };
-    let correction = sntp::apply(unix);
+    let offset_ms = clock_offset_ms(&phase);
+    let correction = sntp::apply(phase);
+    let unix = phase.reference_unix_us / 1_000_000;
     match correction {
-        sntp::Correction::Seed => defmt::info!("sntp: clock set to {=u32} UNIX", unix),
-        sntp::Correction::Step => defmt::info!("sntp: clock stepped to {=u32} UNIX", unix),
-        sntp::Correction::Hold => defmt::info!(
-            "sntp: {=u32} UNIX, within {=u32} s of the clock",
-            unix,
-            STEP_THRESHOLD_SECS
-        ),
+        sntp::Correction::Seed => defmt::info!("sntp: clock set to {=u64} UNIX", unix),
+        sntp::Correction::Step => defmt::info!("sntp: clock stepped to {=u64} UNIX", unix),
+        sntp::Correction::Hold => defmt::info!("sntp: {=u64} UNIX, clock not stepped", unix),
+    }
+    if let Some(offset_ms) = offset_ms {
+        defmt::info!("sntp: network time minus clock was {=i64} ms", offset_ms);
+    }
+    if let Some(rate) = wall_clock::rate_estimate() {
+        defmt::info!("sntp: uptime rate {=i32} ppb, uncertainty {=u32} ppb", rate.rate_ppb, rate.sigma_ppb);
     }
     sntp::fetched(correction.into(), server);
     true
