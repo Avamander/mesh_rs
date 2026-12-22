@@ -42,6 +42,7 @@ use mesh_core::proto::meshcore::{Command, FIRMWARE_VERSION_NUMBER, RxRoute};
 
 use crate::battery;
 use crate::engine;
+use crate::identity::IdentityFault;
 #[cfg(feature = "net")]
 use crate::netcfg;
 use crate::power::{self, PowerMode, PowerSource};
@@ -808,8 +809,18 @@ pub struct Info {
     /// Coding-rate denominator: 5 to 8 for rates 4/5 to 4/8
     pub cr_denom: u8,
     pub tx_power_dbm: i32,
-    /// Node public key, of which the identity page shows the first three bytes
-    pub address: [u8; 32],
+    /// Node public key, of which the identity page shows the first three bytes, or the reason there is none
+    pub address: Result<[u8; 32], IdentityFault>,
+}
+
+/// First three bytes of the node's public key in hex, or the reason there is none
+pub fn address_text(address: &Result<[u8; 32], IdentityFault>) -> heapless::String<24> {
+    let mut text = heapless::String::new();
+    let _ = match address {
+        Ok(key) => write!(text, "{}", mesh_core::hex::encode(&key[..3])),
+        Err(fault) => text.write_str(fault.title()),
+    };
+    text
 }
 
 /// Snapshot of live readings
@@ -1263,18 +1274,14 @@ where
     let first = cur.y;
     // Omit the role label for chat nodes and show only the address
     if info.role == Role::Chat {
-        let _ = write!(l, "{}", mesh_core::hex::encode(&info.address[..3]));
+        let _ = l.push_str(&address_text(&info.address));
     } else {
-        let _ = write!(
-            l,
-            "{}  {}",
-            role_word(info.role),
-            mesh_core::hex::encode(&info.address[..3])
-        );
+        let _ = write!(l, "{}  {}", role_word(info.role), address_text(&info.address));
     }
-    row(d, style, cur, &l, Tone::Normal)?;
-    // Only a chat node serves a phone, and only its address row leaves the column room
-    if info.role == Role::Chat {
+    let tone = if info.address.is_ok() { Tone::Normal } else { Tone::Fault };
+    row(d, style, cur, &l, tone)?;
+    // Only a chat node with an identity serves a phone, and only its address row leaves the column room
+    if info.role == Role::Chat && info.address.is_ok() {
         l.clear();
         let _ = write!(l, "recv: {}", live.recv_waiting);
         let tone = if live.recv_waiting > 0 { Tone::Warning } else { Tone::Normal };
@@ -1615,7 +1622,7 @@ where
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LongPress {
     /// The storage page confirmed a format.
-    /// The board draws its formatting page first and then runs `flash_store::format_stores`, so the erase and
+    /// The board draws its formatting page first and then runs `flash_store::erase_stores`, so the erase and
     /// subsequent reset do not interrupt a display refresh, and holds that page on success until the reset completes.
     Format,
     /// A zero-hop advert was requested from the Identity page

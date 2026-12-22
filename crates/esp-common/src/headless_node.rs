@@ -27,6 +27,7 @@ use firmware_common::boot::AddonRecords;
 use firmware_common::engine::{Engine, NoHooks};
 use firmware_common::flash_store::Stores;
 use firmware_common::flash_window::Snapshot;
+use firmware_common::identity::IdentityFault;
 use firmware_common::store_task::BootExt;
 use firmware_common::{BoardConfig, CompanionCmdSender, sx1262};
 use lora_phy::mod_params::RadioError;
@@ -283,7 +284,8 @@ pub struct RadioWiring<S: 'static, Ctrl, Hold> {
 pub struct PanelBoot {
     pub cfg: BoardConfig,
     pub preset: RadioConfig,
-    pub address: [u8; 32],
+    /// Node public key, or the reason there is none
+    pub address: Result<[u8; 32], IdentityFault>,
     pub cmds: CompanionCmdSender,
     pub state: &'static RefCell<State>,
 }
@@ -459,10 +461,6 @@ where
         firmware_common::identity::provision(&mut fs, partitions.identity(), partitions.identity_len(), &cfg, |s| {
             *s = entropy.seed()
         });
-    let quarantined = node_id.quarantined;
-    let jitter_seed = node_id.jitter_seed;
-    // Read before the engine consumes the record it came from
-    let public_key = node_id.identity.public_key();
     let name_suffix = node_id.name_suffix;
     // The stack's own seed, so its ports and sequence numbers cannot be derived from the device MAC
     #[cfg(feature = "wifi")]
@@ -475,10 +473,37 @@ where
     // Mount the store, which never writes, so a blank part leaves the node on build defaults
     let mut flash = Flash::new(fs, partitions);
     let mut boot = crate::storage::open_with::<AddonRecords<A, X::Records>>(&mut flash).await;
+    let headless = crate::headless::boot();
+    let key = match node_id.node.into_key() {
+        Ok(key) => key,
+        // Without an identity only the storage task, the console and the panel run, and the panel names the fault
+        Err(fault) => {
+            let (_, preset) = firmware_common::boot::open_settings(&mut boot, &mut cfg, name_suffix);
+            spawner.spawn(
+                X::storage_task(flash, core::mem::replace(&mut boot.stores, Err(())), boot.health)
+                    .expect("spawn storage"),
+            );
+            drop(boot);
+            panel(
+                spawner,
+                PanelBoot {
+                    cfg,
+                    preset,
+                    address: Err(fault),
+                    cmds: headless.cmd_sender(),
+                    state: headless.init_engine_state(State::default()),
+                },
+            );
+            firmware_common::identity::halt(fault, |line| defmt::error!("{=str}", line)).await
+        }
+    };
+    let jitter_seed = key.jitter_seed;
+    // Read before the engine consumes the record it came from
+    let public_key = key.identity.public_key();
     let mut node = firmware_common::boot::open_node::<_, WithAddons<A, X::Filter>>(
         &mut boot,
         &mut cfg,
-        node_id.identity,
+        key.identity,
         name_suffix,
     );
     let filter = node.engine.protocol_mut().filter_mut();
@@ -491,7 +516,6 @@ where
         firmware_common::sx1262::apply_fem_settings(&boot.settings);
     }
     info!("identity {=[u8]:02x} \"{=str}\"", public_key, node.node_name.as_str(),);
-    let headless = crate::headless::boot();
     let engine_state = headless.init_engine_state(node.state);
     // Transfer exclusive flash and store ownership to the storage task
     spawner.spawn(
@@ -514,13 +538,7 @@ where
     let radio_present = firmware_common::radio::sx126x_chip_present(spi.get_mut(), &mut reset).await;
     let spi: &'static Mutex<CriticalSectionRawMutex, S> = spi;
 
-    // A damaged identity keeps the radio disabled, since a throwaway key advertised now is discarded on recovery
-    if quarantined {
-        defmt::error!(
-            "identity is damaged, so the radio is disabled. Run wipe-identity on the console to \
-             start over as a new node"
-        );
-    } else if radio_present {
+    if radio_present {
         let pins = sx1262::Pins {
             reset: sx1262::Reset::Pin(reset),
             dio1,
@@ -598,7 +616,7 @@ where
         PanelBoot {
             cfg,
             preset: node.radio_preset,
-            address: public_key,
+            address: Ok(public_key),
             cmds: headless.cmd_sender(),
             state: engine_state,
         },

@@ -58,11 +58,6 @@ pub trait VendorHook: Sync {
     /// Log the `config` report lines specific to this build, before the engine settings
     fn config_report(&self) {}
 
-    /// A confirmed `storage-format`
-    fn format_store(&self) {
-        crate::flash_store::request_format();
-    }
-
     /// This build's clause at the end of the `storage` mount line
     fn storage_line(&self, _line: &mut LogLine) {}
 
@@ -413,6 +408,15 @@ pub fn wait_cli() -> impl Future<Output = Frame> {
     ENGINE_CLI.wait()
 }
 
+/// Answer frame CLI lines from the firmware console alone, on a node without an engine
+pub async fn serve_console_cli() -> ! {
+    loop {
+        let line = wait_cli().await;
+        let (prefix, bare) = cli::split_reply_prefix(core::str::from_utf8(&line).unwrap_or(""));
+        push_cli_reply(prefix.as_bytes(), false, &[], bare.as_bytes()).await;
+    }
+}
+
 /// Answer a frame CLI line on the push queue for a link with no companion server.
 /// The engine's text
 /// is used when it handled the line, else the firmware console, else the unrecognized-line reply.
@@ -556,7 +560,10 @@ fn dispatch(line: &[u8]) -> Option<Outcome> {
                 UNSUPPORTED
             });
         }
-        ConsoleCommand::StorageFormatConfirm => hook().format_store(),
+        ConsoleCommand::StorageFormatConfirm => {
+            log("OK - formatting, the node reboots when done. If it does not, run `storage`");
+            crate::flash_store::request_format();
+        }
         ConsoleCommand::StorageFormat => {
             log("storage: this erases all flash data. Type `storage-format confirm` to proceed");
         }

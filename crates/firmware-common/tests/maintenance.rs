@@ -203,7 +203,7 @@ fn format_before_identity_erase() {
 
     // Simulate storage wipe completion so the identity page erase can proceed
     note(Step::StoreFormatted);
-    flash_store::wipe_finished(true);
+    flash_store::erase_finished(flash_store::Erase::Wipe, flash_store::EraseStatus::Done);
     until_reset(running.as_mut());
 
     assert_eq!(
@@ -226,7 +226,7 @@ fn beyond_store_cleared_on_wipe() {
         let mut running = pin!(server(&mut board));
         assert!(step(running.as_mut()).is_pending());
         note(Step::StoreFormatted);
-        flash_store::wipe_finished(true);
+        flash_store::erase_finished(flash_store::Erase::Wipe, flash_store::EraseStatus::Done);
         until_reset(running.as_mut());
     }
 

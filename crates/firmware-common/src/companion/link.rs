@@ -125,6 +125,26 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DfuRequested;
 
+/// Serve the companion end of a link on a node without an identity.
+/// Frame CLI lines are answered from the firmware console, and every other companion command as unsupported.
+pub async fn serve_without_identity(inbound: LinkCompanionReceiver, outbound: LinkReplySender) -> ! {
+    use mesh_core::proto::meshcore::companion::{ERR_CODE_UNSUPPORTED_CMD, RESP_CODE_ERR};
+
+    let answer = async {
+        loop {
+            if let LinkCompanionEvent::Frame(frame) = inbound.receive().await
+                && !crate::vendor::try_run_cli(&frame)
+                && let Ok(reply) = Frame::from_slice(&[RESP_CODE_ERR, ERR_CODE_UNSUPPORTED_CMD])
+            {
+                outbound.send(reply).await;
+            }
+        }
+    };
+    match embassy_futures::select::select(answer, crate::vendor::serve_console_cli()).await {
+        embassy_futures::select::Either::First(never) | embassy_futures::select::Either::Second(never) => never,
+    }
+}
+
 /// Drive a companion link.
 /// Vendor frames are dispatched directly.
 /// When `companion` is provided, non-vendor frames are forwarded to the companion driver and its replies are

@@ -43,7 +43,7 @@ pub trait StorageHooks {
     ) {
     }
 
-    /// Refill the store an [`Erase::FormatAndRestore`] has just laid out, under the format's own session
+    /// Refill the store an [`Erase::FormatAndRestore`] has just laid out, under the erase's own session
     async fn refill<F: NorFlash + MultiwriteNorFlash>(
         &mut self,
         _stores: &mut Stores,
@@ -52,10 +52,12 @@ pub trait StorageHooks {
     ) {
     }
 
-    /// Finish what [`refill`](StorageHooks::refill) began, once the erase's session has closed and
-    /// the board is free for the identity page.
-    /// Runs after every erase.
-    async fn refilled<B: StoreBoard>(&mut self, _board: &mut B) {}
+    /// Write the identity from [`refill`](StorageHooks::refill) after the erase's session has closed, and return
+    /// whether the whole backup is restored.
+    /// The store is committed only on `true`.
+    async fn refilled<B: StoreBoard>(&mut self, _board: &mut B) -> bool {
+        false
+    }
 
     /// A write batch stored at least one record
     fn writes_stored(&mut self) {}
@@ -356,8 +358,8 @@ async fn handle_write<F, E, H>(
     accumulate(health, session.snapshot());
 }
 
-/// Formats the chip using an already-open session, with the hooks refilling it where the erase
-/// requests it.
+/// Formats the chip using an already-open session.
+/// A restore is refilled by the hooks and left uncommitted for [`finish_erase`].
 async fn handle_erase<F, E, H>(
     session: Result<Health<F>, E>,
     stores: &mut Result<Stores, ()>,
@@ -379,10 +381,15 @@ where
         defmt::warn!("storage: cannot format, flash is not responding");
         return unanswered;
     };
-    let formatted = stores.format(&mut session).await;
-    if erase == Erase::FormatAndRestore && formatted.is_ok() {
-        hooks.refill(stores, &mut session, flash_error_name).await;
-    }
+    let formatted = if erase == Erase::FormatAndRestore {
+        let laid_out = stores.lay_out(&mut session).await;
+        if laid_out.is_ok() {
+            hooks.refill(stores, &mut session, flash_error_name).await;
+        }
+        laid_out
+    } else {
+        stores.format(&mut session).await
+    };
     // A format rewrote the page map wholesale, so the used figure re-prices from scratch
     if let Ok(kb) = crate::flash_store::measure_used_kb(&mut session).await {
         crate::flash_store::set_used_kb(kb);
@@ -394,29 +401,12 @@ where
     }
 }
 
-/// Result of an erase operation for board-specific post-processing
+/// Result of the store's part of an erase, passed to [`finish_erase`]
 pub struct EraseOutcome<E> {
-    /// Kind of erase: the user-confirmed format, or the identity wipe
+    /// Kind of erase requested
     pub erase: Erase,
-    /// The format result, or `None` when no session could be opened.
-    /// The board must still signal
-    /// completion for a pending [`wipe_stores`](crate::flash_store::wipe_stores) on `None`, or its
-    /// caller blocks indefinitely.
+    /// The format result, or `None` when no session could be opened
     pub formatted: Option<Result<(), StoreError<E>>>,
-}
-
-/// Next board action after an erase operation completes
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Next {
-    /// No further action required, and any pending wipe caller has been notified
-    Done,
-    /// The store is clear.
-    /// Erase the identity page and pass the result to [`identity_erased`]
-    /// to notify the caller waiting on the wipe.
-    EraseIdentity,
-    /// A format clears the store this node was built from, so the state in RAM must be reset.
-    /// Let the log drain, then reset.
-    Reboot,
 }
 
 /// Return a short static description for a store error, using `flash_error_name` for driver errors
@@ -430,55 +420,76 @@ pub fn store_err_reason<E>(e: &StoreError<E>, flash_error_name: fn(&E) -> &'stat
     }
 }
 
-/// Log the erase result and return the next board action.
-/// `erases_identity` is true when this
-/// board erases its own identity page.
-/// When false, wipe completion is signalled here so
-/// [`wipe_stores`](crate::flash_store::wipe_stores) callers do not block indefinitely.
-/// `flash_error_name` maps a driver error to a static string for logging.
-pub fn after_erase<E>(
-    outcome: &EraseOutcome<E>,
-    erases_identity: bool,
-    flash_error_name: fn(&E) -> &'static str,
-) -> Next {
-    let answer = |ok: bool| match outcome.erase {
-        Erase::Wipe => crate::flash_store::wipe_finished(ok),
-        Erase::Format | Erase::FormatAndRestore => crate::flash_store::format_finished(ok),
-    };
-    match &outcome.formatted {
-        Some(Ok(())) if outcome.erase == Erase::Wipe && erases_identity => Next::EraseIdentity,
-        // A refill that fell short still resets, keeping whatever it stored
-        Some(Ok(())) if outcome.erase != Erase::Wipe => {
-            defmt::info!("storage: formatted, rebooting");
-            answer(true);
-            Next::Reboot
-        }
-        Some(Ok(())) => {
-            defmt::info!("storage: erased for the identity wipe");
-            answer(true);
-            Next::Done
-        }
+/// Complete an erase on the board, report the result to the [`erase_stores`](crate::flash_store::erase_stores) caller,
+/// and return whether the board must reset.
+/// A format or restore replaces the store the state in RAM was built from, so both require the reset.
+pub async fn finish_erase<B: StoreBoard>(
+    board: &mut B,
+    stores: &mut Result<Stores, ()>,
+    health: &mut Snapshot,
+    hooks: &mut B::Hooks,
+    outcome: EraseOutcome<B::FlashError>,
+) -> bool {
+    use crate::flash_store::EraseStatus;
+
+    let erase = outcome.erase;
+    let (status, reset) = match outcome.formatted {
+        // `handle_erase` has logged the reason
+        None => (EraseStatus::Failed, false),
         Some(Err(err)) => {
-            defmt::warn!("storage: erase failed: {=str}", store_err_reason(err, flash_error_name));
-            answer(false);
-            Next::Done
+            defmt::warn!("storage: erase failed: {=str}", store_err_reason(&err, B::flash_error_name));
+            (EraseStatus::Failed, false)
         }
-        // `handle_erase` has already logged the failure, but the wipe caller must still be notified
-        None => {
-            answer(false);
-            Next::Done
-        }
-    }
+        Some(Ok(())) => match erase {
+            Erase::Format => {
+                defmt::info!("storage: formatted, rebooting");
+                (EraseStatus::Done, true)
+            }
+            Erase::FormatAndRestore => {
+                let restored = hooks.refilled(board).await && commit_restore(board, stores, health).await;
+                if restored {
+                    defmt::info!("storage: restored, rebooting");
+                    (EraseStatus::Done, true)
+                } else {
+                    defmt::warn!("storage: restore incomplete, rebooting to the format prompt");
+                    (EraseStatus::Incomplete, true)
+                }
+            }
+            Erase::Wipe if B::ERASES_IDENTITY => {
+                if board.wipe_identity().await {
+                    defmt::info!("storage: store and identity erased");
+                    (EraseStatus::Done, false)
+                } else {
+                    defmt::warn!("storage: identity erase failed");
+                    (EraseStatus::Failed, false)
+                }
+            }
+            Erase::Wipe => {
+                defmt::info!("storage: erased for the identity wipe");
+                (EraseStatus::Done, false)
+            }
+        },
+    };
+    crate::flash_store::erase_finished(erase, status);
+    reset
 }
 
-/// Notify a [`wipe_stores`](crate::flash_store::wipe_stores) caller once the identity erase ends
-pub fn identity_erased(erased: bool) {
-    if erased {
-        defmt::info!("storage: store and identity erased");
-    } else {
-        defmt::warn!("storage: identity erase failed");
+/// Write the format marker of a restored store and return whether it succeeded
+async fn commit_restore<B: StoreBoard>(
+    board: &mut B,
+    stores: &mut Result<Stores, ()>,
+    health: &mut Snapshot,
+) -> bool {
+    let (Ok(stores), Ok(mut session)) = (stores, board.open_session()) else {
+        defmt::warn!("storage: cannot commit the restore, flash is not responding");
+        return false;
+    };
+    let committed = stores.commit_format(&mut session).await;
+    accumulate(health, session.snapshot());
+    if let Err(err) = &committed {
+        defmt::warn!("storage: commit failed: {=str}", store_err_reason(err, B::flash_error_name));
     }
-    crate::flash_store::wipe_finished(erased);
+    committed.is_ok()
 }
 
 /// Serves one storage request end-to-end, returning EraseOutcome only for erases.
@@ -501,7 +512,7 @@ where
             handle_write(session, stores, health, first, hooks, flash_error_name).await;
             None
         }
-        // The store format is shared here, and each board handles the aftermath
+        // The caller passes the outcome to `finish_erase` once this session has closed
         StorageRequest::Erase(erase) => {
             Some(handle_erase(session, stores, health, erase, hooks, flash_error_name).await)
         }
@@ -632,20 +643,12 @@ pub async fn run<B: StoreBoard>(board: &mut B, mut stores: Result<Stores, ()>, m
                     B::flash_error_name,
                 )
                 .await;
-                if let Some(outcome) = outcome {
-                    hooks.refilled(board).await;
-                    match after_erase(&outcome, B::ERASES_IDENTITY, B::flash_error_name) {
-                        Next::Done => {}
-                        Next::EraseIdentity => {
-                            let erased = board.wipe_identity().await;
-                            identity_erased(erased);
-                        }
-                        Next::Reboot => {
-                            // Let the line drain over the console link before the reset takes it
-                            Timer::after(Duration::from_millis(250)).await;
-                            B::reset();
-                        }
-                    }
+                if let Some(outcome) = outcome
+                    && finish_erase(board, &mut stores, &mut health, &mut hooks, outcome).await
+                {
+                    // Wait for the log line to drain over the console link before the reset
+                    Timer::after(Duration::from_millis(250)).await;
+                    B::reset();
                 }
             }
             Either4::Second(extra) => board.serve_extra(extra, &stores, &health).await,

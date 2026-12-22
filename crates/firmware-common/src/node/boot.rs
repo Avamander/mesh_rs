@@ -86,14 +86,35 @@ pub fn open_node<X, F: PacketFilter>(
     mut identity: Identity,
     name_suffix: [u8; 2],
 ) -> NodeBoot<F> {
-    // Use the stored name if present, or generate and persist one from the suffix on first boot
-    let node_name = crate::replay::resolve_name(&boot.settings, cfg.node_name, name_suffix);
+    let (node_name, radio_preset) = open_settings(boot, cfg, name_suffix);
     identity.name = node_name.clone().into_bytes();
-    crate::node_name::set(node_name.as_bytes());
     // The companion hosts sign with this one copy, which an import moves for all of them
     crate::identity_key::seat_signing_key(&identity);
 
-    // Set before the replay below, so a position read between here and the first fix returns the
+    let (mut engine, mut state) = crate::engine::build(identity, cfg, radio_preset, alloc::vec::Vec::new());
+    // After the engine build, which stores the preset's carrier rather than the repeat carrier
+    #[cfg(feature = "client-repeat")]
+    crate::client_repeat::restore(cfg, &radio_preset, &boot.settings);
+    // Stored state is applied exactly like user commands
+    crate::replay::all(&mut engine, &mut state, boot);
+
+    NodeBoot {
+        engine,
+        state,
+        node_name,
+        radio_preset,
+    }
+}
+
+/// Settles the name and applies the persisted settings that need no identity, returning the name and the radio preset.
+/// [`open_node`] calls this first, and a node without an identity calls it alone.
+pub fn open_settings<X>(boot: &mut Boot<X>, cfg: &mut BoardConfig, name_suffix: [u8; 2]) -> (String, RadioConfig) {
+    crate::wall_clock::note_build_epoch(cfg.build_epoch);
+    // Use the stored name if present, or generate and persist one from the suffix on first boot
+    let node_name = crate::replay::resolve_name(&boot.settings, cfg.node_name, name_suffix);
+    crate::node_name::set(node_name.as_bytes());
+
+    // Set before the replay in `open_node`, so a position read between here and the first fix returns the
     // last known position rather than nothing.
     crate::position::restore_last_known(boot.last_fix.take());
 
@@ -131,17 +152,5 @@ pub fn open_node<X, F: PacketFilter>(
     // the first status read is the lifetime figure rather than a node that has never sent anything.
     crate::durable::restore_stats(boot.stats.take());
 
-    let (mut engine, mut state) = crate::engine::build(identity, cfg, radio_preset, alloc::vec::Vec::new());
-    // After the engine build, which stores the preset's carrier rather than the repeat carrier
-    #[cfg(feature = "client-repeat")]
-    crate::client_repeat::restore(cfg, &radio_preset, &boot.settings);
-    // Stored state is applied exactly like user commands
-    crate::replay::all(&mut engine, &mut state, boot);
-
-    NodeBoot {
-        engine,
-        state,
-        node_name,
-        radio_preset,
-    }
+    (node_name, radio_preset)
 }
