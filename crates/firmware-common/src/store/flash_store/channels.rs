@@ -29,14 +29,28 @@ pub enum Erase {
     FormatAndRestore,
 }
 
+/// Result of an erase, returned by [`erase_stores`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EraseStatus {
+    /// The erase completed. After a format or a restore the board resets shortly
+    Done,
+    /// The store was erased but the restore is not whole, and the board resets shortly
+    Incomplete,
+    /// The erase failed and the board does not reset
+    Failed,
+}
+
 /// Pending user-confirmed erase
 static ERASE_REQUEST: Signal<CriticalSectionRawMutex, Erase> = Signal::new();
 
-/// Result of an [`Erase::Wipe`] request
-static WIPE_DONE: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+/// Finished erase and its result, for the [`erase_stores`] caller
+static ERASE_DONE: Signal<CriticalSectionRawMutex, (Erase, EraseStatus)> = Signal::new();
 
-/// Result of an [`Erase::Format`] request
-static FORMAT_DONE: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+/// Last failed erase, for the UI's notice
+static ERASE_FAILED: Signal<CriticalSectionRawMutex, Erase> = Signal::new();
+
+/// Admits one [`erase_stores`] caller at a time
+static ERASE_CALLER: embassy_sync::mutex::Mutex<CriticalSectionRawMutex, ()> = embassy_sync::mutex::Mutex::new(());
 
 /// Whether a store is mounted, kept set rather than take-once so a producer can check it first
 static STORE_MOUNTED: AtomicBool = AtomicBool::new(false);
@@ -71,52 +85,48 @@ pub fn store_mounted() -> bool {
     STORE_MOUNTED.load(Ordering::Relaxed)
 }
 
-/// Signal the storage task to format the chip. Raised only by a confirmed prompt
+/// Discard the queued writes and signal the storage task to run `erase`
+fn request_erase(erase: Erase) {
+    clear_pending_writes();
+    ERASE_REQUEST.signal(erase);
+}
+
+/// Request a format without waiting for the result. Raised only by a confirmed prompt
 pub fn request_format() {
-    clear_pending_writes();
-    ERASE_REQUEST.signal(Erase::Format);
+    request_erase(Erase::Format);
 }
 
-/// Same as [`request_format`], waiting for the outcome: true once the chip is formatted and the node is about to reset,
-/// false where the erase failed and the store stands as it was.
-/// A panel holds its formatting page on true, since the reset is what ends it, and redraws its storage page on false.
-pub async fn format_stores() -> bool {
-    FORMAT_DONE.reset();
-    request_format();
-    FORMAT_DONE.wait().await
+/// Run `erase` on the storage task and return its result.
+/// An identity wipe proceeds only on [`EraseStatus::Done`].
+pub async fn erase_stores(erase: Erase) -> EraseStatus {
+    let _caller = ERASE_CALLER.lock().await;
+    ERASE_DONE.reset();
+    request_erase(erase);
+    loop {
+        // A format from `request_format` can finish while this erase is still queued
+        let (finished, status) = ERASE_DONE.wait().await;
+        if finished == erase {
+            return status;
+        }
+    }
 }
 
-/// Same as [`format_stores`], with the build's storage hooks refilling the store under the format's own session.
-/// True once the chip is formatted and the reset is coming, whatever the refill result.
-pub async fn format_and_refill_stores() -> bool {
-    clear_pending_writes();
-    FORMAT_DONE.reset();
-    ERASE_REQUEST.signal(Erase::FormatAndRestore);
-    FORMAT_DONE.wait().await
+/// Report a finished erase to the [`erase_stores`] caller, and a failed erase to [`erase_failure_reading`]
+pub fn erase_finished(erase: Erase, status: EraseStatus) {
+    if status == EraseStatus::Failed {
+        ERASE_FAILED.signal(erase);
+    }
+    ERASE_DONE.signal((erase, status));
 }
 
-/// Signal the [`format_stores`] caller once formatting completes
-pub(crate) fn format_finished(formatted: bool) {
-    FORMAT_DONE.signal(formatted);
-}
-
-/// Erase all stored data on the chip and return whether the wipe succeeded.
-/// An identity wipe must not proceed on `false`.
-pub async fn wipe_stores() -> bool {
-    clear_pending_writes();
-    WIPE_DONE.reset();
-    ERASE_REQUEST.signal(Erase::Wipe);
-    WIPE_DONE.wait().await
+/// Take the erase that failed since the last call, if any
+pub fn erase_failure_reading() -> Option<Erase> {
+    ERASE_FAILED.try_take()
 }
 
 /// Wait for a user-confirmed erase (folded into [`wait_request`])
 fn wait_erase_request() -> impl Future<Output = Erase> {
     ERASE_REQUEST.wait()
-}
-
-/// Signal the [`wipe_stores`] caller once the wipe completes
-pub fn wipe_finished(erased: bool) {
-    WIPE_DONE.signal(erased);
 }
 
 // Advert-blob fault reads: one contact's stored raw advert, by public-key prefix

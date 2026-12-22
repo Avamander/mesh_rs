@@ -294,9 +294,7 @@ pub async fn run<E: Extension, A: AddonSet>(
     let node_id = firmware_common::identity::load_or_provision(&mut flash, identity_offset, identity_page, &cfg, |s| {
         crate::entropy::fill_boot(s, &mut hw_rng)
     });
-    // Spawned before the damaged-identity halt below.
-    // The console's wipe-identity is the only in-band recovery, and the message telling the operator to erase needs
-    // a running task to serve it.
+    // Spawn the maintenance task before the halt below, which directs the operator to `wipe-identity`
     #[cfg(feature = "qspi-store")]
     let mut store = {
         spawner.spawn(maintenance_task(flash, identity_offset, identity_page).expect("spawn maintenance"));
@@ -312,25 +310,26 @@ pub async fn run<E: Extension, A: AddonSet>(
     // Mounting writes only to lay out a blank store, so a store that is absent or holds something else leaves the node
     // on its build defaults, and the mount line reports which case applied.
     let mut boot = store_owner::open_with::<AddonRecords<A, E::Records>>(&mut store).await;
-    if node_id.is_corrupt {
-        // A factory reset clears the store before the identity page, so its owner has to run
-        spawner.spawn(
-            E::storage_task(store, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
-        );
-        drop(boot);
-        // A headless node halts rather than advertise a throwaway key.
-        // The console still runs, so the reason is readable and the board recoverable in band.
-        firmware_common::identity::quarantine_halt(report).await
-    }
-    let identity = node_id.identity;
-    let jitter_seed = node_id.jitter_seed;
-    let public_key = identity.public_key();
+    let key = match node_id.into_key() {
+        Ok(key) => key,
+        Err(fault) => {
+            // A factory reset clears the store before the identity page, so its owner has to run
+            spawner.spawn(
+                E::storage_task(store, core::mem::replace(&mut boot.stores, Err(())), boot.health)
+                    .expect("spawn storage"),
+            );
+            drop(boot);
+            firmware_common::identity::halt(fault, report).await
+        }
+    };
+    let jitter_seed = key.jitter_seed;
+    let public_key = key.identity.public_key();
     // A stored name wins, and a first boot names the node after the chip's device ID
     let name_suffix = firmware_common::identity::serial_suffix(&crate::hardware::device_id());
     let mut node = firmware_common::boot::open_node::<_, WithAddons<A, E::Filter>>(
         &mut boot,
         &mut cfg,
-        identity,
+        key.identity,
         name_suffix,
     );
     let filter = node.engine.protocol_mut().filter_mut();

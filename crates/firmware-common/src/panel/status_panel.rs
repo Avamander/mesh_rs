@@ -774,6 +774,9 @@ enum Acted {
 /// task applying it takes effect.
 const FOLLOW_TICK: Duration = Duration::from_millis(100);
 
+/// Minimum display time of the failed format message
+pub const FAILURE_SHOWN: Duration = Duration::from_secs(4);
+
 /// Act on a hold for the current page, returning what was drawn.
 /// Return `None` if the page has no action.
 async fn act_on_hold<P: LitPanel, H: PanelHooks>(
@@ -785,16 +788,22 @@ async fn act_on_hold<P: LitPanel, H: PanelHooks>(
     shown: &Shown,
     cmds: &CompanionCmdSender,
 ) -> Option<Acted> {
+    // Without an identity no engine runs to send the advert
+    if shown.page == Page::Identity && info.address.is_err() {
+        return None;
+    }
     match (p.hold)(shown.page, cmds) {
         LongPress::Format => {
+            use crate::flash_store::{Erase, EraseStatus, erase_stores};
+            use crate::store_words::{FORMAT_FAILED, FORMATTING};
             // The frame has to be on the display before the erase starts
-            show_message(panel, p, lit, "Formatting", "Restarting when complete...").await;
-            if crate::flash_store::format_stores().await {
+            show_message(panel, p, lit, FORMATTING[0], FORMATTING[1]).await;
+            if erase_stores(Erase::Format).await == EraseStatus::Done {
                 core::future::pending::<()>().await;
             }
-            present(panel, p, hooks, info, shown, lit, Light::Lit, true)
-                .await
-                .map(Acted::Page)
+            show_message(panel, p, lit, FORMAT_FAILED[0], FORMAT_FAILED[1]).await;
+            Timer::after(FAILURE_SHOWN).await;
+            Some(Acted::Message(Drawn::default()))
         }
         LongPress::Advert => {
             show_message(panel, p, lit, "Advert", "Zero-hop advert sent").await;

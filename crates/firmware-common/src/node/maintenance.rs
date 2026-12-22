@@ -178,7 +178,8 @@ async fn resolve(request: Request, reset_scope: ResetScope) -> Maintenance {
             }
         }
         Request::Wipe => {
-            if crate::flash_store::wipe_stores().await {
+            use crate::flash_store::{Erase, EraseStatus, erase_stores};
+            if erase_stores(Erase::Wipe).await == EraseStatus::Done {
                 Maintenance::Wiped
             } else {
                 Maintenance::WipeRejected

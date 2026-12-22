@@ -362,7 +362,7 @@ fn wipe<const ERASES: bool>() {
     let _guard = guard();
     let (mut board, stores) = Board::<ERASES>::mounted();
 
-    let mut wipe = pin!(flash_store::wipe_stores());
+    let mut wipe = pin!(flash_store::erase_stores(flash_store::Erase::Wipe));
     assert!(step(&mut wipe).is_pending(), "the request is queued, unanswered");
 
     {
@@ -371,7 +371,11 @@ fn wipe<const ERASES: bool>() {
     }
 
     assert_eq!(board.identity_erased, ERASES);
-    assert_eq!(step(&mut wipe), Poll::Ready(true), "the wipe caller is notified");
+    assert_eq!(
+        step(&mut wipe),
+        Poll::Ready(flash_store::EraseStatus::Done),
+        "the wipe caller is notified"
+    );
 }
 
 #[test]

@@ -88,16 +88,8 @@ fn storage_pending() -> bool {
     Page::first(PAGES) == Page::Storage
 }
 
-/// A long press acts on the page shown, as on every board with status pages.
-/// A confirmed format draws no separate frame, since the storage task runs it and the page shows its outcome.
-fn act_on_hold(page: Page, cmds: &CompanionCmdSender) -> LongPress {
-    match long_press(page, Some(cmds)) {
-        LongPress::Format => {
-            firmware_common::flash_store::request_format();
-            LongPress::None
-        }
-        other => other,
-    }
+fn hold(page: Page, cmds: &CompanionCmdSender) -> LongPress {
+    long_press(page, Some(cmds))
 }
 
 /// Reduced contrast for the idle display
@@ -275,7 +267,7 @@ const POLICY: Policy<BinaryColor> = Policy {
     auto_advance: None,
     pairing: Pairing::Off,
     note_activity: false,
-    hold: act_on_hold,
+    hold,
     message: (Point::new(2, 30), Point::new(2, 48)),
 };
 
@@ -423,8 +415,12 @@ pub async fn room_panel_task(
                 match press {
                     Press::Short => page = page.next(),
                     Press::Long => match page {
+                        // Without an identity no engine runs to send the advert
+                        RoomPage::Shared(Page::Identity) | RoomPage::Log if info.address.is_err() => {}
                         RoomPage::Shared(p) => {
-                            act_on_hold(p, &cmds);
+                            if hold(p, &cmds) == LongPress::Format {
+                                format_store(&mut panel).await;
+                            }
                         }
                         RoomPage::Log => {
                             let _ = cmds.try_send(Command::AdvertiseLocal);
@@ -467,6 +463,29 @@ pub async fn room_panel_task(
         }
         shown = want;
     }
+}
+
+/// Format the store with its progress on the display, returning only after a failure
+#[cfg(feature = "status-panel-room")]
+async fn format_store(panel: &mut Panel) {
+    use firmware_common::flash_store::{Erase, EraseStatus, erase_stores};
+    use firmware_common::store_words::{FORMAT_FAILED, FORMATTING};
+
+    render_message(panel, FORMATTING).await;
+    if erase_stores(Erase::Format).await == EraseStatus::Done {
+        core::future::pending::<()>().await;
+    }
+    render_message(panel, FORMAT_FAILED).await;
+    Timer::after(status_panel::FAILURE_SHOWN).await;
+}
+
+/// Draw a full-screen message in place of the room page
+#[cfg(feature = "status-panel-room")]
+async fn render_message(panel: &mut Panel, [title, detail]: [&str; 2]) {
+    let _ = panel.clear(BinaryColor::Off);
+    let _ = text(panel, POLICY.message.0, STYLE.big_style(), title);
+    let _ = text(panel, POLICY.message.1, STYLE.body_style(), detail);
+    let _ = panel.flush().await;
 }
 
 /// Draw the room page with its burn-in offset and flush it to the display.

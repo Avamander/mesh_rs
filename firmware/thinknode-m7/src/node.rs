@@ -96,10 +96,6 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         firmware_common::identity::provision(&mut fs, identity::FLASH_OFFSET, identity::SECTOR_SIZE, &cfg, |s| {
             *s = entropy.seed()
         });
-    let quarantined = node_id.quarantined;
-    let jitter_seed = node_id.jitter_seed;
-    // Read public key before `node_id.identity` moves into the engine
-    let public_key = node_id.identity.public_key();
     let name_suffix = node_id.name_suffix;
     // Generate an independent PRNG seed for the network stack
     let stack_seed = entropy.seed_u64();
@@ -110,10 +106,25 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     // Wrap flash to the store window and mount persistent storage
     let mut flash = flash::Flash::new(fs, flash::WINDOW);
     let mut boot = storage::open_with::<AddonRecords<A, X::Records>>(&mut flash).await;
+    let key = match node_id.node.into_key() {
+        Ok(key) => key,
+        Err(fault) => {
+            // Spawn `storage_task` because `wipe-identity` formats the store before erasing the identity page
+            spawner.spawn(
+                X::storage_task(flash, core::mem::replace(&mut boot.stores, Err(())), boot.health)
+                    .expect("spawn storage"),
+            );
+            drop(boot);
+            firmware_common::identity::halt(fault, |line| defmt::error!("{=str}", line)).await
+        }
+    };
+    let jitter_seed = key.jitter_seed;
+    // Read the public key before the identity moves into the engine
+    let public_key = key.identity.public_key();
     let mut node = firmware_common::boot::open_node::<_, WithAddons<A, X::Filter>>(
         &mut boot,
         &mut cfg,
-        node_id.identity,
+        key.identity,
         name_suffix,
     );
     let filter = node.engine.protocol_mut().filter_mut();
@@ -129,7 +140,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         X::storage_task(flash, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
     );
 
-    // Initialize the LR1110 radio unless the identity is quarantined
+    // Initialize the LR1110 radio
     let (radio_reset, radio_irq, radio_busy) =
         board::radio_lines(peripherals.GPIO39, peripherals.GPIO38, peripherals.GPIO13);
     let radio_spi = board::radio_spi(
@@ -139,58 +150,50 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         peripherals.GPIO10,
         peripherals.GPIO12,
     );
-    if quarantined {
-        defmt::error!(
-            "identity is damaged, so the radio is disabled. Run wipe-identity on the console to \
-             start over as a new node"
-        );
-        let _ = (radio_spi, radio_reset, radio_irq, radio_busy);
-    } else {
-        match radio::build_radio(
-            radio_spi,
-            radio_reset,
-            radio_irq,
-            radio_busy,
-            &cfg,
-            node.radio_preset,
-            jitter_seed,
-        )
-        .await
-        {
-            Ok(radio::Bringup::Radio(sched, rssi, version)) => {
-                info!(
-                    "lr1110 hw {=u8:#04x} fw {=u8}.{=u8}",
-                    version.hw_version(),
-                    version.fw_major(),
-                    version.fw_minor(),
-                );
-                spawner.spawn(
-                    X::radio_task(
-                        sched,
-                        rssi,
-                        cfg,
-                        headless.ingress_sender(),
-                        headless.egress_receiver(),
-                        headless.tx_done_sender(),
-                        led::activity(peripherals.GPIO46),
-                        headless.radio_ctrl_receiver(),
-                    )
-                    .expect("spawn radio"),
-                );
-                firmware_common::engine::attach_radio_ctrl(headless.radio_ctrl_sender());
-            }
-            // The node runs without a radio until the service boot reboots
-            #[cfg(feature = "radio-update")]
-            Ok(radio::Bringup::Service { dev, version, request }) => {
-                info!(
-                    "lr1110 hw {=u8:#04x} fw {=u16:#06x}",
-                    version.hw_version(),
-                    version.fw(),
-                );
-                spawner.spawn(radio::service_task(dev, version, request).expect("spawn radio service"));
-            }
-            Err(err) => defmt::error!("LR1110 initialization failed: {}", err),
+    match radio::build_radio(
+        radio_spi,
+        radio_reset,
+        radio_irq,
+        radio_busy,
+        &cfg,
+        node.radio_preset,
+        jitter_seed,
+    )
+    .await
+    {
+        Ok(radio::Bringup::Radio(sched, rssi, version)) => {
+            info!(
+                "lr1110 hw {=u8:#04x} fw {=u8}.{=u8}",
+                version.hw_version(),
+                version.fw_major(),
+                version.fw_minor(),
+            );
+            spawner.spawn(
+                X::radio_task(
+                    sched,
+                    rssi,
+                    cfg,
+                    headless.ingress_sender(),
+                    headless.egress_receiver(),
+                    headless.tx_done_sender(),
+                    led::activity(peripherals.GPIO46),
+                    headless.radio_ctrl_receiver(),
+                )
+                .expect("spawn radio"),
+            );
+            firmware_common::engine::attach_radio_ctrl(headless.radio_ctrl_sender());
         }
+        // The node runs without a radio until the service boot reboots
+        #[cfg(feature = "radio-update")]
+        Ok(radio::Bringup::Service { dev, version, request }) => {
+            info!(
+                "lr1110 hw {=u8:#04x} fw {=u16:#06x}",
+                version.hw_version(),
+                version.fw(),
+            );
+            spawner.spawn(radio::service_task(dev, version, request).expect("spawn radio service"));
+        }
+        Err(err) => defmt::error!("LR1110 initialization failed: {}", err),
     }
 
     A::spawn_engine(

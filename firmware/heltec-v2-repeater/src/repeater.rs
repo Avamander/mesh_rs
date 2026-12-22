@@ -155,8 +155,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     )
     .await;
 
-    // Spawned before the damaged-identity halt below, because wipe-identity is the only recovery and the halt message
-    // that names it requires a running wipe task.
+    // Spawn the maintenance task before the halt below, which directs the operator to `wipe-identity`.
     // The store and the identity share one part, so the storage task erases both and this task resets behind it.
     spawner.spawn(esp_common::tasks::identity_wipe_task().expect("spawn identity wipe"));
 
@@ -165,25 +164,28 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     let mut flash = esp_common::flash::Flash::new(fs, crate::flash::WINDOW);
     let mut boot = esp_common::storage::open_with::<AddonRecords<A, X::Records>>(&mut flash).await;
 
-    if node_id.is_corrupt {
-        // Spawn `storage_task` because `wipe-identity` formats the store before erasing the identity page
-        spawner.spawn(
-            X::storage_task(flash, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
-        );
-        drop(boot);
-        // Repeaters halt rather than advertise throwaway keys
-        firmware_common::identity::quarantine_halt(|line| error!("{=str}", line)).await
-    }
+    let key = match node_id.into_key() {
+        Ok(key) => key,
+        Err(fault) => {
+            // Spawn `storage_task` because `wipe-identity` formats the store before erasing the identity page
+            spawner.spawn(
+                X::storage_task(flash, core::mem::replace(&mut boot.stores, Err(())), boot.health)
+                    .expect("spawn storage"),
+            );
+            drop(boot);
+            firmware_common::identity::halt(fault, |line| error!("{=str}", line)).await
+        }
+    };
 
-    let jitter_seed = node_id.jitter_seed;
-    let public_key = node_id.identity.public_key();
+    let jitter_seed = key.jitter_seed;
+    let public_key = key.identity.public_key();
     // A stored name wins, and a first boot names the node after the eFuse MAC
     let name_suffix = firmware_common::identity::serial_suffix(esp_hal::efuse::base_mac_address().as_bytes());
     // The engine is the whole repeater, built with the stored settings, passwords and channels
     let mut node = firmware_common::boot::open_node::<_, WithAddons<A, X::Filter>>(
         &mut boot,
         &mut cfg,
-        node_id.identity,
+        key.identity,
         name_suffix,
     );
     let filter = node.engine.protocol_mut().filter_mut();

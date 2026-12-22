@@ -243,6 +243,8 @@ pub enum ChipContents {
     StockLfs1,
     /// Contents that are neither blank nor recognized MeshCore data
     Unknown,
+    /// Remains of a format that failed on this boot. Mounting never returns it
+    FormatFailed,
 }
 
 /// Reason the flash store rejects writes
@@ -509,18 +511,29 @@ impl Stores {
         self.contacts_stored as usize >= STORED_CONTACTS
     }
 
-    /// Erases stores and lays them out fresh, wiping the reserved region if foreign
+    /// Erases the stores, writes the layout record and commits the empty store
     pub async fn format<F: NorFlash + MultiwriteNorFlash>(
+        &mut self,
+        flash: &mut F,
+    ) -> Result<(), StoreError<F::Error>> {
+        self.lay_out(flash).await?;
+        self.commit_format(flash).await
+    }
+
+    /// Erases the stores and writes the layout record, wiping the reserved region if foreign.
+    /// The store accepts writes afterwards, but the next boot mounts it as `NeedsFormat` until
+    /// [`commit_format`](Self::commit_format) runs.
+    pub async fn lay_out<F: NorFlash + MultiwriteNorFlash>(
         &mut self,
         flash: &mut F,
     ) -> Result<(), StoreError<F::Error>> {
         let wipe_reserved = matches!(
             self.state,
-            MountState::NeedsFormat(ChipContents::StockLfs1 | ChipContents::Unknown)
+            MountState::NeedsFormat(ChipContents::StockLfs1 | ChipContents::Unknown | ChipContents::FormatFailed)
         );
 
-        // Downgrade state before destructive work to ensure crash-safety
-        self.state = MountState::NeedsFormat(ChipContents::Unknown);
+        // Downgrade the state before the first erase, so an error below leaves the store rejecting writes
+        self.state = MountState::NeedsFormat(ChipContents::FormatFailed);
         // The contacts partition is about to be erased, so nothing is stored
         self.contacts_stored = 0;
 
@@ -557,16 +570,22 @@ impl Stores {
             .await
             .map_err(demote)?;
 
-        // Write marker last to commit the formatting
-        flash
-            .write(RESERVED.start, &FORMAT_MAGIC)
-            .await
-            .map_err(StoreError::Flash)?;
-
         self.state = MountState::Mounted;
         // Reset stats since previous records are gone
         self.stats = StoreStats::default();
         Ok(())
+    }
+
+    /// Writes the format marker, which makes the next boot mount the store
+    pub async fn commit_format<F: NorFlash + MultiwriteNorFlash>(
+        &mut self,
+        flash: &mut F,
+    ) -> Result<(), StoreError<F::Error>> {
+        let written = flash.write(RESERVED.start, &FORMAT_MAGIC).await;
+        if written.is_err() {
+            self.state = MountState::NeedsFormat(ChipContents::FormatFailed);
+        }
+        written.map_err(StoreError::Flash)
     }
 
     /// Writes one config record

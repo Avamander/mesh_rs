@@ -27,6 +27,7 @@ pub fn mount_line(state: MountState) -> String {
             String::from("stock MeshCore data, format needed before use")
         }
         MountState::NeedsFormat(ChipContents::Unknown) => String::from("unrecognised data, format needed before use"),
+        MountState::NeedsFormat(ChipContents::FormatFailed) => String::from("format failed, can't save data"),
         MountState::Quarantined(Quarantine::UnknownChip { jedec }) => {
             format!("unsupported flash chip {}, can't save data", jedec_hex(jedec))
         }
@@ -48,12 +49,6 @@ pub fn backup_when(last_backup_unix: Option<u32>) -> String {
         Some(unix) => backup_time(unix),
         None => String::from("never"),
     }
-}
-
-/// The backup clause the `storage` line ends with
-#[must_use]
-pub fn backup_suffix(last_backup_unix: Option<u32>) -> String {
-    format!(", backup {}", backup_when(last_backup_unix))
 }
 
 /// Explain why storage is unavailable
@@ -80,6 +75,12 @@ pub const FORMAT_ROWS: [&str; 2] = ["Hold button or use CLI", "to format storage
 
 /// [`FORMAT_ROWS`] as one row, for a scrolling display with fewer rows than the storage page
 pub const FORMAT_LINE: &str = "Hold button or use CLI to format storage";
+
+/// Title and detail of the status-panel message during a format, up to 21 columns
+pub const FORMATTING: [&str; 2] = ["Formatting", "Restarts when done"];
+
+/// Title and detail of the status-panel message after a failed format, up to 21 columns
+pub const FORMAT_FAILED: [&str; 2] = ["Format failed", "Flash erase failed"];
 
 /// Status-page lines and warning banner for `state`, or `None` when flash did not respond
 #[must_use]
@@ -112,6 +113,10 @@ pub fn panel_words(state: Option<MountState>) -> PanelWords {
                 FORMAT_ROWS[1],
             ],
             banner: "Storage not formatted",
+        },
+        Some(MountState::NeedsFormat(ChipContents::FormatFailed)) => PanelWords {
+            rows: &["Format failed", "Can't save data", FORMAT_ROWS[0], FORMAT_ROWS[1]],
+            banner: "Storage format failed",
         },
         Some(MountState::Quarantined(Quarantine::LayoutMismatch { .. })) => PanelWords {
             rows: &[

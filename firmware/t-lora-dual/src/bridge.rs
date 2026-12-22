@@ -15,6 +15,7 @@ use esp_hal::peripherals::{I2C0, I2C1, SPI3, UART1, UART2};
 use firmware_common::BoardConfig;
 use firmware_common::addon::{AddonSet, EngineSpawner, WithAddons};
 use firmware_common::engine::{Engine, Proto};
+use firmware_common::identity::NodeKey;
 use mesh_core::proto::meshcore::login::LoginConfig;
 use mesh_core::proto::meshcore::state::State;
 use mesh_core::proto::meshcore::Config as McConfig;
@@ -136,20 +137,19 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         |s| *s = entropy.seed(),
     );
 
-    // Spawned before the damaged-identity halt below, because wipe-identity is the only recovery
-    // and the halt message that names it requires a running wipe task.
+    // Spawn the maintenance task before the halt below, which directs the operator to `wipe-identity`
     spawner.spawn(
         esp_common::maintenance::identity_wipe_task(flash, identity::FLASH_OFFSET, identity::SECTOR_SIZE)
             .expect("spawn identity wipe"),
     );
 
-    if node_id.is_corrupt {
-        // A bridge halts rather than advertise throwaway keys on either band
-        firmware_common::identity::quarantine_halt(|line| error!("{=str}", line)).await
-    }
-
-    let mut identity = node_id.identity;
-    let jitter_seed = node_id.jitter_seed;
+    let NodeKey {
+        mut identity,
+        jitter_seed,
+    } = match node_id.into_key() {
+        Ok(key) => key,
+        Err(fault) => firmware_common::identity::halt(fault, |line| error!("{=str}", line)).await,
+    };
     // Append eFuse MAC hash to node name before engine consumes identity
     identity.name =
         firmware_common::identity::serial_name(cfg.node_name, esp_hal::efuse::base_mac_address().as_bytes());

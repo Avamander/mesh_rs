@@ -37,8 +37,7 @@ fn version(key: &StoredKey) -> u8 {
 /// replace the node.
 #[derive(Debug)]
 pub enum Stored {
-    /// A valid identity and derived jitter seed
-    Valid(Identity, u64),
+    Valid(NodeKey),
     /// Blank page or unowned record (genuine first boot)
     Absent,
     /// A meshcore-rs record that is damaged or from an unknown version
@@ -50,15 +49,14 @@ pub fn read_persisted<F: ReadNorFlash>(flash: &mut F, flash_offset: u32, cfg: &B
     embassy_futures::block_on(read_persisted_async(&mut Blocking::new(flash), flash_offset, cfg))
 }
 
-/// Derives and persists a fresh identity from entropy `seed`.
-/// Returns the identity, jitter seed, and a boolean indicating if the write succeeded.
+/// Derives and persists a fresh key from entropy `seed`, returning `None` when the write fails
 pub fn persist<F: NorFlash + ReadNorFlash>(
     flash: &mut F,
     flash_offset: u32,
     sector_size: u32,
     cfg: &BoardConfig,
     seed: [u8; 32],
-) -> (Identity, u64, bool) {
+) -> Option<NodeKey> {
     embassy_futures::block_on(persist_async(
         &mut Blocking::new(flash),
         flash_offset,
@@ -66,12 +64,6 @@ pub fn persist<F: NorFlash + ReadNorFlash>(
         cfg,
         seed,
     ))
-}
-
-/// Derives a throwaway identity from `seed` without persisting it
-pub fn derive_ephemeral(cfg: &BoardConfig, seed: [u8; 32]) -> (Identity, u64) {
-    let (identity, seed) = make_identity(cfg, &seed);
-    (identity, jitter_seed(&seed))
 }
 
 /// Derives a separate transmission jitter seed from the key material the identity came from
@@ -153,19 +145,80 @@ enum Record {
     Corrupt,
 }
 
-pub struct NodeIdentity {
+/// Node key with the transmission jitter seed derived from it
+#[derive(Debug)]
+pub struct NodeKey {
     pub identity: Identity,
     pub jitter_seed: u64,
-    pub is_newly_provisioned: bool,
-    pub is_corrupt: bool,
+}
+
+/// Reason a boot has no identity
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityFault {
+    /// The stored record is damaged or from an unknown version
+    Damaged,
+    /// The key generated on this boot could not be written to flash and was discarded
+    NotSaved,
+}
+
+impl IdentityFault {
+    /// Short description for a screen title or a status row
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            IdentityFault::Damaged => "Identity damaged",
+            IdentityFault::NotSaved => "Identity not saved",
+        }
+    }
+}
+
+/// Identity of this boot.
+/// A key is present only when the identity record on flash holds it.
+/// `K` is the whole [`NodeKey`], or the public key where only that is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeIdentity<K = NodeKey> {
+    /// Loaded from a valid record
+    Stored(K),
+    /// Generated and stored on this boot
+    New(K),
+    /// No key, so the radio, the engine and the companion are not started
+    Unavailable(IdentityFault),
+}
+
+impl<K> NodeIdentity<K> {
+    /// The key, or the reason there is none
+    pub fn into_key(self) -> Result<K, IdentityFault> {
+        match self {
+            NodeIdentity::Stored(key) | NodeIdentity::New(key) => Ok(key),
+            NodeIdentity::Unavailable(fault) => Err(fault),
+        }
+    }
+}
+
+impl NodeIdentity {
+    /// The same identity with only the public key
+    #[must_use]
+    pub fn public(&self) -> NodeIdentity<[u8; 32]> {
+        match self {
+            NodeIdentity::Stored(key) => NodeIdentity::Stored(key.identity.public_key()),
+            NodeIdentity::New(key) => NodeIdentity::New(key.identity.public_key()),
+            NodeIdentity::Unavailable(fault) => NodeIdentity::Unavailable(*fault),
+        }
+    }
 }
 
 /// Reads the persisted identity asynchronously
 pub async fn read_persisted_async<F: AsyncReadNorFlash>(flash: &mut F, flash_offset: u32, cfg: &BoardConfig) -> Stored {
     match read_record_async(flash, flash_offset).await {
-        Record::Valid(StoredKey::Seed(seed)) => Stored::Valid(make_identity(cfg, &seed).0, jitter_seed(&seed)),
+        Record::Valid(StoredKey::Seed(seed)) => Stored::Valid(NodeKey {
+            identity: make_identity(cfg, &seed).0,
+            jitter_seed: jitter_seed(&seed),
+        }),
         Record::Valid(StoredKey::Expanded(expanded)) => match from_expanded(cfg, &expanded) {
-            Some(identity) => Stored::Valid(identity, jitter_seed(&expanded)),
+            Some(identity) => Stored::Valid(NodeKey {
+                identity,
+                jitter_seed: jitter_seed(&expanded),
+            }),
             None => Stored::Corrupt,
         },
         Record::Absent => Stored::Absent,
@@ -173,18 +226,20 @@ pub async fn read_persisted_async<F: AsyncReadNorFlash>(flash: &mut F, flash_off
     }
 }
 
-/// Derives and persists a fresh identity from entropy `seed` asynchronously.
-/// Returns the identity, jitter seed, and a boolean indicating if the write succeeded.
+/// Derives and persists a fresh key from entropy `seed` asynchronously, returning `None` when the write fails
 pub async fn persist_async<F: AsyncNorFlash + AsyncReadNorFlash>(
     flash: &mut F,
     flash_offset: u32,
     sector_size: u32,
     cfg: &BoardConfig,
     seed: [u8; 32],
-) -> (Identity, u64, bool) {
+) -> Option<NodeKey> {
     let (identity, seed) = make_identity(cfg, &seed);
     let written = write_key_async(flash, flash_offset, sector_size, &StoredKey::Seed(seed)).await;
-    (identity, jitter_seed(&seed), written)
+    written.then(|| NodeKey {
+        identity,
+        jitter_seed: jitter_seed(&seed),
+    })
 }
 
 async fn read_record_async<F: AsyncReadNorFlash>(flash: &mut F, offset: u32) -> Record {
@@ -242,7 +297,8 @@ pub async fn write_key_async<F: AsyncNorFlash + AsyncReadNorFlash>(
     flash.read(offset, &mut check[..len]).await.is_ok() && check[..len] == *record
 }
 
-/// Reads identity from flash asynchronously, deriving a new one, or a throwaway one if corrupt
+/// Loads the identity from flash asynchronously, generating and storing one when no record exists.
+/// A damaged record is left as it is and gives [`NodeIdentity::Unavailable`].
 pub async fn load_or_provision_async<F, Fut>(
     flash: &mut F,
     offset: u32,
@@ -256,49 +312,33 @@ where
 {
     let stored = read_persisted_async(flash, offset, cfg).await;
     match stored {
-        Stored::Valid(identity, jitter) => {
+        Stored::Valid(key) => {
             defmt::info!("identity loaded from flash");
-            NodeIdentity {
-                identity,
-                jitter_seed: jitter,
-                is_newly_provisioned: false,
-                is_corrupt: false,
-            }
+            NodeIdentity::Stored(key)
         }
         Stored::Absent => {
             defmt::info!("generating a new identity");
             let seed = gather_seed.await;
-            let (identity, jitter, written) = persist_async(flash, offset, sector_size, cfg, seed).await;
-            if written {
-                defmt::info!("identity generated and stored");
-            } else {
-                defmt::warn!("identity persist failed, this boot's identity is ephemeral");
-            }
-            NodeIdentity {
-                identity,
-                jitter_seed: jitter,
-                is_newly_provisioned: true,
-                is_corrupt: false,
+            match persist_async(flash, offset, sector_size, cfg, seed).await {
+                Some(key) => {
+                    defmt::info!("identity generated and stored");
+                    NodeIdentity::New(key)
+                }
+                None => {
+                    defmt::error!("identity could not be saved. Radio is off. Power-cycle to try again");
+                    NodeIdentity::Unavailable(IdentityFault::NotSaved)
+                }
             }
         }
         Stored::Corrupt => {
-            defmt::error!(
-                "identity record is damaged, not overwritten, and the radio is off. Running \
-                 on a throwaway key. Erase it with the wipe-identity console command to start over."
-            );
-            let seed = gather_seed.await;
-            let (identity, jitter_seed) = derive_ephemeral(cfg, seed);
-            NodeIdentity {
-                identity,
-                jitter_seed,
-                is_newly_provisioned: false,
-                is_corrupt: true,
-            }
+            defmt::error!("identity record is damaged. Radio is off. Run wipe-identity to start over as a new node");
+            NodeIdentity::Unavailable(IdentityFault::Damaged)
         }
     }
 }
 
-/// Reads identity from flash, deriving a new one or a throwaway one (if corrupt) if needed
+/// Loads the identity from flash, generating and storing one when no record exists.
+/// A damaged record is left as it is and gives [`NodeIdentity::Unavailable`].
 pub fn load_or_provision<F: ReadNorFlash + NorFlash>(
     flash: &mut F,
     offset: u32,
@@ -325,13 +365,7 @@ pub fn load_or_provision<F: ReadNorFlash + NorFlash>(
 /// A board passes its hardware RNG to [`provision`] once and drops it after, which releases the peripherals used by
 /// the source (an ADC channel on the ESP32-S3, and the RNG peripheral used by the SoftDevice on nRF52).
 pub struct BootIdentity {
-    pub identity: Identity,
-    pub jitter_seed: u64,
-    /// The stored record is damaged, so this boot runs on a throwaway key: the radio and the
-    /// companion are not started, so the mesh never receives a key that vanishes on recovery.
-    pub quarantined: bool,
-    /// Nothing was stored, so this identity was generated on this boot
-    pub first_boot: bool,
+    pub node: NodeIdentity,
     /// Two bytes the first-boot name is suffixed with, used only when the store replays no name
     pub name_suffix: [u8; 2],
     /// Source material from which the panel generates a private channel's key
@@ -355,25 +389,29 @@ pub fn provision<F: ReadNorFlash + NorFlash>(
     fill_entropy(&mut ui_entropy);
 
     BootIdentity {
-        identity: node.identity,
-        jitter_seed: node.jitter_seed,
-        quarantined: node.is_corrupt,
-        first_boot: node.is_newly_provisioned,
+        node,
         name_suffix: [draw[0], draw[1]],
         ui_entropy,
     }
 }
 
-/// Holds a quarantined boot with the radio disabled, repeating the reason periodically for a console attached later.
-/// Before calling this, the board spawns the maintenance task serving `wipe-identity` for in-band recovery.
-pub async fn quarantine_halt(report: impl Fn(&str)) -> ! {
-    loop {
-        report(
-            "identity record is damaged. It has NOT been overwritten, and the radio is not \
-             starting, since this node has no valid key to sign with. Type wipe-identity on the \
-             console to erase it and start over as a new node.",
-        );
-        embassy_time::Timer::after(embassy_time::Duration::from_secs(30)).await;
+/// Halts a boot without an identity, answering console commands and repeating the reason every 30 seconds for a console
+/// attached later.
+/// Before calling this, the board spawns the maintenance task that serves `wipe-identity`.
+pub async fn halt(fault: IdentityFault, report: impl Fn(&str)) -> ! {
+    let repeat = async {
+        loop {
+            report(match fault {
+                IdentityFault::Damaged => {
+                    "Identity record damaged: radio disabled. Run wipe-identity to start over as a new node."
+                }
+                IdentityFault::NotSaved => "Identity could not be saved: radio disabled. Power-cycle to try again.",
+            });
+            embassy_time::Timer::after(embassy_time::Duration::from_secs(30)).await;
+        }
+    };
+    match embassy_futures::select::select(repeat, crate::vendor::serve_console_cli()).await {
+        embassy_futures::select::Either::First(never) | embassy_futures::select::Either::Second(never) => never,
     }
 }
 
@@ -385,6 +423,7 @@ mod tests {
     struct FakeFlash {
         page: [u8; 128],
         readable: bool,
+        writable: bool,
     }
 
     impl FakeFlash {
@@ -392,6 +431,7 @@ mod tests {
             FakeFlash {
                 page: [0xFF; 128],
                 readable: true,
+                writable: true,
             }
         }
     }
@@ -423,8 +463,11 @@ mod tests {
             Ok(())
         }
         fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-            let at = offset as usize;
-            self.page[at..at + bytes.len()].copy_from_slice(bytes);
+            // A write-protected page reports success and keeps its bits
+            if self.writable {
+                let at = offset as usize;
+                self.page[at..at + bytes.len()].copy_from_slice(bytes);
+            }
             Ok(())
         }
     }
@@ -522,17 +565,29 @@ mod tests {
 
         let boot = provision(&mut flash, 0, 128, &cfg(), counted(&draws));
 
-        assert!(boot.first_boot, "a blank page is a device never set up");
-        assert!(!boot.quarantined);
         assert_eq!(draws.get(), 3, "the identity, the name suffix, the panel");
         assert_eq!(boot.name_suffix, [1, 1], "the draw after the identity's");
         assert_eq!(boot.ui_entropy, [2u8; 32], "the panel gets one of its own");
 
-        let (from_first_draw, _) = derive_ephemeral(&cfg(), [0u8; 32]);
+        let (from_first_draw, _) = make_identity(&cfg(), &[0u8; 32]);
         assert_eq!(
-            boot.identity.public_key(),
-            from_first_draw.public_key(),
-            "the key is derived from the first draw, not a later one"
+            boot.node.public(),
+            NodeIdentity::New(from_first_draw.public_key()),
+            "a blank page gives a new key derived from the first draw"
+        );
+    }
+
+    /// A new key that the flash does not store is discarded, so no key exists that the next boot would not load
+    #[test]
+    fn unsaved_key_is_discarded() {
+        let mut flash = FakeFlash::blank();
+        flash.writable = false;
+
+        let boot = provision(&mut flash, 0, 128, &cfg(), |seed| *seed = [4u8; 32]);
+
+        assert_eq!(
+            boot.node.public(),
+            NodeIdentity::Unavailable(IdentityFault::NotSaved)
         );
     }
 
@@ -541,16 +596,14 @@ mod tests {
     #[test]
     fn stored_identity_draws_twice() {
         let mut flash = FakeFlash::blank();
-        let (stored, _, ok) = persist(&mut flash, 0, 128, &cfg(), [7u8; 32]);
-        assert!(ok, "the write reached the flash");
+        let stored = persist(&mut flash, 0, 128, &cfg(), [7u8; 32]).expect("the write reaches the flash");
 
         let draws = core::cell::Cell::new(0u8);
         let boot = provision(&mut flash, 0, 128, &cfg(), counted(&draws));
 
-        assert!(!boot.first_boot && !boot.quarantined);
         assert_eq!(
-            boot.identity.public_key(),
-            stored.public_key(),
+            boot.node.public(),
+            NodeIdentity::Stored(stored.identity.public_key()),
             "the stored key is the one the node runs on"
         );
         assert_eq!(draws.get(), 2, "no identity seed is drawn, but the other two are");
@@ -568,13 +621,10 @@ mod tests {
 
         let boot = provision(&mut flash, 0, 128, &cfg(), |seed| *seed = [4u8; 32]);
 
-        assert!(
-            boot.quarantined,
-            "a record that fails its check keeps the radio and the companion down"
-        );
-        assert!(
-            !boot.first_boot,
-            "a damaged record is not a device that was never set up"
+        assert_eq!(
+            boot.node.public(),
+            NodeIdentity::Unavailable(IdentityFault::Damaged),
+            "a record that fails its check gives no key"
         );
         assert_eq!(
             flash.page[5..37],
