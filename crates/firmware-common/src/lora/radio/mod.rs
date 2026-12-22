@@ -41,7 +41,7 @@ use crate::power::PowerMode;
 use crate::radiodiag::{DiagCadence, radio_interest};
 use crate::radiodiag::{NoDiag, RadioDiagSource};
 #[cfg(feature = "repeater")]
-use crate::transport::{note_qos_expired, note_qos_refund, note_qos_state};
+use crate::transport::{note_pacing_state, note_qos_expired, note_qos_refund, note_qos_state};
 use crate::transport::{
     mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_forced, note_lbt_recovery,
     note_noise_floor, note_rx, note_rx_error, note_rx_signal, note_sniff_guard_rearm, note_sniff_reinit, note_tx,
@@ -54,6 +54,8 @@ use mesh_core::proto::meshcore::LbtMode;
 
 // The loop's counters and liveness gates are defined in a separate leaf module, but a board and the companion still
 // read them here.
+#[cfg(feature = "repeater")]
+pub use crate::transport::{PacingCounts, pacing_counts, pacing_counts_on};
 pub use crate::transport::{
     LbtCounts, PRIMARY, PacketCounts, SniffGuardCounts, TRANSPORTS, await_retune_result, last_rx_signal,
     last_rx_signal_on, lbt_counts, lbt_counts_on, noise_floor_dbm, noise_floor_dbm_on, packet_counts,
@@ -705,6 +707,12 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             }
         }
         note_qos_state(transport, queue.queued_class_mask(), chutil_pm);
+        note_pacing_state(
+            transport,
+            state.pacing_loop.alpha_pm(),
+            queue.budget_deferred(),
+            queue.oversized_drops(),
+        );
         if let Some(mut frame) = due {
             // Drop frames whose airtime cannot be modelled so they never wedge the transmit queue
             if frame.airtime_us == 0 {
@@ -726,11 +734,15 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         .next_available_ms(frame.qos.band, frame.airtime_us, now_ms, true)
                     {
                         Some(wake_ms) => {
+                            if !frame.budget_deferred {
+                                queue.note_budget_deferred();
+                            }
                             frame.budget_deferred = true;
                             frame.ready_at_ms = wake_ms.max(now_ms.saturating_add(1));
                             queue.push_front(frame, sched_active);
                         }
                         None => {
+                            queue.note_oversized_drop();
                             note_tx_settled(transport);
                             if frame.qos.admitted
                                 && let Some(class) = frame.qos.band.class()
@@ -741,6 +753,10 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         }
                     }
                 } else {
+                    if !frame.budget_deferred {
+                        queue.note_budget_deferred();
+                        frame.budget_deferred = true;
+                    }
                     state.budget_defer_until_ms = now_ms.saturating_add(250);
                     frame.ready_at_ms = frame.ready_at_ms.max(state.budget_defer_until_ms);
                     queue.push_front(frame, sched_active);
@@ -902,6 +918,12 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             }
         });
         note_qos_state(transport, queue.queued_class_mask(), chutil_pm);
+        note_pacing_state(
+            transport,
+            state.pacing_loop.alpha_pm(),
+            queue.budget_deferred(),
+            queue.oversized_drops(),
+        );
         }
         #[cfg(not(feature = "repeater"))]
         {
@@ -1082,7 +1104,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         )
                         .await
                         {
-                            RxOutcome::Frame(len, status) => {
+                            RxOutcome::Frame { len, status, .. } => {
                                 handle_rx::<_, _, _, H>(
                                     transport,
                                     &mut state,
@@ -1104,7 +1126,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             // A false detection: nothing followed the energy the probe detected
                             RxOutcome::Elapsed { .. } => {}
                             // A corrupt packet is dropped, and the probe keeps sniffing
-                            RxOutcome::CrcDropped => note_crc_drop(transport),
+                            RxOutcome::CrcDropped { .. } => note_crc_drop(transport),
                             // A deferred frame whose hold has elapsed is released at the pass top
                             RxOutcome::Due => break,
                             RxOutcome::Error(err) => {

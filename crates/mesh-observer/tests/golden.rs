@@ -179,6 +179,8 @@ fn status_omits_unknowns() {
             }),
             #[cfg(feature = "repeater")]
             qos: None,
+            #[cfg(feature = "repeater")]
+            pacing: None,
         },
     )
     .unwrap();
@@ -224,6 +226,8 @@ fn status_without_stats() {
             position: None,
             #[cfg(feature = "repeater")]
             qos: None,
+            #[cfg(feature = "repeater")]
+            pacing: None,
         },
     )
     .unwrap();
@@ -267,13 +271,58 @@ fn status_with_qos_snapshot_is_valid_json() {
             stats: Stats::default(),
             position: None,
             qos: Some(snap),
+            pacing: Some(mesh_observer::PacingStats {
+                alpha_pm: 1350,
+                lbt_cad_busy: 12,
+                lbt_preamble_busy: 5,
+                lbt_rssi_busy: 1,
+                lbt_forced: 2,
+                lbt_recoveries: 1,
+                crc_drops: 34,
+                budget_deferred: 7,
+                oversized_drops: 3,
+            }),
         },
     )
     .unwrap();
     let val: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
     assert_eq!(val["qos"]["mode"], "on");
     assert_eq!(val["qos"]["chutil_pm"], 125);
+    assert_eq!(val["qos"]["pacing"]["alpha_pm"], 1350);
+    assert_eq!(val["qos"]["pacing"]["lbt_cad_busy"], 12);
+    assert_eq!(val["qos"]["pacing"]["lbt_preamble_busy"], 5);
+    assert_eq!(val["qos"]["pacing"]["lbt_rssi_busy"], 1);
+    assert_eq!(val["qos"]["pacing"]["lbt_forced"], 2);
+    assert_eq!(val["qos"]["pacing"]["lbt_recoveries"], 1);
+    assert_eq!(val["qos"]["pacing"]["crc_drops"], 34);
+    assert_eq!(val["qos"]["pacing"]["budget_deferred"], 7);
+    assert_eq!(val["qos"]["pacing"]["oversized_drops"], 3);
     assert_eq!(val["qos"]["classes"]["fadv"]["sc"], 4);
+
+    out.clear();
+    write_status(
+        &mut out,
+        &Status {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            online: true,
+            model: "m",
+            firmware_version: "v",
+            radio: "r",
+            client_version: "c",
+            repeat: Some(true),
+            stats: Stats::default(),
+            position: None,
+            qos: Some(snap),
+            pacing: None,
+        },
+    )
+    .unwrap();
+    let val_no_pacing: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
+    assert!(val_no_pacing["qos"].get("pacing").is_none());
 }
 
 /// `snr` is a number in a `neighbors` message, unlike the `SNR` string of a `packets` message

@@ -54,6 +54,15 @@ struct TransportState {
     /// Ambient channel utilization (`0..=1000` per-mille) over this transport's rolling 60 s window
     #[cfg(feature = "repeater")]
     chutil_permille: AtomicU32,
+    /// Current closed-loop AIMD contention multiplier in per-mille (`600..=2500`)
+    #[cfg(feature = "repeater")]
+    pacing_alpha_pm: AtomicU32,
+    /// Frames deferred since boot because the rolling duty-cycle budget was full
+    #[cfg(feature = "repeater")]
+    pacing_budget_deferred: AtomicU32,
+    /// Flood frames dropped since boot because their airtime exceeded the flood budget cap
+    #[cfg(feature = "repeater")]
+    pacing_oversized_drops: AtomicU32,
     /// Whether this radio's task reached the live loop this boot
     ready: AtomicBool,
     /// Raised once the chip is cold-asleep and the loop has stopped serving, so a power-off path
@@ -87,6 +96,12 @@ impl TransportState {
             qos_queued_mask: AtomicU32::new(0),
             #[cfg(feature = "repeater")]
             chutil_permille: AtomicU32::new(0),
+            #[cfg(feature = "repeater")]
+            pacing_alpha_pm: AtomicU32::new(mesh_core::mesh_qos::PacingLoop::DEFAULT as u32),
+            #[cfg(feature = "repeater")]
+            pacing_budget_deferred: AtomicU32::new(0),
+            #[cfg(feature = "repeater")]
+            pacing_oversized_drops: AtomicU32::new(0),
             ready: AtomicBool::new(false),
             asleep: Signal::new(),
             retune: Signal::new(),
@@ -542,6 +557,46 @@ pub fn qos_queued_mask() -> u8 {
 #[must_use]
 pub fn chutil_permille() -> u16 {
     radio(PRIMARY).chutil_permille.load(Ordering::Relaxed).min(1000) as u16
+}
+
+/// Radio-loop adaptive pacing and duty-cycle deferral counters since boot
+#[cfg(feature = "repeater")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacingCounts {
+    /// Current closed-loop AIMD contention multiplier in per-mille (`600..=2500`)
+    pub alpha_pm: u16,
+    /// Frames deferred because the rolling duty-cycle budget was full
+    pub budget_deferred: u32,
+    /// Flood frames dropped because their airtime exceeded the flood budget cap
+    pub oversized_drops: u32,
+}
+
+/// Publish the radio loop's current AIMD multiplier and cumulative budget deferral/oversized drop tallies
+#[cfg(feature = "repeater")]
+pub(crate) fn note_pacing_state(transport: usize, alpha_pm: u16, budget_deferred: u32, oversized_drops: u32) {
+    let r = radio(transport);
+    r.pacing_alpha_pm.store(u32::from(alpha_pm), Ordering::Relaxed);
+    r.pacing_budget_deferred.store(budget_deferred, Ordering::Relaxed);
+    r.pacing_oversized_drops.store(oversized_drops, Ordering::Relaxed);
+}
+
+/// Adaptive pacing multiplier and budget deferral counters on the primary radio since boot
+#[cfg(feature = "repeater")]
+#[must_use]
+pub fn pacing_counts() -> PacingCounts {
+    pacing_counts_on(PRIMARY)
+}
+
+/// Adaptive pacing multiplier and budget deferral counters on one transport since boot
+#[cfg(feature = "repeater")]
+#[must_use]
+pub fn pacing_counts_on(transport: usize) -> PacingCounts {
+    let r = radio(transport);
+    PacingCounts {
+        alpha_pm: r.pacing_alpha_pm.load(Ordering::Relaxed) as u16,
+        budget_deferred: r.pacing_budget_deferred.load(Ordering::Relaxed),
+        oversized_drops: r.pacing_oversized_drops.load(Ordering::Relaxed),
+    }
 }
 
 /// Lock-free per-class count of stale-TTL expired or drop-head evicted relays awaiting engine accounting
