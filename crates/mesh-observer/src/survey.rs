@@ -8,7 +8,9 @@
 //! Queries run in passes.
 //! A pass sends one discovery probe and then queries every neighbour once, in waves at least 10 seconds apart with at
 //! most half of [`MAX_PENDING_REQS`] queries awaiting a reply.
-//! A neighbour that appears between passes is queried in the next wave.
+//! A pass lasts at least 60 seconds, the time in which the engine accepts replies to the probe.
+//! The table is read every 10 seconds in that time and at least once a minute between passes, and a neighbour added to
+//! it is queried in the next wave.
 //! A query rejected by the command channel is offered again every second, for up to 10 seconds.
 //! A query resolves when its reply arrives, after 30 seconds without a reply, or after 10 seconds of rejections.
 //! A neighbour is reported once its first query has resolved.
@@ -64,6 +66,15 @@ pub fn join_scopes<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Scopes {
     out
 }
 
+/// Seconds after the start of a pass in which the engine accepts replies to the discovery probe
+const PROBE_SECS: u32 = 60;
+
+/// Maximum seconds between table reads while probe replies are accepted
+const PROBE_READ_SECS: u32 = 10;
+
+/// Maximum seconds between table reads after that
+const TABLE_READ_SECS: u32 = 60;
+
 /// Query state of a neighbour in the current pass
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -110,7 +121,7 @@ impl Entry {
 /// Result of one survey step
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Tick {
-    /// Whether a query resolved, a neighbour was added, a reported neighbour was removed, or a pass ended
+    /// Whether a query resolved, a reported neighbour was removed, or a pass ended
     pub changed: bool,
     /// Time of the next step, absent while passes are disabled
     pub next_secs: Option<u32>,
@@ -128,7 +139,7 @@ pub struct Survey {
     next_pass: u32,
     /// Earliest time of the next wave, advanced only by a step that sent a query
     next_wave: u32,
-    /// Whether a pass has started and still has unresolved queries
+    /// Whether a pass has started and still accepts probe replies or has unresolved queries
     pass_open: bool,
     /// Whether a reply arrived since the last step
     dirty: bool,
@@ -165,7 +176,7 @@ impl Survey {
 
     /// Update the entries from the table: remove entries without a row, refresh readings, and add new rows.
     /// When the storage is full, a new row replaces the least recently received entry if it was received later.
-    /// Returns whether a neighbour was added or a reported neighbour was removed.
+    /// Returns whether a reported neighbour was removed.
     fn sync(&mut self, table: &[Neighbour]) -> bool {
         let mut changed = false;
         let mut i = 0;
@@ -188,7 +199,6 @@ impl Survey {
             }
             if self.entries.len() < self.entries.capacity() {
                 self.entries.push(Entry::from_row(row));
-                changed = true;
             } else if let Some(oldest) = self.entries.iter_mut().min_by_key(|e| e.heard_ts)
                 && oldest.heard_ts < row.heard_ts
             {
@@ -280,14 +290,20 @@ impl Survey {
         }
 
         let outstanding = self.entries.iter().any(|e| e.phase != Phase::Asked);
-        if self.pass_open && !outstanding {
+        let probe_end = self.last_pass.map_or(0, |at| at.saturating_add(PROBE_SECS));
+        if self.pass_open && !outstanding && now_secs >= probe_end {
             self.pass_open = false;
             changed = true;
         }
 
         // Neighbours still to be queried wait for the next wave, or for a pending query to resolve when the maximum
         // number is in flight.
-        let mut next = self.next_pass;
+        let read_secs = if now_secs < probe_end {
+            PROBE_READ_SECS
+        } else {
+            TABLE_READ_SECS
+        };
+        let mut next = self.next_pass.min(now_secs.saturating_add(read_secs));
         if in_flight < WAVE && self.entries.iter().any(|e| e.phase == Phase::Due) {
             next = next.min(self.next_wave.max(now_secs));
         }
@@ -404,7 +420,7 @@ mod tests {
             listed(&s, 1000).is_empty(),
             "a queried neighbour without a reply is not listed"
         );
-        assert_eq!(tick.next_secs, Some(1030), "the reply deadline");
+        assert_eq!(tick.next_secs, Some(1010), "the next table read");
 
         // Neighbour 2 is received between waves, and queried in the next wave without waiting for a pass
         let table = [row(1, 990, 20), row(2, 1005, 8)];
@@ -417,6 +433,57 @@ mod tests {
         let (tick, _, _) = step(&mut s, 1011, &table);
         assert!(tick.changed, "a reply is a change");
         assert_eq!(listed(&s, 1011), [(2, "eu", NeighborStatus::Responded)]);
+    }
+
+    /// Step only at the returned times until `until`, with neighbour 1 in the table from `heard_ts`.
+    /// Returns the times it was queried and the times of the changed steps with the number of neighbours listed.
+    fn run(s: &mut Survey, start: u32, until: u32, heard_ts: u32) -> (Vec<u32>, Vec<(u32, usize)>) {
+        let (mut queries, mut reports) = (Vec::new(), Vec::new());
+        let mut now = start;
+        while now < until {
+            let table = if now >= heard_ts {
+                alloc::vec![row(1, heard_ts, 20)]
+            } else {
+                Vec::new()
+            };
+            let (tick, asked, _) = step(s, now, &table);
+            if tick.changed {
+                reports.push((now, listed(s, now).len()));
+            }
+            let next = tick.next_secs.expect("passes are enabled");
+            if asked.is_empty() {
+                now = next.max(now + 1);
+            } else {
+                queries.push(now);
+                s.reply(&[1; 32], "eu");
+                now += 1;
+            }
+        }
+        (queries, reports)
+    }
+
+    /// A neighbour received in reply to the probe of a survey started with an empty table is queried in the same pass,
+    /// and no report without it is sent first.
+    #[test]
+    fn empty_start_reports_probe_replies() {
+        let (queries, reports) = run(&mut survey(8), 1000, 1000 + DEFAULT_PERIOD_SECS, 1003);
+        assert!(matches!(queries[..], [at] if at <= 1020), "queried at {queries:?}");
+        assert!(
+            !reports.is_empty() && reports.iter().all(|&(_, listed)| listed == 1),
+            "{reports:?}"
+        );
+    }
+
+    /// Without probe replies a pass ends with one empty report after the reply window, and a neighbour received
+    /// between passes is queried within a minute.
+    #[test]
+    fn newcomer_between_passes_queried() {
+        let (queries, reports) = run(&mut survey(8), 1000, 1000 + DEFAULT_PERIOD_SECS, 5000);
+        assert!(
+            matches!(queries[..], [at] if (5000..=5060).contains(&at)),
+            "queried at {queries:?}"
+        );
+        assert!(matches!(reports[..], [(1060, 0), (at, 1)] if at <= 5061), "{reports:?}");
     }
 
     /// A reply sets the status to responded, and a timeout keeps the scopes of the last reply
@@ -523,15 +590,13 @@ mod tests {
 
         // The period is raised to the minimum and counts from the pass that just started
         s.set_period(10);
-        let (tick, _, _) = step(&mut s, 1000 + DEFAULT_PERIOD_SECS + 1, &table);
-        assert_eq!(
-            tick.next_secs,
-            Some(1000 + DEFAULT_PERIOD_SECS + 30),
-            "the pending deadline comes first"
-        );
         s.reply(&[1; 32], "a");
-        let (tick, _, _) = step(&mut s, 1000 + DEFAULT_PERIOD_SECS + 2, &table);
-        assert_eq!(tick.next_secs, Some(1000 + DEFAULT_PERIOD_SECS + MIN_PERIOD_SECS));
+        let next_pass = 1000 + DEFAULT_PERIOD_SECS + MIN_PERIOD_SECS;
+        let (tick, _, probed) = step(&mut s, next_pass - 1, &table);
+        assert!(!probed);
+        assert_eq!(tick.next_secs, Some(next_pass));
+        let (_, _, probed) = step(&mut s, next_pass, &table);
+        assert!(probed);
 
         s.set_period(0);
         let (tick, asked, probed) = step(&mut s, 1000 + 2 * DEFAULT_PERIOD_SECS, &table);
