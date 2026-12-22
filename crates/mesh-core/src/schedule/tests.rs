@@ -808,10 +808,13 @@ fn post_budget_jitter_requeues_non_blocking_once_on_wakeup() {
     let mut rng = Rng::new(0x1234_5678_9ABC_DEF1);
     let mut q = QosTxQueue::default();
     let mut expired = alloc::vec::Vec::new();
-    let _ = q.push(make_queued_frame(TxBand::FloodInteractive, 0, 200_000, true, 0x77), true);
+    // Enqueued late enough that the budget frees inside the class's stale TTL
+    let mut frame = make_queued_frame(TxBand::FloodInteractive, 55_000, 200_000, true, 0x77);
+    frame.enqueued_ms = 55_000;
+    let _ = q.push(frame, true);
 
-    // At t = 2_000, budget rejects and marks budget_deferred with wake at 61_000
-    assert!(q.pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    // At t = 55_000, budget rejects and marks budget_deferred with wake at 61_000
+    assert!(q.pop_ready_budget(55_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
     assert_eq!(q.next_ready_ms(), Some(61_000));
 
     // At t = 61_000, budget frees and non-blocking post-budget jitter re-queues once with budget_deferred cleared

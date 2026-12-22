@@ -87,6 +87,12 @@ impl LbtGate {
         self.cad_busy = busy;
     }
 
+    /// Drop the preamble evidence once its grace has run out with no packet.
+    /// Retries come faster than a receive window elapses, so no window closes to supersede it.
+    pub fn expire_preamble(&mut self) {
+        self.preamble_busy = false;
+    }
+
     /// Busy flags from the last evaluation as (rssi, preamble, cad), for diagnostics counters
     #[must_use]
     pub fn busy_reasons(&self) -> (bool, bool, bool) {

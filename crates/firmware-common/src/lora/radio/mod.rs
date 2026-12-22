@@ -672,6 +672,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
         let pacing_active = state.qos_cfg.pacing_active();
         let allow_cad_desensitize = !pacing_active || chutil_pm < AMBIENT_CAD_CHUTIL_MAX_PERMILLE;
         let cad_ms = consult_cad_ms(state.preset);
+        let alpha_pm = state.pacing_loop.alpha_pm();
         // Drain newly emitted frames into the multi-band queue, drawing each frame's release delay on enqueue
         // so a delayed flood never head-of-line blocks a higher-priority frame.
         drain_egress(
@@ -680,7 +681,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             &cfg,
             &egress,
             &mut queue,
-            state.pacing_loop.alpha_pm(),
+            alpha_pm,
             now_ms,
         );
         expired_qos.clear();
@@ -762,6 +763,9 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                     queue.push_front(frame, sched_active);
                 }
             } else {
+                // Retries cut every window short, so expired preamble evidence is dropped here.
+                // A transmission still in progress deposits it again.
+                gate.expire_preamble();
                 if state.receiving_until_ms > now_ms {
                     // A transmission started while the frame waited, which marks the channel busy.
                     // The receiver stays on to receive the packet.
@@ -936,6 +940,9 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 None => None,
             };
             if let Some(frame) = due {
+                // Retries cut every window short, so expired preamble evidence is dropped here.
+                // A transmission still in progress deposits it again.
+                gate.expire_preamble();
                 if state.receiving_until_ms > now_ms {
                     gate.note_window(
                         WindowObs {
