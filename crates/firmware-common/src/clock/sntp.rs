@@ -1,7 +1,6 @@
 //! SNTP packet codec, DHCP server discovery, and synchronization status.
 //!
-//! Implements the RFC 4330 client request and reads the server's transmit timestamp.
-//! Millisecond round-trip correction is omitted because the node's clock uses whole seconds.
+//! Implements the RFC 4330 client request and converts a reply to a reference time with its uncertainty.
 //! Transport is provided by the board.
 
 use core::cell::Cell;
@@ -12,7 +11,7 @@ use embassy_sync::signal::Signal;
 use mesh_core::tz::TzRule;
 use portable_atomic::{AtomicBool, Ordering};
 
-use crate::wall_clock::{ClockSource, claim};
+use crate::wall_clock::{ClockSource, Phase, observe_phase};
 
 /// Result of applying network time to the wall clock
 pub use crate::wall_clock::Correction;
@@ -197,78 +196,194 @@ pub const MESSAGE_LEN: usize = 48;
 /// Seconds between the NTP and Unix epochs
 const NTP_UNIX_OFFSET: u32 = 2_208_988_800;
 
-/// Byte offset of the transmit timestamp seconds
-const TRANSMIT_SECS: usize = 40;
+/// Microseconds per second
+const US_PER_SEC: u64 = 1_000_000;
 
-/// Build an SNTP client request (leap indicator 0, version 4, mode 3)
+/// Mode of a server reply
+const MODE_SERVER: u8 = 4;
+/// Highest stratum of a synchronized server
+const STRATUM_MAX: u8 = 15;
+
+/// Byte offsets of the reply fields
+const STRATUM: usize = 1;
+const PRECISION: usize = 3;
+const ROOT_DELAY: usize = 4;
+const ROOT_DISPERSION: usize = 8;
+const ORIGINATE: usize = 24;
+const RECEIVE: usize = 32;
+const TRANSMIT: usize = 40;
+
+/// Build an SNTP client request (leap indicator 0, version 4, mode 3).
+/// The server returns `nonce` in the originate field of its reply.
 #[must_use]
-pub fn request() -> [u8; MESSAGE_LEN] {
+pub fn request(nonce: u64) -> [u8; MESSAGE_LEN] {
     let mut message = [0u8; MESSAGE_LEN];
     message[0] = 0x23;
+    message[TRANSMIT..].copy_from_slice(&nonce.to_be_bytes());
     message
 }
 
-/// Extract the transmit timestamp in Unix seconds from an SNTP reply, returning `None` if the
-/// server reports an unsynchronized clock or an invalid timestamp.
+fn field<const N: usize>(reply: &[u8], at: usize) -> Option<[u8; N]> {
+    reply.get(at..at + N)?.try_into().ok()
+}
+
+/// Unix microseconds of the 64-bit NTP timestamp at `at`, `None` at or before the Unix epoch
+fn timestamp_us(reply: &[u8], at: usize) -> Option<u64> {
+    let ntp = u64::from_be_bytes(field(reply, at)?);
+    let secs = (ntp >> 32)
+        .checked_sub(u64::from(NTP_UNIX_OFFSET))
+        .filter(|&secs| secs != 0)?;
+    Some(secs * US_PER_SEC + (((ntp & 0xFFFF_FFFF) * US_PER_SEC) >> 32))
+}
+
+/// Microseconds of the 16.16 fixed-point seconds at `at`
+fn short_us(reply: &[u8], at: usize) -> Option<u64> {
+    Some((u64::from(u32::from_be_bytes(field(reply, at)?)) * US_PER_SEC) >> 16)
+}
+
+/// Microseconds of a clock precision in log2 seconds, at least 1
+fn precision_us(log2_secs: i8) -> u64 {
+    let shift = u32::from(log2_secs.unsigned_abs());
+    if log2_secs < 0 {
+        US_PER_SEC.checked_shr(shift).unwrap_or(0).max(1)
+    } else {
+        US_PER_SEC << shift.min(32)
+    }
+}
+
+/// Convert the reply to `request(nonce)` to the reference time at its reception.
+/// `sent_us` and `received_us` are the uptimes in microseconds before the request was sent and after the reply was
+/// received.
+///
+/// The network delay is the round trip minus the time between reception and transmission at the server.
+/// The reference time is the server's transmit time plus half of that delay.
+/// Its uncertainty is half the delay, plus half the root delay, the root dispersion and the precision of the server.
+///
+/// Returns `None` for a truncated reply, a reply to another request, a server without a synchronized clock, and
+/// timestamps that are invalid or exceed the round trip.
 #[must_use]
-pub fn transmit_timestamp(reply: &[u8]) -> Option<u32> {
-    // A complete base message is required to contain the timestamp
+pub fn reply_phase(reply: &[u8], nonce: u64, sent_us: u64, received_us: u64) -> Option<Phase> {
     if reply.len() < MESSAGE_LEN {
         return None;
     }
-    // Leap indicator 3 means the server is unsynchronized
-    if reply[0] >> 6 == 3 {
+    // Leap indicator 3 means the server is unsynchronized, and stratum 0 is a request to stop querying
+    if reply[0] >> 6 == 3 || reply[0] & 7 != MODE_SERVER || !(1..=STRATUM_MAX).contains(&reply[STRATUM]) {
         return None;
     }
-    let secs = &reply[TRANSMIT_SECS..TRANSMIT_SECS + 4];
-    let ntp_secs = u32::from_be_bytes([secs[0], secs[1], secs[2], secs[3]]);
-    // Reject the era boundary and values before the Unix epoch
-    ntp_secs.checked_sub(NTP_UNIX_OFFSET).filter(|&s| s != 0)
+    if u64::from_be_bytes(field(reply, ORIGINATE)?) != nonce {
+        return None;
+    }
+    let transmit_us = timestamp_us(reply, TRANSMIT)?;
+    let server_us = transmit_us.checked_sub(timestamp_us(reply, RECEIVE)?)?;
+    let round_trip_us = received_us.checked_sub(sent_us)?;
+    let precision_us = precision_us(i8::from_be_bytes([reply[PRECISION]]));
+    if server_us > round_trip_us.saturating_add(precision_us) {
+        return None;
+    }
+    let half_delay_us = round_trip_us.saturating_sub(server_us).div_ceil(2);
+    let sigma_us = half_delay_us
+        .saturating_add(short_us(reply, ROOT_DELAY)? / 2)
+        .saturating_add(short_us(reply, ROOT_DISPERSION)?)
+        .saturating_add(precision_us);
+    Some(Phase {
+        uptime_us: received_us,
+        reference_unix_us: transmit_us.saturating_add(half_delay_us),
+        sigma_us: u32::try_from(sigma_us).unwrap_or(u32::MAX),
+    })
 }
 
 /// Apply network time according to wall-clock source priority
-pub fn apply(reply_unix: u32) -> Correction {
-    claim(reply_unix, ClockSource::Network)
+pub fn apply(phase: Phase) -> Correction {
+    observe_phase(phase, ClockSource::Network).correction()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 2026-01-02T03:04:05Z, away from epoch boundaries
-    const NOW: u32 = 1_767_323_045;
+    /// 2026-01-02T03:04:05Z in Unix microseconds, away from epoch boundaries
+    const NOW_US: u64 = 1_767_323_045 * US_PER_SEC;
+    const NONCE: u64 = 0x0123_4567_89AB_CDEF;
+    const SENT_US: u64 = 5_000_000;
 
-    /// Build a server reply containing `unix` seconds with `first` as the leap/version/mode byte
-    fn reply(first: u8, unix: u32) -> [u8; MESSAGE_LEN] {
+    fn ntp(unix_us: u64) -> [u8; 8] {
+        let secs = unix_us / US_PER_SEC + u64::from(NTP_UNIX_OFFSET);
+        ((secs << 32) | ((unix_us % US_PER_SEC) << 32).div_ceil(US_PER_SEC)).to_be_bytes()
+    }
+
+    /// Stratum 2 reply with a precision of 1 us, received and transmitted at the given Unix microseconds
+    fn reply(receive_us: u64, transmit_us: u64) -> [u8; MESSAGE_LEN] {
         let mut reply = [0u8; MESSAGE_LEN];
-        reply[0] = first;
-        let ntp = unix.wrapping_add(NTP_UNIX_OFFSET);
-        reply[TRANSMIT_SECS..TRANSMIT_SECS + 4].copy_from_slice(&ntp.to_be_bytes());
+        // LI 0, VN 4, mode 4 (server)
+        reply[0] = 0x24;
+        reply[STRATUM] = 2;
+        reply[PRECISION] = (-20i8).to_be_bytes()[0];
+        reply[ORIGINATE..RECEIVE].copy_from_slice(&NONCE.to_be_bytes());
+        reply[RECEIVE..TRANSMIT].copy_from_slice(&ntp(receive_us));
+        reply[TRANSMIT..].copy_from_slice(&ntp(transmit_us));
         reply
     }
 
+    /// The server's processing time is excluded from the delay, and its reported error is added to the uncertainty
     #[test]
-    fn ntp_epoch_converted() {
-        // LI 0, VN 4, mode 4 (server)
-        assert_eq!(transmit_timestamp(&reply(0x24, NOW)), Some(NOW));
+    fn reply_converted() {
+        // (server processing, round trip, root delay, root dispersion, precision) to (delay added, sigma)
+        for (server_us, trip_us, root_delay, dispersion, precision, added_us, sigma_us) in [
+            (0, 40_000, 0u32, 0u32, -20i8, 20_000, 20_001),
+            (30_000, 40_000, 0, 0, -20, 5_000, 5_001),
+            // 1/16 s of root delay and 1/64 s of root dispersion
+            (0, 40_000, 0x1000, 0x0400, -20, 20_000, 66_876),
+            // A whole-second server clock that advanced within the round trip
+            (1_000_000, 40_000, 0, 0, 0, 0, 1_000_000),
+            (0, 40_000, 0, u32::MAX, 127, 20_000, u32::MAX),
+        ] {
+            let transmit_us = NOW_US + 250_000;
+            let mut reply = reply(transmit_us - server_us, transmit_us);
+            reply[PRECISION] = precision.to_be_bytes()[0];
+            reply[ROOT_DELAY..ROOT_DISPERSION].copy_from_slice(&root_delay.to_be_bytes());
+            reply[ROOT_DISPERSION..ROOT_DISPERSION + 4].copy_from_slice(&dispersion.to_be_bytes());
+            assert_eq!(
+                reply_phase(&reply, NONCE, SENT_US, SENT_US + trip_us),
+                Some(Phase {
+                    uptime_us: SENT_US + trip_us,
+                    reference_unix_us: transmit_us + added_us,
+                    sigma_us,
+                }),
+                "{server_us} us at the server in a round trip of {trip_us} us"
+            );
+        }
     }
 
-    /// Rejects unsynchronized, pre-Unix, zero, and truncated responses
     #[test]
     fn invalid_reply_rejected() {
-        // Leap indicator 3
-        assert_eq!(transmit_timestamp(&reply(0xE4, NOW)), None);
+        let valid = reply(NOW_US, NOW_US);
+        let accepts = |reply: &[u8]| reply_phase(reply, NONCE, SENT_US, SENT_US + 40_000).is_some();
+        assert!(accepts(&valid));
+        assert!(!accepts(&valid[..MESSAGE_LEN - 1]), "truncated");
 
-        // A timestamp from before the NTP epoch is not a Unix instant
-        let mut early = reply(0x24, NOW);
-        early[TRANSMIT_SECS..TRANSMIT_SECS + 4].copy_from_slice(&1_000u32.to_be_bytes());
-        assert_eq!(transmit_timestamp(&early), None);
-
-        // The era boundary is not a valid timestamp
-        assert_eq!(transmit_timestamp(&reply(0x24, 0)), None);
-
-        // Truncated datagrams cannot hold the transmit timestamp field
-        assert_eq!(transmit_timestamp(&reply(0x24, NOW)[..40]), None);
+        for (at, byte, why) in [
+            (0, 0xE4, "leap indicator 3"),
+            (0, 0x23, "client mode"),
+            (STRATUM, 0, "stratum 0"),
+            (STRATUM, 16, "unsynchronized stratum"),
+            (ORIGINATE + 7, 0, "reply to another request"),
+            (TRANSMIT, 0, "transmit time before the Unix epoch"),
+            (RECEIVE, 0, "receive time before the Unix epoch"),
+        ] {
+            let mut reply = valid;
+            reply[at] = byte;
+            assert!(!accepts(&reply), "{why}");
+        }
+        assert!(!accepts(&reply(NOW_US + 1_000, NOW_US)), "transmitted before reception");
+        assert!(
+            !accepts(&reply(NOW_US - 50_000, NOW_US)),
+            "longer at the server than the round trip"
+        );
+        assert_eq!(
+            reply_phase(&valid, NONCE, SENT_US, SENT_US - 1),
+            None,
+            "received before sending"
+        );
     }
 }
 

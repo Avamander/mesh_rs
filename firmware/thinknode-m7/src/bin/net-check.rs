@@ -130,8 +130,8 @@ async fn main(spawner: Spawner) -> ! {
     for &address in &leased {
         let [a, b, c, d] = address;
         match net::sntp_query(stack, embassy_net::IpAddress::v4(a, b, c, d)).await {
-            Some(unix) => {
-                info!("sntp: {=u32} unix from {}", unix, Ipv4(address));
+            Some(phase) => {
+                info!("sntp: {=u64} unix from {}", phase.reference_unix_us / 1_000_000, Ipv4(address));
                 answered = true;
                 break;
             }
@@ -145,8 +145,8 @@ async fn main(spawner: Spawner) -> ! {
             Some(server) => {
                 info!("dns: {=str} resolved", net::DEFAULT_NTP_HOST);
                 match net::sntp_query(stack, server).await {
-                    Some(unix) => {
-                        info!("sntp: {=u32} unix", unix);
+                    Some(phase) => {
+                        info!("sntp: {=u64} unix", phase.reference_unix_us / 1_000_000);
                         answered = true;
                     }
                     None => defmt::error!("sntp: no usable reply"),

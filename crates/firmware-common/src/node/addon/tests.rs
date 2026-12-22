@@ -222,7 +222,7 @@ fn loop_sends_and_wakes() {
     // Next channel post received by the peer, with the time it was sent
     let mut posted = async || {
         loop {
-            let (_, _, frame) = EGRESS.receive().await;
+            let (.., frame) = EGRESS.receive().await;
             let at = Instant::now();
             let (_, events) = receive(&mut peer, &mut peer_state, &frame, at.as_millis());
             let text = events.into_iter().find_map(|ev| match ev {

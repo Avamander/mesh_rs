@@ -1591,6 +1591,48 @@ mod tests {
         }
     }
 
+    /// Network times 20 ms uncertain measure a timebase 7 ppm fast from the second one 6 h later, a longer pair
+    /// refines the rate, and an uncertain reply leaves it in place.
+    #[test]
+    fn network_pairs_measure_rate() {
+        const RATE_PPB: i32 = 7_000;
+        let mut estimator = Estimator::new();
+        // (hours, reference error, sigma, estimate sigma after a new rate)
+        for (hours, error_us, sigma_us, formed) in [
+            (0, -20_000, 20_000, None),
+            (6, 20_000, 20_000, Some(1_851)),
+            (12, 0, 500_000, None),
+            (18, -20_000, 20_000, Some(827)),
+            (24, 0, 500_000, None),
+        ] {
+            let reference_us = hours * 3_600 * US_PER_SEC;
+            let uptime_us = reference_us + reference_us * RATE_PPB.unsigned_abs() as u64 / PPB.unsigned_abs();
+            let phase = Phase {
+                uptime_us,
+                reference_unix_us: (NOW_US + reference_us).saturating_add_signed(error_us),
+                sigma_us,
+            };
+            let before = estimator.learned;
+            assert_eq!(
+                estimator.feed_phase(phase, ClockSource::Network, 0, &ctx(secs(uptime_us))),
+                formed.is_some(),
+                "{hours} h"
+            );
+            match formed {
+                None => assert_eq!(estimator.learned, before, "{hours} h"),
+                Some(sigma_ppb) => {
+                    let learned = estimator.learned.expect("a rate was formed");
+                    assert_eq!(learned.sigma_ppb, sigma_ppb, "{hours} h");
+                    assert!(
+                        learned.rate_ppb.abs_diff(RATE_PPB) <= sigma_ppb + 1,
+                        "{} ppb at {hours} h",
+                        learned.rate_ppb
+                    );
+                }
+            }
+        }
+    }
+
     /// A 5 °C change or 30 days withdraw the rate from the clock, and a less certain rate replaces an invalid estimate
     #[test]
     fn rate_invalidation() {
