@@ -125,8 +125,9 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
     // Painted before any deep call chain runs, so the census can measure the stack high-water mark
     esp_common::census::paint_stack();
 
-    // The main region holds the engine, store boot reads and the radio blob (no PSRAM on the S3FN8)
-    esp_common::claim_heap!(main: 64 * 1024);
+    // The main region holds the engine, store boot reads, the radio blob and an observer's TLS record buffers (no PSRAM
+    // on the S3FN8). The main stack takes the DRAM the statics leave, so a larger region here shrinks it.
+    esp_common::claim_heap!(main: 112 * 1024);
 
     // The OLED status pages, on the panel task that owns the SSD1306 and reads the button
     #[cfg(feature = "oled")]
