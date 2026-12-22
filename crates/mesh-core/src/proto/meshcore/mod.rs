@@ -483,8 +483,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         }
     }
 
-    /// For a DM-framed packet (`[dest(1)|src(1)|mac(2)|ct]`) addressed to the local node, try every contact matching
-    /// the 1-byte src hash and verify the MAC to select the sender.
+    /// For a DM-framed packet (`[dest(1)|src(1)|mac(2)|ct]`) addressed to the local node, try every contact, then every
+    /// logged-in or ACL client, matching the 1-byte src hash and verify the MAC to select the sender.
     /// Returns the sender public key and inner plaintext.
     fn open_dm_raw(&self, pkt: &Frame, st: &mut State, now: Instant) -> DmOpen {
         let mut r = Reader::new(&pkt.payload);
@@ -516,7 +516,19 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 return DmOpen::Opened(contact.public_key, raw);
             }
         }
-        // No resident contact decrypted it.
+        // A client that logged in or has an ACL entry need not be a contact, since a login includes its full key and no
+        // advert from it may have been heard.
+        let clients = st.sessions.iter().map(|s| s.client);
+        for client in clients.chain(st.acl.iter().map(|e| e.pubkey)) {
+            if client[0] == src_hash[0]
+                && st.contact(&client).is_none()
+                && let Ok(shared) = crypto::shared_secret(&scalar, &client)
+                && let Ok(raw) = dm::mac_then_decrypt(&shared, sealed)
+            {
+                return DmOpen::Opened(client, raw);
+            }
+        }
+        // No known sender decrypted it.
         // When cold contacts are stored in flash, emit a fault instead of dropping unless already in a resume pass.
         if self.cold_contacts && !self.in_contact_resume {
             DmOpen::Cold(src_hash[0])

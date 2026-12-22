@@ -895,6 +895,31 @@ fn packed_rank_matches_tuple() {
     );
 }
 
+/// Superseded versions of one contact take a single slot, so they cannot crowd out another contact
+#[test]
+fn distinct_contacts_fill_slots() {
+    let record = |key: u8, lastmod: u32| ContactRecord {
+        public_key: [key; 32],
+        lastmod,
+        ..contact()
+    };
+    let mut kept = Vec::new();
+    for lastmod in 0..10 {
+        assert!(records::fold_distinct(&mut kept, record(1, lastmod), 2));
+    }
+    assert!(records::fold_distinct(&mut kept, record(2, 5), 2));
+    assert!(
+        !records::fold_distinct(&mut kept, record(3, 5), 2),
+        "a third contact is past the cap"
+    );
+    assert!(
+        records::fold_distinct(&mut kept, record(1, 10), 2),
+        "a known one still updates"
+    );
+    let got: Vec<_> = kept.iter().map(|r| (r.public_key[0], r.lastmod)).collect();
+    assert_eq!(got, [(1, 10), (2, 5)]);
+}
+
 /// Upserts by prefix, so a key's active version replaces the stale copy the scan produced first
 #[test]
 fn sweep_keeps_weakest_candidates() {

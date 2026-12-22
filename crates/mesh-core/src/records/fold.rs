@@ -148,6 +148,20 @@ pub fn fold_resident(kept: &mut Vec<ContactRecord>, record: ContactRecord, cap: 
     }
 }
 
+/// Folds a stored contact into a set of up to `cap` distinct contacts, upserted by key prefix so a key's active version
+/// replaces the stale one the scan returned first.
+/// Returns `false` if the set is full and the contact is dropped.
+pub fn fold_distinct(kept: &mut Vec<ContactRecord>, record: ContactRecord, cap: usize) -> bool {
+    if let Some(existing) = kept.iter_mut().find(|c| c.public_key[..8] == record.public_key[..8]) {
+        *existing = record;
+    } else if kept.len() < cap {
+        kept.push(record);
+    } else {
+        return false;
+    }
+    true
+}
+
 /// Folds a stored contact into the cap sweep's candidate set: the `cap` weakest, upserted by prefix
 /// so a key's active version replaces the stale one the scan returned first.
 pub fn fold_weakest(weakest: &mut Vec<StoredContact>, entry: StoredContact, cap: usize) {

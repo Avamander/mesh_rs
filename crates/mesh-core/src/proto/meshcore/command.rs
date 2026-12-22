@@ -275,8 +275,8 @@ pub enum Command {
     /// Resume a DM that faulted on a sender missing from the in-RAM table (see
     /// [`Event::ContactFault`]), after the driver fetched the sender's stored record(s) by hash
     /// prefix (`records`, empty if none).
-    /// Inserts the records and re-delivers the buffered frame through the normal path, dropping it if
-    /// the sender is not matched.
+    /// Inserts the record that decrypts the buffered frame and re-delivers the frame through the
+    /// normal path, dropping it if no record does.
     ResumeContact {
         fault: ContactFault,
         records: Vec<ContactSnapshot>,
@@ -1808,7 +1808,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     /// Finish a DM that faulted on a sender missing from the in-RAM table, after the driver fetched
     /// the sender's stored record(s) by hash prefix (`records`, empty if none).
-    /// Inserts them and re-delivers the buffered frame through the normal path.
+    /// Inserts the one that decrypts the buffered frame and re-delivers the frame through the normal path.
     /// With `in_contact_resume` set, the frame is dropped if the sender is absent.
     fn build_resume_contact(
         &mut self,
@@ -1818,7 +1818,13 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         now: Instant,
         out: &mut Vec<Action<Event>>,
     ) -> Result<(), ProtoError> {
-        for rec in records {
+        let Ok(pkt) = Frame::parse(&fault.frame) else {
+            return Ok(());
+        };
+        // Only the sender is loaded: each insert into a full table takes a slot, so the other candidates would evict
+        // residents and each other.
+        if let Some((rec, shared)) = self.find_sender(&pkt, records) {
+            let public_key = rec.public_key;
             // The full record gives the delivered event and any reply the contact's metadata
             let stored = st.upsert_contact_record(
                 rec.public_key,
@@ -1838,15 +1844,28 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             if let ContactPush::Stored { evicted: Some(old) } = &stored {
                 out.push(Action::Deliver(self.lost_slot(old)));
             }
+            // Cached so the re-delivery does not derive the secret again
+            if let Some(c) = st.contacts.iter_mut().find(|c| c.public_key == public_key) {
+                c.shared_secret = Some(shared);
+            }
         }
         // Re-deliver locally only: the frame was already relayed on first receipt
-        if let Ok(pkt) = Frame::parse(&fault.frame) {
-            let scope = self.rx_scope(&pkt, st);
-            self.in_contact_resume = true;
-            let _ = self.handle_local(&pkt, None, st, now, out, None, scope);
-            self.in_contact_resume = false;
-        }
+        let scope = self.rx_scope(&pkt, st);
+        self.in_contact_resume = true;
+        let _ = self.handle_local(&pkt, None, st, now, out, None, scope);
+        self.in_contact_resume = false;
         Ok(())
+    }
+
+    /// The record whose key opens the DM-framed `pkt` (`[dest(1)|src(1)|mac(2)|ct]`), with its shared secret
+    fn find_sender(&self, pkt: &Frame, records: Vec<ContactSnapshot>) -> Option<(ContactSnapshot, [u8; 32])> {
+        let sealed = pkt.payload.get(2..)?;
+        let scalar = self.identity.scalar();
+        records.into_iter().find_map(|rec| {
+            let shared = crypto::shared_secret(&scalar, &rec.public_key).ok()?;
+            dm::mac_then_decrypt(&shared, sealed).ok()?;
+            Some((rec, shared))
+        })
     }
 }
 
