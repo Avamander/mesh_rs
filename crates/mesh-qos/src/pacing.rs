@@ -55,11 +55,14 @@ impl Default for PacingLoop {
 }
 
 impl PacingLoop {
+    /// Default contention multiplier in per-mille (`1.0x`)
+    pub const DEFAULT: u16 = ALPHA_DEFAULT_PERMILLE;
+
     /// Initialize the multiplier at `1.0x` (`1000` per-mille)
     #[must_use]
     pub const fn new() -> PacingLoop {
         PacingLoop {
-            aimd_alpha_pm: ALPHA_DEFAULT_PERMILLE,
+            aimd_alpha_pm: Self::DEFAULT,
         }
     }
 
@@ -216,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn pacing_delay_v2_uniform_draw_and_clamps() {
+    fn pacing_delay_uniform_draw_and_clamps() {
         assert_eq!(pacing_delay_ms(TxBand::Local, 500_000, 1, false, 16, 2_500, u32::MAX), 0);
         assert_eq!(
             pacing_delay_ms(TxBand::DirectData, 500_000, 2, false, 16, 1_000, 12_345),
@@ -238,7 +241,7 @@ mod tests {
         let fadv = pacing_delay_ms(TxBand::FloodAdvert, 500_000, 2, false, 16, 1_000, 0);
         assert!(fint < fadv, "fint={fint} fadv={fadv}");
 
-        // Continuous draw lands between discrete slot multiples instead of snapping onto a 16-bin comb
+        // Continuous draw spans the contention window between slot multiples
         let v = pacing_delay_ms(TxBand::FloodInteractive, 460_000, 2, false, 18, 2_500, 0x1234_5678);
         assert!(v > 115 && v < 2_415, "v={v}");
     }
