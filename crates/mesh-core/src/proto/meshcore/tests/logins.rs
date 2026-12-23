@@ -2155,7 +2155,7 @@ fn own_post_not_pushed_back() {
 }
 
 // Room-server recovery paths: traffic from a paused member clears the push failure count that
-// paused it, a fresh login re-baselines the post-dedup clock, and a post is truncated at its first
+// paused it, a new login re-baselines the post-dedup clock, and a post is truncated at its first
 // NUL (the ACKed C string).
 #[test]
 fn room_paused_member_recovery() {
@@ -2182,7 +2182,7 @@ fn room_paused_member_recovery() {
         st.expire_pushes(100);
     }
 
-    // A member paused by repeated push timeouts resumes on its next traffic, without a fresh login
+    // A member paused by repeated push timeouts resumes on its next traffic, without a new login
     st.sessions[0].push = state::RoomPush::Paused;
     st.next_push = None;
     st.record_client_activity(&member, 1_000);
@@ -2194,7 +2194,8 @@ fn room_paused_member_recovery() {
     assert!(st.next_push.is_some(), "and schedules its pending sync");
 
     // A repeated timestamp is a retransmit (ACKed, stored once), an older one a backwards clock
-    // dropped in silence. A fresh login re-baselines the cursor so the member is not stuck.
+    // dropped in silence.
+    // A new login re-baselines the cursor so the member is not stuck.
     use crate::proto::meshcore::state::PostAccept;
     assert_eq!(st.accept_post_ts(&member, 500), PostAccept::New);
     assert_eq!(

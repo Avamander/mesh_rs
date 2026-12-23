@@ -295,7 +295,7 @@ impl QosFlags {
     pub const FAIRNESS: u8 = 1 << 3;
     /// All recognized flag bits
     pub const ALL: u8 = Self::ADMISSION | Self::SCHEDULER | Self::PACING | Self::FAIRNESS;
-    /// Default flags on a fresh repeater build: admission, scheduler, and fairness on with pacing off
+    /// Default flags on a new repeater build: admission, scheduler, and fairness on with pacing off
     pub const DEFAULT_BITS: u8 = Self::ADMISSION | Self::SCHEDULER | Self::FAIRNESS;
 
     #[must_use]

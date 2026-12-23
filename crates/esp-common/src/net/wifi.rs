@@ -235,7 +235,7 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
                 );
                 let changed = Signal::new();
                 // Drop the association attempt for a survey, a beacon time turn, or power saving.
-                // The outer loop then waits or serves the survey or sweep on a fresh controller.
+                // The outer loop then waits or serves the survey or sweep on a new controller.
                 let link = async {
                     #[cfg(feature = "cell-time")]
                     select(associate_on(&mut radio, stack, &changed), crate::cell_capture::wifi_wanted()).await;

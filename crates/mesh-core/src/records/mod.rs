@@ -3,7 +3,7 @@
 //! The record types are separate from the in-RAM types, so changing a RAM type does not change the stored format.
 //!
 //! Beside the schemas are the mappings between engine state and records: the records a command or event writes, the
-//! contact write gate, and the replay of stored records into a fresh engine.
+//! contact write gate, and the replay of stored records into a new engine.
 
 use alloc::vec::Vec;
 

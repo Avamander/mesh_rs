@@ -223,7 +223,7 @@ impl<'a> Trng<'a> {
     /// A sample count far below the FICR value leaves the oscillator barely sampled, triggering
     /// genuine hardware rejections from the SP 800-90B tests rather than forced ones.
     /// Returns the length it ended on and which tests fired.
-    /// A fresh handle restores a working configuration.
+    /// A new handle restores a working configuration.
     #[cfg(feature = "probes")]
     pub fn probe_health_stepping(&mut self, starved: u32, attempts: u8) -> (u8, [u32; 3], bool) {
         let mut collected = false;

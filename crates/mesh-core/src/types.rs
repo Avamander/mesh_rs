@@ -41,9 +41,9 @@ pub struct ChannelReadback {
     pub preamble_busy: u32,
     /// Frames held on a busy CAD result
     pub cad_busy: u32,
-    /// Receivers brought up cold at the force cap before a force
+    /// Receiver re-initialisations triggered on LBT busy timeout before forcing transmit
     pub recoveries: u32,
-    /// Frames keyed up past the force cap
+    /// Frames transmitted after the LBT busy timeout
     pub forced: u32,
     /// Bitmask (`1 << class_idx`) of QoS relay classes currently backlogged in the radio TX queue
     #[cfg(feature = "repeater")]

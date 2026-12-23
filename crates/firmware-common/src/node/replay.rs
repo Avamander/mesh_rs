@@ -1,4 +1,4 @@
-//! Boot-time replay of saved node state into a fresh engine, synchronously before the engine task
+//! Boot-time replay of saved node state into a new engine, synchronously before the engine task
 //! spawns, so restored nodes are addressable from the first packet.
 
 use alloc::vec::Vec;
@@ -46,7 +46,7 @@ pub fn resolve_name(settings: &[NodeSetting], base: &str, suffix: [u8; 2]) -> al
     }
 }
 
-/// Replay the stored state into a fresh engine.
+/// Replay the stored state into a new engine.
 /// Settings are applied first, so nothing advertises under a default that a stored setting replaces.
 /// Channels, contacts, the ACL and the dedup keys follow.
 /// The contact buffer, the largest boot allocation, is freed, so the starting tasks can use that memory.

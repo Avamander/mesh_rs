@@ -6,7 +6,7 @@
 //! A later stored record overrides them, so changes survive reboots.
 //!
 //! An unset credential admits no login, an empty one admits a blank password, and any other is the password.
-//! A node with no password set does not act as a login server, which is the initial state of a fresh repeater.
+//! A node without a password does not accept logins, which is the default state on a repeater.
 //! The read-only password applies on a repeater or sensor only.
 
 use alloc::boxed::Box;

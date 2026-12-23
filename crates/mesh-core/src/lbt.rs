@@ -318,7 +318,7 @@ impl AmbientCad {
 
     /// Clear the learned offset and its window and make the next probe due: the channel or
     /// modulation differs from the one the offset was learned against, and a desensitized offset
-    /// applied to a fresh channel would hide real traffic from the gate.
+    /// applied to a new channel would hide real traffic from the gate.
     /// A pinned offset is kept, as are the probe switch and cadence.
     pub fn reset(&mut self) {
         if !self.pinned {

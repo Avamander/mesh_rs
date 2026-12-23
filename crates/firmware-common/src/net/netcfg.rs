@@ -88,7 +88,7 @@ pub enum Set {
     Clear,
 }
 
-/// Saved Wi-Fi networks, initialized empty on a fresh node
+/// Saved Wi-Fi networks, empty by default
 static CONFIG: BlockingMutex<CriticalSectionRawMutex, RefCell<Networks>> =
     BlockingMutex::new(RefCell::new(Networks::new()));
 

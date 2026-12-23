@@ -311,11 +311,11 @@ pub struct LbtCounts {
     pub rssi_busy: u32,
     /// Held due to a preamble without a packet
     pub preamble_busy: u32,
-    /// Transmits forced past the force cap
+    /// Transmits forced after the LBT busy timeout
     pub forced: u32,
     /// Held due to CAD probe activity
     pub cad_busy: u32,
-    /// Receiver brought up cold at the force cap before a force
+    /// Receiver re-initialisations triggered on LBT busy timeout before forcing transmit
     pub recoveries: u32,
 }
 
@@ -473,7 +473,7 @@ pub(crate) fn note_lbt_busy(transport: usize, rssi: bool, preamble: bool, cad: b
     }
 }
 
-/// The gate sent past the force cap on a channel it still reads as busy
+/// Record a transmit forced after the LBT busy timeout
 pub(crate) fn note_lbt_forced(transport: usize) {
     radio(transport).lbt_forced.fetch_add(1, Ordering::Relaxed);
 }

@@ -1,4 +1,4 @@
-//! Group channel records and the channels a fresh store is seeded with
+//! Group channel records and the default channels seeded into an empty store
 
 use super::*;
 

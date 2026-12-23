@@ -20,8 +20,8 @@ fn pending_ack_size() {
 
 #[test]
 fn pending_ack_overflow_untracked() {
-    // A burst past the cap must not evict an in-flight message mid-retransmit: the oldest tracked
-    // send is still tracked for its ACK, and the overflowing send is left untracked.
+    // A burst exceeding `MAX_PENDING_ACKS` must not evict an in-flight message mid-retransmit:
+    // the oldest tracked send keeps its ACK entry, and the overflowing send is left untracked.
     let mut st = State::default();
     for i in 0..MAX_PENDING_ACKS as u8 {
         assert!(
@@ -197,7 +197,7 @@ fn out_of_order_final_resets() {
 }
 
 // MAX_MULTIPART_BYTES bounds reassembly memory (the DoS bound on a no_std target).
-// A continuation past the cap drops the runaway partial, and an oversized opening fragment is never buffered.
+// A continuation exceeding the limit drops the runaway partial, and an oversized opening fragment is never buffered.
 #[test]
 fn multipart_byte_cap() {
     let inner = 1; // any inner payload type

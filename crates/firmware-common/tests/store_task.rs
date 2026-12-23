@@ -323,7 +323,7 @@ fn half_erased_page_quarantines() {
     board.flash.cells[page..page + sector].fill(0xFF);
     board.flash.cells[page + sector - 1] = 0x00;
 
-    // A fresh mount reads the layout record through the same view the boot scan uses
+    // A subsequent mount reads the layout record through the same view that the boot scan uses
     let stores = block_on(Stores::mount(&mut board.flash)).expect("mount reads the chip");
     assert_eq!(
         stores.state(),

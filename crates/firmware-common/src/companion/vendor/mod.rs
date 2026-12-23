@@ -147,7 +147,7 @@ pub fn wait_history() -> impl Future<Output = HistoryBytes> {
     HISTORY.wait()
 }
 
-/// Frame `payload` if it fits, else `None`. A payload past the cap is rejected by every peer
+/// Frame `payload` if it fits, else `None`. A payload over the frame limit is rejected by every peer
 fn frame(payload: &[u8]) -> Option<Frame> {
     Frame::from_slice(payload).ok()
 }

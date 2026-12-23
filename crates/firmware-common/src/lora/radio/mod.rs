@@ -853,11 +853,11 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         };
                         queue.push_front(frame, sched_active);
                     }
-                    // Busy for the whole force cap: a wedged receiver gives the same readings as a jammed channel, so
-                    // the chip is brought up cold once and the new evidence is used.
+                    // Busy for the entire deferral timeout: a wedged receiver gives the same readings as a jammed
+                    // channel, so re-initialise the chip once and check again.
                     LbtDecision::Recover => {
                         note_lbt_recovery(transport);
-                        defmt::warn!("lbt: channel busy past the cap, re-initialising the receiver");
+                        defmt::warn!("lbt: channel busy timeout, re-initialising receiver");
                         if let Err(err) = state.lora.init().await {
                             defmt::warn!("lora re-init failed: {}", err);
                         }
@@ -868,7 +868,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         if decision == LbtDecision::Forced {
                             note_lbt_forced(transport);
                             note_err_event(ERR_EVENT_CAD_TIMEOUT);
-                            defmt::warn!("lbt: channel busy past the force cap, sending anyway");
+                            defmt::warn!("lbt: channel busy after re-init, forcing transmit");
                         }
                         // No TX blink in SleepListen, where the LED would be the only load left
                         if crate::power::mode() != crate::power::PowerMode::SleepListen {
@@ -1005,7 +1005,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                     }
                     LbtDecision::Recover => {
                         note_lbt_recovery(transport);
-                        defmt::warn!("lbt: channel busy past the cap, re-initialising the receiver");
+                        defmt::warn!("lbt: channel busy timeout, re-initialising receiver");
                         if let Err(err) = state.lora.init().await {
                             defmt::warn!("lora re-init failed: {}", err);
                         }
@@ -1016,7 +1016,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         if decision == LbtDecision::Forced {
                             note_lbt_forced(transport);
                             note_err_event(ERR_EVENT_CAD_TIMEOUT);
-                            defmt::warn!("lbt: channel busy past the force cap, sending anyway");
+                            defmt::warn!("lbt: channel busy after re-init, forcing transmit");
                         }
                         if crate::power::mode() != crate::power::PowerMode::SleepListen {
                             let _ = led.set_high();
