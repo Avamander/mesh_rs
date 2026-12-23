@@ -75,7 +75,7 @@ The green LED lights on transmit.
 
 Settings are stored in the nRF52840's internal flash, between the application and the identity page, so they persist across reboots and firmware updates.
 Other images built for this flash layout preserve the node name, radio settings and key.
-A factory reset (`wipe-identity`) erases the settings and the identity, and the node starts fresh.
+A factory reset (`wipe-identity`) erases the settings and identity, returning the node to defaults.
 
 ## Flashing
 

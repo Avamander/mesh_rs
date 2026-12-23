@@ -2276,9 +2276,9 @@ fn enumeration_pages_flash() {
 }
 
 /// A restored contact's activity stamp places it on the LRU.
-/// The engine's clock restarts each
-/// boot, so an age older than the uptime reads as distance zero, and a fresh boot does not expire
-/// a table it has not refreshed. The order peers were last active in is kept, and eviction uses it.
+/// The engine's clock restarts each boot, so an age older than the uptime reads as distance zero,
+/// and a reboot does not expire a table it has not refreshed.
+/// The order peers were last active in is kept, and eviction uses it.
 #[test]
 fn restored_activity_lru() {
     const NOW: u32 = 1_700_000_000;
@@ -2412,8 +2412,7 @@ fn restored_eviction_by_activity() {
 
 /// A local edit is a modification, not contact: renaming, starring, or typing a route re-pushes the
 /// whole record, and that push must not move the peer up the activity order or extend its TTL.
-/// Only a push with an activity stamp moves it (a restored record, or a contact from a fresh
-/// advert).
+/// Only a push with an activity stamp moves it (a restored record, or a contact from a new advert).
 #[test]
 fn local_edit_keeps_lru() {
     let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());

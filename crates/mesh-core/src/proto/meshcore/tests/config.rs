@@ -1116,7 +1116,7 @@ fn regions_derive_transport_keys() {
         "bare input derives the '#'-prefixed key"
     );
 
-    // Past the cap the table truncates, and the derived keys follow the kept entries only
+    // Beyond `REGIONS_CAP` the table truncates, and the derived keys follow the kept entries only
     let over: Vec<Region> = (0..crate::budget::REGIONS_CAP + 3)
         .map(|i| Region::from_name(&alloc::format!("r{i}")).unwrap())
         .collect();

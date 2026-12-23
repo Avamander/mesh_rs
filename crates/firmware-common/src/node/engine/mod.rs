@@ -694,8 +694,8 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                             },
                             &mut outputs,
                         );
-                        // A fresh window and query set, with the first wave delayed one poll so neighbour replies
-                        // arrive first.
+                        // Start a new scan window with an empty query set, delaying the first wave by one poll so
+                        // neighbour replies arrive first.
                         scan_until = Some(now_ms() + CHANNEL_SCAN_WINDOW_MS);
                         scan_queried.clear();
                         scan_next_wave = now_ms() + CHANNEL_SCAN_POLL_MS;

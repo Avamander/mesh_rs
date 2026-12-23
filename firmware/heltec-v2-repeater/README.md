@@ -1,7 +1,7 @@
 # Heltec WiFi LoRa 32 V2 repeater
 
 A MeshCore repeater for the Heltec WiFi LoRa 32 V2, a classic ESP32 with an SX1276 radio.
-The node starts on the EU/UK Narrow preset and transmits at 17 dBm through the SX1276's PA_BOOST output.
+The node defaults to the EU/UK Narrow preset and transmits at 17 dBm through the SX1276's PA_BOOST output.
 The admin and guest passwords are unset, so remote logins are rejected until one is set with the `login` console line.
 
 ## Flash layout

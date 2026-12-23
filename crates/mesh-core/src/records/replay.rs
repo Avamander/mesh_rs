@@ -1,4 +1,4 @@
-//! Replay of stored records into a fresh engine before it handles its first packet.
+//! Replay of stored records into a new engine before it handles its first packet.
 //!
 //! Each replay drains the engine's outputs as it goes, so a restore queues no write: replaying a contact emits
 //! `Event::ContactStored`, which a driver would otherwise persist again.

@@ -95,9 +95,9 @@ fn expired_preamble_releases() {
     assert_eq!(gate.allow_tx(400), LbtDecision::Busy, "a busy CAD still holds");
 }
 
-/// A channel that never reads quiet must not block transmission: at the cap the gate recovers
-/// the receiver and drops its evidence, a fresh busy past the cap forces the send, and the
-/// clock re-arms.
+/// A persistent busy channel must not block transmission: at the timeout the gate re-initialises
+/// the receiver and clears its busy state, a subsequent busy timeout forces transmission, and the
+/// timer resets.
 #[test]
 fn persistent_busy_forces() {
     let rssi: fn(&mut LbtGate) = |gate| gate.note_window(obs(Some(-60), false), LbtMode::Rssi, -90);

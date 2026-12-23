@@ -89,7 +89,7 @@ pub const MAX_CHANNELS: usize = 32;
 /// Bound on concurrent multipart reassemblies.
 /// A fragment header contains only `(remaining, inner_type)`, with no message or sender id, so the implementation
 /// tracks one reassembly per inner type.
-/// A flood past the cap evicts the least-recently-updated one, so partials cannot grow memory without bound.
+/// A flood over the limit evicts the least-recently-updated partial, so partials cannot grow memory without bound.
 pub const MAX_MULTIPART_PARTIALS: usize = 4;
 
 /// Bound on bytes per reassembly.
@@ -433,7 +433,7 @@ pub type ContactName = heapless::Vec<u8, 32>;
 pub fn contact_name(bytes: &[u8]) -> ContactName {
     let mut name = ContactName::new();
     let fitted = crate::text::truncate_utf8(bytes, name.capacity());
-    // extend_from_slice fails only past the cap, which truncate_utf8 has already ruled out
+    // extend_from_slice fails only when exceeding capacity, which truncate_utf8 has already ruled out
     let _ = name.extend_from_slice(fitted);
     name
 }
@@ -535,7 +535,8 @@ pub struct State {
     /// several posts occur within one clock second.
     last_post_ts: u32,
     /// Monotonic time the room should next consider pushing a post, or `None` when there is nothing
-    /// to sync. A new post and a fresh login both schedule one.
+    /// to sync.
+    /// A new post and a client login both schedule a push.
     pub next_push: Option<Instant>,
     /// Posts the room has stored since boot, reported in its status block
     pub n_posted: u16,
@@ -886,7 +887,7 @@ impl State {
         let slot = if self.contacts.len() < self.contact_cap() {
             None
         // The push's own `last_seen` is on this boot's clock, which the DM pin compares against.
-        // A replayed record has its mapped stamp, and no peer is DM-pinned after a fresh boot.
+        // A replayed record has its mapped stamp, and no peer is DM-pinned after a reboot.
         } else if let Some(idx) = self.evict_candidate(last_seen, when_full) {
             Some(idx)
         } else {
