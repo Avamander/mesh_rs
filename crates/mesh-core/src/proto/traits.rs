@@ -76,8 +76,14 @@ pub trait MeshProtocol: Sized {
     /// Install the host reboot-support check consulted by the `reboot` CLI command
     fn set_reboot_served(&mut self, _served: Option<fn() -> bool>) {}
 
-    /// Install the board check consulted by the `ota coded` CLI command
-    fn set_ota_coded(&mut self, _check: Option<fn() -> Result<(), &'static str>>) {}
+    /// Install the board check consulted by the `start ota` and `ota coded` CLI commands
+    fn set_ota_dfu(&mut self, _check: Option<crate::DfuCheck>) {}
+
+    /// Install the handler for `set` and `get` lines from a remote admin that name a board setting
+    fn set_board_settings(&mut self, _handler: Option<crate::BoardSettings>) {}
+
+    /// Install the handler for the `start ota` CLI command on a board that downloads its own firmware
+    fn set_start_ota(&mut self, _start: Option<crate::StartOta>) {}
 
     /// Set the login server's passwords (`None` disables the credential)
     #[cfg(feature = "meshcore")]

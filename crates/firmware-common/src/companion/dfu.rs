@@ -16,6 +16,8 @@
 //! The `dfu` command replies `ok` before resetting.
 
 use embassy_sync::once_lock::OnceLock;
+use mesh_core::DfuPhy;
+use mesh_core::proto::meshcore::cli;
 
 /// Nordic SDK `BOOTLOADER_DFU_START` value, recognised when the bootloader enables
 /// `NRF_BL_DFU_ENTER_METHOD_GPREGRET`.
@@ -69,18 +71,23 @@ pub fn set_coded_dfu(enter: fn() -> !, dfu_addr: [u8; 6]) {
     }
 }
 
-/// The board's reboot into DFU on BLE Coded PHY. `Err` is the reply where `ota coded` is not supported
-pub fn ota_coded_entry() -> Result<fn() -> !, &'static str> {
-    CODED_DFU
+/// The board's reboot into DFU with the bootloader advertising on `phy`.
+/// `Err` is the reply where the board has no Nordic Secure bootloader with BLE DFU.
+pub fn ota_dfu_entry(phy: DfuPhy) -> Result<fn() -> !, &'static str> {
+    // `CODED_DFU` is registered only where the bootloader has a BLE transport
+    let coded = CODED_DFU
         .try_get()
         .copied()
-        .filter(|_| crate::maintenance::reboot_served())
-        .ok_or(mesh_core::proto::meshcore::cli::OTA_CODED_UNSUPPORTED)
+        .filter(|_| crate::maintenance::reboot_served());
+    match phy {
+        DfuPhy::Coded => coded.ok_or(cli::OTA_CODED_UNSUPPORTED),
+        DfuPhy::OneM => coded.and_then(|_| dfu_entry()).ok_or(cli::START_OTA_UNSUPPORTED),
+    }
 }
 
-/// [`ota_coded_entry`] without the entry, for the engine's check of an admin `ota coded`
-pub fn ota_coded_ready() -> Result<(), &'static str> {
-    ota_coded_entry().map(|_| ())
+/// [`ota_dfu_entry`] without the entry, for the engine's check of `start ota` and `ota coded`
+pub fn ota_dfu_ready(phy: DfuPhy) -> Result<(), &'static str> {
+    ota_dfu_entry(phy).map(|_| ())
 }
 
 /// The kind of node an image runs, which distinguishes a board's images in `identify` and its OTA

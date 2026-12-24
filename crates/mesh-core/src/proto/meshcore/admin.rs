@@ -3,6 +3,7 @@
 
 use super::requests::{ORDER_NEWEST_FIRST, sort_neighbours};
 use super::*;
+use crate::DfuPhy;
 use core::num::NonZeroU32;
 
 /// FNV-1a hashes of the last [`ReplyEchoes::SLOTS`] CLI replies sent, newest first.
@@ -33,20 +34,29 @@ impl ReplyEchoes {
 }
 
 impl<F: PacketFilter> MeshCoreProto<F> {
-    /// Handle an authenticated admin's CLI command DM (CLI_DATA, or its CLI_COMMAND synonym):
-    /// parse the text, apply it in-RAM, and send a CLI_DATA reply DM back to the sender.
-    pub(super) fn handle_admin_cli(
+    /// Apply a CLI line received over the mesh and return the reply text.
+    /// A setting that the node CLI does not recognize is passed to the board.
+    fn apply_remote_line(
         &mut self,
-        from: &[u8; 32],
         line: &str,
         sender_ts: u32,
         st: &mut State,
         now: Instant,
         out: &mut Vec<Action<Event>>,
-    ) {
-        let reply = self.apply_admin_cli(self.parse_admin(line), sender_ts, st, now, out);
-        let stamp = self.cli_reply_stamp(sender_ts);
-        self.send_cli_reply(st, from, stamp, reply.as_bytes(), out);
+    ) -> String {
+        let command = self.parse_admin(line);
+        let is_value =
+            line.starts_with("get ") && matches!(command, cli::AdminCommand::Get(_) | cli::AdminCommand::UnknownSetting);
+        let board_reply = match command {
+            cli::AdminCommand::UnknownSetting => self.cfg.board_settings.and_then(|handler| handler(line)),
+            _ => None,
+        };
+        let mut reply = board_reply.unwrap_or_else(|| self.apply_admin_cli(command, sender_ts, st, now, out));
+        if is_value && !reply.starts_with("Error") {
+            // Prefix for upstream compatibility
+            reply.insert_str(0, "> ");
+        }
+        reply
     }
 
     /// Unique timestamp for a CLI reply, stepped one second past `sender_ts` on collision.
@@ -60,7 +70,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         }
     }
 
-    /// Run a CLI_COMMAND from a contact granted remote CLI access.
+    /// Run a CLI command DM from an authenticated admin or a contact granted remote CLI access, and send the reply as
+    /// a CLI_DATA DM.
     /// Any correlation prefix is stripped before dispatch and prepended to the reply (e.g., `xx|Unknown command`).
     pub(super) fn handle_remote_cli(
         &mut self,
@@ -73,7 +84,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     ) {
         let (prefix, bare) = cli::split_reply_prefix(line);
         let mut reply = String::from(prefix);
-        reply.push_str(&self.apply_admin_cli(self.parse_admin(bare), sender_ts, st, now, out));
+        reply.push_str(&self.apply_remote_line(bare, sender_ts, st, now, out));
         let stamp = self.cli_reply_stamp(sender_ts);
         self.send_cli_reply(st, from, stamp, reply.as_bytes(), out);
     }
@@ -261,17 +272,11 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 out.push(Action::Deliver(Event::Reboot));
                 String::from("OK")
             }
-            // The driver reboots into the bootloader once the reply has been sent
-            cli::AdminCommand::OtaCoded => match self
-                .cfg
-                .ota_coded
-                .map_or(Err(cli::OTA_CODED_UNSUPPORTED), |check| check())
-            {
-                Ok(()) => {
-                    out.push(Action::Deliver(Event::OtaCoded));
-                    String::from(cli::OTA_CODED_OK)
-                }
-                Err(reply) => String::from(reply),
+            cli::AdminCommand::OtaCoded => self.reboot_into_dfu(DfuPhy::Coded, out),
+            // Intentional divergence: upstream opens a Wi-Fi access point with an upload page on ESP32
+            cli::AdminCommand::StartOta => match self.cfg.start_ota {
+                Some(start) => start(),
+                None => self.reboot_into_dfu(DfuPhy::OneM, out),
             },
             // Local-link reports, since a remote admin reads the binary status instead
             cli::AdminCommand::Stats(report) => {
@@ -516,6 +521,22 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             cli::AdminCommand::UnknownSetting => String::from(cli::UNKNOWN_SETTING),
             cli::AdminCommand::Unknown => String::from(cli::UNKNOWN_COMMAND),
         }
+    }
+
+    /// Request a reboot into BLE DFU where the board supports it, and return the reply.
+    /// The driver resets once the reply has been sent.
+    fn reboot_into_dfu(&self, phy: DfuPhy, out: &mut Vec<Action<Event>>) -> String {
+        let (done, unsupported) = match phy {
+            DfuPhy::OneM => (cli::START_OTA_OK, cli::START_OTA_UNSUPPORTED),
+            DfuPhy::Coded => (cli::OTA_CODED_OK, cli::OTA_CODED_UNSUPPORTED),
+        };
+        String::from(match self.cfg.ota_dfu.map_or(Err(unsupported), |check| check(phy)) {
+            Ok(()) => {
+                out.push(Action::Deliver(Event::OtaDfu(phy)));
+                done
+            }
+            Err(reply) => reply,
+        })
     }
 
     /// Run a companion frame CLI line (`CMD_RUN_CLI_COMMAND`) through the node CLI at local trust (sender timestamp 0),

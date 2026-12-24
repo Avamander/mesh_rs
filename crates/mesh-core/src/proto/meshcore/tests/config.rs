@@ -670,6 +670,81 @@ fn cli_command_remote_flag() {
     assert!(out.iter().any(|a| matches!(a, Action::Reply(_))));
 }
 
+// The correlation prefix of a logged-in admin's command is stripped before dispatch and leads the reply, errors
+// included.
+// The board settings handler receives the line without it.
+// A value read with `get` is prefixed with `> `, and an error or a listing is not.
+#[test]
+fn admin_cli_reflects_prefix() {
+    let admin = ident(1, Role::Chat);
+    let node_id = ident(2, Role::Repeater);
+    let (mut a, mut a_st) = MeshCoreProto::new(admin.clone(), Config::default());
+    let (mut node, mut n_st) = MeshCoreProto::new(node_id.clone(), Config::default());
+    node.set_board_settings(Some(|line| {
+        line.contains(" wifi.ssid").then(|| alloc::format!("board got {line}"))
+    }));
+    learn_each_other(&mut a, &mut a_st, &mut node, &mut n_st);
+    learn_each_other(&mut node, &mut n_st, &mut a, &mut a_st);
+    node.build(
+        Command::SetPerm {
+            pubkey: admin.public_key(),
+            perms: 3,
+        },
+        &mut n_st,
+        21,
+        &mut Vec::new(),
+    )
+    .unwrap();
+
+    let node_pk = node_id.public_key();
+    let shared = a.shared_with(&a_st, &node_pk).unwrap();
+    let cases = [
+        ("4F|set name tagged", "4F|OK"),
+        ("get name", "> tagged"),
+        ("  a1|get name", "a1|> tagged"),
+        ("4F|nonsense", "4F|Unknown command"),
+        ("4F|set wifi.ssid My Net", "4F|board got set wifi.ssid My Net"),
+        ("4F|get wifi.ssid", "4F|> board got get wifi.ssid"),
+        ("4F|set nope 1", "4F|Error: unknown setting"),
+        ("4F|get nope", "4F|Error: unknown setting"),
+        ("4F|get config", "4F|All defaults"),
+    ];
+    for (ts, (line, expected)) in (4000..).zip(cases) {
+        let inner = txt::build(ts, txt::TxtType::CliData, 0, line.as_bytes());
+        let dm = a
+            .build_dm(&a_st, &node_pk, PayloadType::TxtMsg, &shared, &inner, false)
+            .unwrap();
+        let mut out = Vec::new();
+        node.ingest_first(
+            Frame::parse(&dm.serialize().unwrap()).unwrap(),
+            None,
+            &mut n_st,
+            u64::from(ts),
+            &mut out,
+        );
+        // The PATH return of a flooded command precedes the reply
+        let reply = out
+            .iter()
+            .find_map(|a| match a {
+                Action::Reply(f) => Frame::parse(&f.bytes)
+                    .ok()
+                    .filter(|f| f.payload_type == PayloadType::TxtMsg as u8),
+                _ => None,
+            })
+            .expect("a CLI reply DM was produced");
+        let mut back = Vec::new();
+        a.ingest_first(reply, None, &mut a_st, u64::from(ts), &mut back);
+        let text = delivered(&back)
+            .into_iter()
+            .find_map(|e| match e {
+                Event::CommandData { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the admin decodes the reply");
+        assert_eq!(core::str::from_utf8(&text), Ok(expected), "{line}");
+    }
+}
+
 // A CLI reply sent back to the node with its dest and src hash bytes swapped decrypts as a CLI text from the admin
 // it was addressed to.
 // The node drops it: a `get name` readback of `set name evil` is not run as a command, no reply

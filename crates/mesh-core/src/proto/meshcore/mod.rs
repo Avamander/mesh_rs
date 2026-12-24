@@ -1010,8 +1010,16 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
         self.cfg.reboot_served = served;
     }
 
-    fn set_ota_coded(&mut self, check: Option<fn() -> Result<(), &'static str>>) {
-        self.cfg.ota_coded = check;
+    fn set_ota_dfu(&mut self, check: Option<crate::DfuCheck>) {
+        self.cfg.ota_dfu = check;
+    }
+
+    fn set_board_settings(&mut self, handler: Option<crate::BoardSettings>) {
+        self.cfg.board_settings = handler;
+    }
+
+    fn set_start_ota(&mut self, start: Option<crate::StartOta>) {
+        self.cfg.start_ota = start;
     }
 
     fn set_login(&mut self, passwords: login::LoginPasswords) {

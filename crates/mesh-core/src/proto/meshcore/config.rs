@@ -307,7 +307,7 @@ pub enum NodeSetting {
     /// Repeater QoS enforcement mode (`qos on|off|monitor`)
     #[cfg(feature = "repeater")]
     QosMode(mesh_qos::QosMode),
-    /// Repeater QoS feature bitmask (`qos set <adm|sched|pacing|fair> on|off`)
+    /// Repeater QoS feature bitmask (`qos <adm|sched|pacing|fair> on|off`)
     #[cfg(feature = "repeater")]
     QosFlags(mesh_qos::QosFlags),
     /// Repeater QoS manual per-class quota overrides (`qos class ...`, `qos reset`)
@@ -489,9 +489,15 @@ pub struct Config {
     /// Callback checking whether the host supports rebooting, installed by the driver.
     /// When `None` (default) or returning `false`, `reboot` returns an error.
     pub reboot_served: Option<fn() -> bool>,
-    /// Callback checking whether the board can reboot into DFU on BLE Coded PHY, installed by the driver.
-    /// `Err` is the reply that refuses `ota coded`, and `None` (default) refuses it as unsupported.
-    pub ota_coded: Option<fn() -> Result<(), &'static str>>,
+    /// Callback checking whether the board can reboot into BLE DFU, installed by the driver.
+    /// When `None` (default), `ota coded` and `start ota` reply that the board does not support them.
+    pub ota_dfu: Option<crate::DfuCheck>,
+    /// Callback handling a remote admin's `set` and `get` lines for board settings, installed by the driver.
+    /// When `None` (default), these lines reply with [`UNKNOWN_SETTING`](super::cli::UNKNOWN_SETTING).
+    pub board_settings: Option<crate::BoardSettings>,
+    /// Callback handling `start ota`, installed by the driver on boards that download their own firmware.
+    /// When `None` (default), `start ota` reboots into BLE DFU.
+    pub start_ota: Option<crate::StartOta>,
     /// Whether login passwords set via the CLI are persisted across reboots by the driver
     pub login_stored: bool,
     /// Free-text owner/contact info reported in an owner-info reply (`set owner.info`)
@@ -543,7 +549,9 @@ impl Default for Config {
             identify_readback: None,
             build_epoch: 0,
             reboot_served: None,
-            ota_coded: None,
+            ota_dfu: None,
+            board_settings: None,
+            start_ota: None,
             login_stored: false,
             owner_info: Vec::new(),
             local_advert_interval: None,

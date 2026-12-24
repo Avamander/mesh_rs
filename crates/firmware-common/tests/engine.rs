@@ -91,6 +91,10 @@ pub mod vendor {
         false
     }
 
+    pub fn run_remote_setting(_line: &str) -> Option<String> {
+        None
+    }
+
     pub async fn push_cli_reply(_prefix: &[u8], _handled: bool, _engine_text: &[u8], _bare: &[u8]) {}
 
     /// The scan-stream push queue is drained by the link task, which is absent here

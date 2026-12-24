@@ -615,7 +615,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // Any other text, including a non-admin's CLI_DATA, is surfaced as the event its type calls for.
         if admin_cli {
             if !cli_retry {
-                self.handle_admin_cli(&from, line, msg.timestamp, st, now, out);
+                self.handle_remote_cli(&from, line, msg.timestamp, st, now, out);
             }
         } else if msg.txt_type == txt::TxtType::CliCommand
             && st

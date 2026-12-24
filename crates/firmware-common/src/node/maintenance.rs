@@ -30,7 +30,7 @@ const SETTLE_BOUND: Duration = Duration::from_secs(15);
 static WIPE_IDENTITY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Signalled by a companion `REBOOT` or an admin `reboot`
 static REBOOT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// The bootloader entry to reset through, signalled by `ota coded` and by a `dfu` line from the frame CLI
+/// The bootloader entry to reset through, signalled by `start ota`, `ota coded` and by a `dfu` line from the frame CLI
 static DFU: Signal<CriticalSectionRawMutex, fn() -> !> = Signal::new();
 /// Signalled by the console's `set prv.key` with a validated expanded key to write as the identity
 static KEY_IMPORT: Signal<CriticalSectionRawMutex, [u8; 64]> = Signal::new();

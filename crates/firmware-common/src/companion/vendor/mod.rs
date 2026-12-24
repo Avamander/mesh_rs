@@ -259,6 +259,24 @@ pub fn run_captured(line: &[u8]) -> Option<alloc::string::String> {
     })
 }
 
+/// Settings rejected from a remote admin, since each gives access beyond the admin CLI
+const LOCAL_SETTINGS: [&[u8]; 2] = [b"prv.key", b"pin"];
+
+/// Run a remote admin's `set` or `get` line for a board setting, returning its reply.
+/// Returns `None` for any other command or an unknown setting.
+#[must_use]
+pub fn run_remote_setting(line: &str) -> Option<alloc::string::String> {
+    let line = line.as_bytes();
+    let mut words = crate::console::words(line);
+    if !matches!(words.next()?, b"set" | b"get") {
+        return None;
+    }
+    if LOCAL_SETTINGS.contains(&words.next()?) {
+        return Some("Error: not available over the mesh".into());
+    }
+    run_captured(line)
+}
+
 /// Queue a log line, dropping it if the queue is full, so diagnostics do not perturb their task.
 /// A
 /// line produced while a frame-CLI reply is collected joins that reply instead of the link.
@@ -584,7 +602,7 @@ fn dispatch(line: &[u8]) -> Option<Outcome> {
             return Some(Outcome::Dfu);
         }
         // The maintenance task resets once this reply has left the push queue
-        ConsoleCommand::OtaCoded => match crate::dfu::ota_coded_entry() {
+        ConsoleCommand::OtaCoded => match crate::dfu::ota_dfu_entry(mesh_core::DfuPhy::Coded) {
             Ok(enter) => {
                 log(cli::OTA_CODED_OK);
                 let _ = crate::maintenance::request_dfu(enter);

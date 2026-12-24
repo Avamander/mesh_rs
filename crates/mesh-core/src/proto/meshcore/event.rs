@@ -342,9 +342,9 @@ pub enum Event {
     /// The admin CLI requested a reboot (`reboot`), emitted only when
     /// [`Config::reboot_served`](super::Config::reboot_served) returned `true`. Internal signal.
     Reboot,
-    /// The admin CLI requested a reboot into DFU on BLE Coded PHY (`ota coded`), emitted only when
-    /// [`Config::ota_coded`](super::Config::ota_coded) returned `Ok`. Internal signal.
-    OtaCoded,
+    /// The admin CLI requested a reboot into BLE DFU (`start ota` or `ota coded`), emitted only when
+    /// [`Config::ota_dfu`](super::Config::ota_dfu) returned `Ok`. Internal signal.
+    OtaDfu(crate::DfuPhy),
     /// The admin CLI toggled the front-end receive-path gain (`set radio.fem.rxgain`, gated by
     /// [`Config::fem_rxgain`](super::Config::fem_rxgain)). The driver applies and persists it.
     /// Internal signal.

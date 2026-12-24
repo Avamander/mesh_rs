@@ -39,7 +39,7 @@ test = false
 mesh-core = { path = "../../crates/mesh-core", default-features = false, features = ["meshcore", "repeater"] }
 # `defmt-serial` queues defmt frames for the console task, which writes them to UART0 between
 # companion frames, so the WCH bridge on the USB-C port carries both.
-firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad", "defmt-serial", "lr11xx", "repeater"] }
+firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad", "defmt-serial", "login", "lr11xx", "repeater"] }
 esp-common = { path = "../../crates/esp-common", features = ["esp32s3", "panic-stash", "wifi", "wifi-time"] }
 lr11xx = { path = "../../crates/lr11xx" }
 lora-phy = { git = "https://github.com/lora-rs/lora-rs.git", rev = "aef7483ed953fffe80bd19fdd71fa3fc01aa978b" }
