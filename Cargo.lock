@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "airoha"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
  "mesh-rs-nmea",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "bq27220"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
  "embedded-hal-async",
@@ -112,7 +112,7 @@ checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "casic"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "mesh-rs-nmea",
 ]
@@ -125,7 +125,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "ch390"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
  "embassy-futures",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "cw2217"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
  "embedded-hal-async",
@@ -642,11 +642,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "firmware-build"
-version = "0.9.0"
+version = "0.9.5"
 
 [[package]]
 name = "firmware-common"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "critical-section",
  "defmt 1.2.0",
@@ -871,14 +871,14 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mesh-companion-codec"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "mesh-core",
 ]
 
 [[package]]
 name = "mesh-core"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "aes",
  "defmt 1.2.0",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-lora-params"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "embedded-hal-async",
  "lora-phy",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-observer"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "embassy-futures",
  "embedded-io-async 0.7.0",
@@ -916,14 +916,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-qos"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
 ]
 
 [[package]]
 name = "mesh-record-derive"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -932,14 +932,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-rs-nmea"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
 ]
 
 [[package]]
 name = "mesh-rs-sha512"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "sha2",
 ]
@@ -987,7 +987,7 @@ checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 
 [[package]]
 name = "nrf-cc310"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "ssd1306"
-version = "0.9.0"
+version = "0.9.5"
 dependencies = [
  "defmt 1.2.0",
  "embassy-futures",
