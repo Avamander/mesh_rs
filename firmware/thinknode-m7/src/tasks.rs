@@ -75,8 +75,8 @@ pub fn run_radio<H: RadioHooks>(
 
 /// Blink the status LED in the pattern for the current link state
 #[embassy_executor::task]
-pub async fn status_led_task(led: Led, stack: Option<Stack<'static>>) -> ! {
-    esp_common::net::link_led(led, stack).await
+pub async fn status_led_task(led: Led, stack: Stack<'static>) -> ! {
+    esp_common::net::link_led(led, Some(stack)).await
 }
 
 /// Report the node's state on the console at every press.
@@ -85,7 +85,7 @@ pub async fn status_led_task(led: Led, stack: Option<Stack<'static>>) -> ! {
 /// A screenless repeater shows no activity on its own, so the
 /// report shows whether it is working without a packet capture.
 #[embassy_executor::task]
-pub async fn button_task(mut button: Input<'static>, stack: Option<Stack<'static>>) -> ! {
+pub async fn button_task(mut button: Input<'static>, stack: Stack<'static>) -> ! {
     /// Time the contact must stay closed before an edge counts, longer than the "reload" button bounce
     const SETTLE_MS: u64 = 30;
     loop {
@@ -95,11 +95,9 @@ pub async fn button_task(mut button: Input<'static>, stack: Option<Stack<'static
             continue;
         }
         let (used, total) = esp_common::census::heap_stats();
-        let address = stack
-            .and_then(|stack| stack.config_v4())
-            .map(|cfg| cfg.address.address().octets());
+        let address = stack.config_v4().map(|cfg| cfg.address.address().octets());
         let line = format!(
-            "up {} s, heap {} of {} B, radio {}, clock {}, address {}",
+            "up {} s, heap {} of {} B, radio {}, clock {}, link {}, address {}",
             Instant::now().as_secs(),
             used,
             total,
@@ -111,6 +109,11 @@ pub async fn button_task(mut button: Input<'static>, stack: Option<Stack<'static
             match firmware_common::engine::seeded_wall_clock_unix() {
                 Some(unix) => format!("{unix}"),
                 None => "unset".into(),
+            },
+            if firmware_common::power::wired_link() {
+                "Ethernet"
+            } else {
+                "Wi-Fi"
             },
             match address {
                 Some(octets) => format!("{}", firmware_common::addr_fmt::Ipv4(octets)),

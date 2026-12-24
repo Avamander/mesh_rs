@@ -11,8 +11,7 @@ pub const BUILD_EPOCH: u32 = parse_build_epoch(env!("BUILD_UNIX_EPOCH"));
 /// The main firmware reads stored credentials from flash or the console.
 /// Because `net-check` does not mount flash storage, it takes credentials for a single network at
 /// build time:
-/// `WIFI_SSID=... WIFI_PASSWORD=... cargo build --bin net-check --no-default-features --features wifi`.
-#[cfg(feature = "wifi")]
+/// `WIFI_SSID=... WIFI_PASSWORD=... cargo build --bin net-check`.
 pub const WIFI: (&str, &str) = (
     match option_env!("WIFI_SSID") {
         Some(s) => s,

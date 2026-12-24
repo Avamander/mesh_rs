@@ -10,6 +10,7 @@
 //! Because the board has no screen, output goes only to the USB console.
 //! It reports four values that cannot be known at build time: the flash and PSRAM chip IDs,
 //! whether the LR1110 comes out of reset, and whether the CH390D responds without a reset line.
+//! It then checks that Wi-Fi finds access points again after a restart.
 //! It also blinks the two LEDs at distinct rates so their case labels can be verified visually.
 
 extern crate alloc;
@@ -18,12 +19,15 @@ use defmt::info;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use embedded_hal_async::spi::{Operation, SpiDevice as _};
+use esp_common::net::wifi;
 use esp_hal::clock::CpuClock;
 use esp_hal::efuse;
 use esp_hal::gpio::{Input, Output};
+use esp_hal::peripherals::WIFI;
 use esp_hal::rtc_cntl::reset_reason;
 use esp_hal::system::Cpu;
 use esp_hal::timer::timg::TimerGroup;
+use firmware_common::wifiscan::{self, ScanState};
 use lr11xx::Lr11xx;
 use thinknode_m7::{board, flash, identity, led, panic};
 
@@ -145,6 +149,45 @@ async fn report_eth(mut spi: board::SpiDev, int: &Input<'static>) {
     }
 }
 
+/// Number of access points found by a scan on a new Wi-Fi controller, or `None` if the controller or the scan failed.
+/// The controller is dropped before the return, which powers the modem domain off.
+async fn scan_once(wifi: &mut WIFI<'static>) -> Option<usize> {
+    let mut controller = match wifi::controller(wifi.reborrow(), wifi::window_profile()) {
+        Ok(controller) => controller,
+        Err(err) => {
+            defmt::error!("wifi: failed to start controller ({})", err);
+            return None;
+        }
+    };
+    wifi::scan(&mut controller).await;
+    (wifiscan::state() == ScanState::Done).then(|| wifiscan::with(<[_]>::len))
+}
+
+/// Check that Wi-Fi still receives after a random draw made between two controllers.
+/// A draw that enables the PHY while the modem domain is off corrupts the baseband registers restored by the next
+/// controller, which then finds no access points.
+async fn check_wifi_restart(mut wifi: WIFI<'static>) {
+    let before = scan_once(&mut wifi).await;
+    if firmware_common::random::draw_u32().is_none() {
+        defmt::error!("wifi restart: FAIL, no random source");
+        return;
+    }
+    let after = scan_once(&mut wifi).await;
+    match (before, after) {
+        (Some(0), _) => defmt::warn!("wifi restart: not checked, no access point in range"),
+        (Some(before), Some(after)) if after > 0 => {
+            info!(
+                "wifi restart: PASS, {=usize} then {=usize} access points",
+                before, after
+            );
+        }
+        (Some(before), Some(_)) => {
+            defmt::error!("wifi restart: FAIL, {=usize} then 0 access points", before);
+        }
+        _ => defmt::error!("wifi restart: FAIL, scan did not finish"),
+    }
+}
+
 #[embassy_executor::task]
 async fn button_task(mut button: Input<'static>) {
     loop {
@@ -226,6 +269,9 @@ async fn main(spawner: Spawner) -> ! {
         &eth_int,
     )
     .await;
+
+    esp_common::random::install();
+    check_wifi_restart(peripherals.WIFI).await;
 
     spawner.spawn(button_task(board::button(peripherals.GPIO4)).expect("spawn button"));
     spawner.spawn(led_task(led::status(peripherals.GPIO3), led::activity(peripherals.GPIO46)).expect("spawn leds"));

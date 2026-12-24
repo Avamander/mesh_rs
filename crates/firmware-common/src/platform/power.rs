@@ -533,7 +533,8 @@ fn update_cpu_speed() {
 static LINK_HOLDERS: AtomicU32 = AtomicU32::new(0);
 
 /// Whether any [`LinkHold`] guard is active
-fn link_hold_taken() -> bool {
+#[must_use]
+pub fn link_hold_taken() -> bool {
     LINK_HOLDERS.load(Ordering::Relaxed) > 0
 }
 
@@ -1184,10 +1185,25 @@ pub const WIFI_IDLE_HOLD_SECS: u32 = 30 * 60;
 /// Whether a board's persistent Wi-Fi link should be associated now.
 /// Kept while plugged in, dropped at once in SleepListen, and kept on the cell until the node has been idle
 /// [`WIFI_IDLE_HOLD_SECS`] or while a [`LinkHold`] or an [`AssociationHold`] is active.
-/// A board with no sensed cell runs in Full and so never drops the link.
+/// A board with no sensed cell runs in Full, where only a selected wired link drops the Wi-Fi link.
 #[must_use]
 pub fn wifi_link_held() -> bool {
-    wifi_held_at(mode(), idle().secs, link_hold_taken(), association_hold_taken())
+    !wired_link() && wifi_held_at(mode(), idle().secs, link_hold_taken(), association_hold_taken())
+}
+
+/// Whether the network stack uses the wired link of a board that also has Wi-Fi
+static WIRED_LINK: AtomicBool = AtomicBool::new(false);
+
+/// Whether the network stack uses the wired link, `false` on a board without one
+#[must_use]
+pub fn wired_link() -> bool {
+    WIRED_LINK.load(Ordering::Relaxed)
+}
+
+/// Record whether the network stack uses the wired link, and signal the Wi-Fi link task
+pub fn set_wired_link(selected: bool) {
+    WIRED_LINK.store(selected, Ordering::Relaxed);
+    NET_CHANGED.signal(());
 }
 
 /// The pure decision behind [`wifi_link_held`].

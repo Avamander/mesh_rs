@@ -26,19 +26,8 @@ use thinknode_m7::{net, panic};
 // Default app descriptor required by the esp-idf bootloader
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Board MAC address read from the eFuse base MAC.
-/// One-time programmed, so two M7s on a segment do not collide and a DHCP reservation survives a reflash.
-#[cfg(feature = "eth")]
-fn board_mac() -> [u8; 6] {
-    efuse::base_mac_address()
-        .as_bytes()
-        .try_into()
-        .expect("the base MAC is six bytes")
-}
-
 /// Populate the in-memory Wi-Fi credentials from the build-time environment.
 /// This diagnostic does not mount flash storage, so credentials apply only to the current run.
-#[cfg(feature = "wifi")]
 fn seed_credentials(ssid: &str, password: &str) {
     use firmware_common::netcfg::{self, Field, Set, Value};
 
@@ -73,9 +62,8 @@ async fn main(spawner: Spawner) -> ! {
     Timer::after_secs(1).await;
 
     info!(
-        "thinknode-m7 net-check v{=str}, link {=str}",
+        "thinknode-m7 net-check v{=str}",
         mesh_core::proto::meshcore::FIRMWARE_VERSION_NUMBER,
-        if cfg!(feature = "eth") { "eth" } else { "wifi" },
     );
     if let Some(msg) = panic::take_panic() {
         defmt::error!("previous panic: {=str}", msg);
@@ -85,36 +73,21 @@ async fn main(spawner: Spawner) -> ! {
     // Use the build-time node name because this diagnostic does not mount flash storage
     let name = thinknode_m7::node_config::config().node_name;
 
-    #[cfg(feature = "eth")]
-    let stack = {
-        let spi = thinknode_m7::board::eth_spi(
-            peripherals.SPI3,
-            peripherals.GPIO47,
-            peripherals.GPIO14,
-            peripherals.GPIO48,
-            peripherals.GPIO21,
-        );
-        match net::eth::start(spawner, spi, board_mac(), name, seed).await {
-            Ok(stack) => stack,
-            Err(err) => {
-                defmt::error!("eth: {:?}", defmt::Debug2Format(&err));
-                loop {
-                    Timer::after_secs(60).await;
-                }
-            }
-        }
-    };
-
-    #[cfg(feature = "wifi")]
-    let stack = {
-        // Read the build-time credentials (not persisted because flash storage is not mounted)
-        let (ssid, password) = thinknode_m7::node_config::WIFI;
-        if ssid.is_empty() {
-            defmt::error!("wifi: this image was built with no WIFI_SSID");
-        }
+    // Read the build-time credentials (not persisted because flash storage is not mounted)
+    let (ssid, password) = thinknode_m7::node_config::WIFI;
+    if ssid.is_empty() {
+        info!("wifi: this image was built with no WIFI_SSID, checking Ethernet only");
+    } else {
         seed_credentials(ssid, password);
-        net::wifi::start(spawner, peripherals.WIFI, name, seed)
-    };
+    }
+    let spi = thinknode_m7::board::eth_spi(
+        peripherals.SPI3,
+        peripherals.GPIO47,
+        peripherals.GPIO14,
+        peripherals.GPIO48,
+        peripherals.GPIO21,
+    );
+    let stack = net::start(spawner, spi, peripherals.WIFI, name, seed).await;
 
     net::wait_for_address(stack).await;
 
