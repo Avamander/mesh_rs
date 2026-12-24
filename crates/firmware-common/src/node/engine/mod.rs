@@ -441,7 +441,8 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
 
     // Read when `reboot` arrives, since the maintenance task attaches after this loop may start
     engine.set_reboot_served(Some(crate::maintenance::reboot_served));
-    engine.set_ota_coded(Some(crate::dfu::ota_coded_ready));
+    engine.set_ota_dfu(Some(crate::dfu::ota_dfu_ready));
+    engine.set_board_settings(Some(crate::vendor::run_remote_setting));
 
     // A held CAD offset outlives the reboot.
     // The radio loop applies it when it drains its channel, whether it has started or not.
@@ -1467,7 +1468,7 @@ fn dispatch<F: PacketFilter, H: EngineHooks, const U: usize>(
     let mut faults = PendingFaults::default();
     // Requested once the step's reply frame is booked on the transmit queue the reset waits on
     let mut reboot = false;
-    let mut ota_coded = false;
+    let mut ota_dfu = None;
     // Nothing drains the companion queues while this runs, so their room is known up front.
     // A stalled queue is left out of it, and its events drop.
     let stop = {
@@ -1523,7 +1524,9 @@ fn dispatch<F: PacketFilter, H: EngineHooks, const U: usize>(
                 apply_radio_change(&ev);
                 apply_power_off(&ev);
                 reboot |= matches!(ev, Event::Reboot);
-                ota_coded |= matches!(ev, Event::OtaCoded);
+                if let Event::OtaDfu(phy) = ev {
+                    ota_dfu = Some(phy);
+                }
                 #[cfg(feature = "status-pages")]
                 if let Event::Advert {
                     public_key,
@@ -1554,7 +1557,9 @@ fn dispatch<F: PacketFilter, H: EngineHooks, const U: usize>(
     if reboot {
         let _ = crate::maintenance::request_reboot();
     }
-    if ota_coded && let Ok(enter) = crate::dfu::ota_coded_entry() {
+    if let Some(phy) = ota_dfu
+        && let Ok(enter) = crate::dfu::ota_dfu_entry(phy)
+    {
         let _ = crate::maintenance::request_dfu(enter);
     }
     (faults, held)

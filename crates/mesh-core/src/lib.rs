@@ -45,8 +45,8 @@ pub use sniff::SniffPlan;
 #[cfg(feature = "repeater")]
 pub use types::OutQos;
 pub use types::{
-    Action, CadReadback, Caps, ChannelReadback, ChannelReader, DedupKey, DedupSeen, GnssController, GnssDuration,
+    Action, BoardSettings, CadReadback, Caps, ChannelReadback, ChannelReader, DedupKey, DedupSeen, DfuCheck, DfuPhy, GnssController, GnssDuration,
     GnssHwCommand, GnssModel, GnssReadback, GnssReader, Instant, Millis, NodeMode, OutFrame, ProtoError, RxDedup,
-    RxMeta, SeenSet, SupplyReadback, SupplyReader, TransportId, TxFailure, TxPacing, TxPriority, TxTag, TxTarget,
+    RxMeta, SeenSet, StartOta, SupplyReadback, SupplyReader, TransportId, TxFailure, TxPacing, TxPriority, TxTag, TxTarget,
     tx_tag,
 };

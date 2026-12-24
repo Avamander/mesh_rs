@@ -16,7 +16,7 @@ pub const REPLY_MAX: usize = 159;
 /// Reserved tail room for a `; next=N` continuation marker
 const NEXT_ROOM: usize = 10;
 
-const USAGE: &str = "usage: qos [on|off|monitor|set <adm|sched|pacing|fair> on|off|table|class <c> min=<p> max=<p> [burst=<ms>]|reset|stats [reset|<idx>]|heavy]";
+const USAGE: &str = "usage: qos [on|off|monitor|<adm|sched|pacing|fair> on|off|table|class <c> min=<p> max=<p> [burst=<ms>]|reset|stats [reset|<idx>]|heavy]";
 
 /// Parsed `qos` subcommand
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -25,7 +25,7 @@ pub enum QosCmd {
     Status,
     /// `qos on|off|monitor`
     SetMode(QosMode),
-    /// `qos set <adm|sched|pacing|fair> on|off`
+    /// `qos <adm|sched|pacing|fair> on|off`, also accepted as `qos set <flag> on|off`
     SetFlag { bit: u8, name: &'static str, on: bool },
     /// `qos table` or `qos show`
     Table,
@@ -87,10 +87,10 @@ pub fn parse(rest: &str) -> QosCmd {
         "table" | "show" => expect_end(toks, QosCmd::Table, "usage: qos table"),
         "reset" => expect_end(toks, QosCmd::Reset, "usage: qos reset"),
         "heavy" => expect_end(toks, QosCmd::Heavy, "usage: qos heavy"),
-        "set" => parse_set(toks),
+        "set" => toks.next().and_then(flag).map_or(QosCmd::Rejected(FLAG_USAGE), |flag| parse_flag(flag, toks)),
         "class" => parse_class(toks),
         "stats" => parse_stats(toks),
-        _ => QosCmd::Rejected(USAGE),
+        _ => flag(cmd).map_or(QosCmd::Rejected(USAGE), |flag| parse_flag(flag, toks)),
     }
 }
 
@@ -102,27 +102,27 @@ fn expect_end<'a>(mut toks: impl Iterator<Item = &'a str>, cmd: QosCmd, usage: &
     }
 }
 
-fn parse_set<'a>(mut toks: impl Iterator<Item = &'a str>) -> QosCmd {
-    const SET_USAGE: &str = "usage: qos set <adm|sched|pacing|fair> on|off";
-    let Some(flag_name) = toks.next() else {
-        return QosCmd::Rejected(SET_USAGE);
-    };
-    let (bit, canon) = match flag_name {
+const FLAG_USAGE: &str = "usage: qos <adm|sched|pacing|fair> on|off";
+
+/// The [`QosFlags`] bit and canonical name of a flag word
+fn flag(word: &str) -> Option<(u8, &'static str)> {
+    Some(match word {
         "adm" | "admission" => (QosFlags::ADMISSION, "adm"),
         "sched" | "scheduler" => (QosFlags::SCHEDULER, "sched"),
         "pacing" | "pace" => (QosFlags::PACING, "pacing"),
         "fair" | "fairness" => (QosFlags::FAIRNESS, "fair"),
-        _ => return QosCmd::Rejected(SET_USAGE),
+        _ => return None,
+    })
+}
+
+/// Parse the `on|off` value of a flag
+fn parse_flag<'a>((bit, name): (u8, &'static str), mut toks: impl Iterator<Item = &'a str>) -> QosCmd {
+    let on = match toks.next() {
+        Some("on" | "1") => true,
+        Some("off" | "0") => false,
+        _ => return QosCmd::Rejected(FLAG_USAGE),
     };
-    let Some(val) = toks.next() else {
-        return QosCmd::Rejected(SET_USAGE);
-    };
-    let on = match val {
-        "on" | "1" => true,
-        "off" | "0" => false,
-        _ => return QosCmd::Rejected(SET_USAGE),
-    };
-    expect_end(toks, QosCmd::SetFlag { bit, name: canon, on }, SET_USAGE)
+    expect_end(toks, QosCmd::SetFlag { bit, name, on }, FLAG_USAGE)
 }
 
 fn parse_class<'a>(mut toks: impl Iterator<Item = &'a str>) -> QosCmd {
@@ -274,7 +274,7 @@ pub fn config_lines(engine: &QosEngine, lines: &mut Vec<String>) {
         (QosFlags::FAIRNESS, "fair"),
     ] {
         if cur.contains(bit) != def.contains(bit) {
-            lines.push(format!("qos set {name} {}", if cur.contains(bit) { "on" } else { "off" }));
+            lines.push(format!("qos {name} {}", if cur.contains(bit) { "on" } else { "off" }));
         }
     }
     for ov in engine.overrides() {

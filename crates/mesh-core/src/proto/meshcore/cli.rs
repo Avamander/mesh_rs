@@ -66,6 +66,8 @@ pub enum AdminCommand {
     ClockResetReboot,
     /// Reboot into the bootloader's DFU mode advertising on BLE Coded PHY (`ota coded`)
     OtaCoded,
+    /// Install the offered firmware, or reboot into BLE DFU on a board that does not download its own (`start ota`)
+    StartOta,
     /// One of the local text stats reports (`stats-core`, `stats-packets`, `stats-radio`)
     Stats(StatsReport),
     /// Set a login password (`password <pw>` for admin, `set guest.password <pw>` for guest,
@@ -183,6 +185,10 @@ pub const INVALID_VALUE: &str = "Error: invalid value";
 pub const OTA_CODED_UNSUPPORTED: &str = "ota coded: not supported on this board";
 /// The `ota coded` reply sent before the reboot into the bootloader
 pub const OTA_CODED_OK: &str = "OK - rebooting with BLE Coded PHY DFU indicator";
+/// The `start ota` reply on a board with neither firmware downloads nor the Nordic Secure bootloader
+pub const START_OTA_UNSUPPORTED: &str = "start ota: not supported on this board";
+/// The `start ota` reply sent before the reboot into the bootloader
+pub const START_OTA_OK: &str = "OK - rebooting into BLE DFU";
 
 /// The reply to a line the node CLI and the platform layer both left unrecognized
 #[must_use]
@@ -498,6 +504,7 @@ pub fn parse(line: &str) -> AdminCommand {
         "reboot" => AdminCommand::Reboot,
         "clkreboot" => AdminCommand::ClockResetReboot,
         "ota" if rest.trim_ascii() == "coded" => AdminCommand::OtaCoded,
+        "start" if rest.trim_ascii() == "ota" => AdminCommand::StartOta,
         "stats-core" => AdminCommand::Stats(StatsReport::Core),
         "stats-packets" => AdminCommand::Stats(StatsReport::Packets),
         "stats-radio" => AdminCommand::Stats(StatsReport::Radio),

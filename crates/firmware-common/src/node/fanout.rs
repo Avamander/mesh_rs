@@ -204,7 +204,7 @@ impl EventTag {
             Event::ClockReset => defmt::intern!("ClockReset"),
             Event::PowerOff => defmt::intern!("PowerOff"),
             Event::Reboot => defmt::intern!("Reboot"),
-            Event::OtaCoded => defmt::intern!("OtaCoded"),
+            Event::OtaDfu(_) => defmt::intern!("OtaDfu"),
             Event::FemRxGainChanged(_) => defmt::intern!("FemRxGainChanged"),
             Event::SettingChanged(_) => defmt::intern!("SettingChanged"),
             Event::LoginPasswordsChanged { .. } => defmt::intern!("LoginPasswordsChanged"),

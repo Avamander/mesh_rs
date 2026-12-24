@@ -483,8 +483,7 @@ fn power_policy_line(text: &[u8]) -> ConsoleCommand {
 }
 
 /// `set prv.key <128 hex>`.
-/// Only the local console parses this, and a remote admin's line goes to the engine alone, which has no such command,
-/// so a node's private key is never set over the mesh.
+/// Only accepted on a local link, so a node's private key is never set over the mesh.
 fn prv_key_line(line: &[u8]) -> Option<ConsoleCommand> {
     let mut rest = words(line);
     if rest.next()? != b"set" || rest.next()? != b"prv.key" {

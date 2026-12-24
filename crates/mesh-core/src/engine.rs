@@ -235,9 +235,19 @@ impl<P: MeshProtocol> NodeEngine<P> {
         self.proto.set_reboot_served(served);
     }
 
-    /// See [`MeshProtocol::set_ota_coded`]: whether the board can reboot into DFU on BLE Coded PHY
-    pub fn set_ota_coded(&mut self, check: Option<fn() -> Result<(), &'static str>>) {
-        self.proto.set_ota_coded(check);
+    /// See [`MeshProtocol::set_ota_dfu`]: whether the board can reboot into BLE DFU
+    pub fn set_ota_dfu(&mut self, check: Option<crate::DfuCheck>) {
+        self.proto.set_ota_dfu(check);
+    }
+
+    /// See [`MeshProtocol::set_board_settings`]: handler of a remote admin's lines for board settings
+    pub fn set_board_settings(&mut self, handler: Option<crate::BoardSettings>) {
+        self.proto.set_board_settings(handler);
+    }
+
+    /// See [`MeshProtocol::set_start_ota`]: handler of `start ota` on a board that downloads its own firmware
+    pub fn set_start_ota(&mut self, start: Option<crate::StartOta>) {
+        self.proto.set_start_ota(start);
     }
 
     /// See [`MeshProtocol::set_login`]: the login passwords, applied live

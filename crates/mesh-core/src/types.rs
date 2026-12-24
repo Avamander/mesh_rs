@@ -217,6 +217,23 @@ pub enum GnssDuration {
 /// The callback applies the command live and persists the setting.
 pub type GnssController = fn(GnssHwCommand) -> alloc::string::String;
 
+/// Board handler of `start ota` that installs the firmware its update channel offers, returning the reply
+pub type StartOta = fn() -> alloc::string::String;
+
+/// Board handler of a remote admin's `set` or `get` line that the node CLI does not recognize.
+/// It returns the reply, or `None` when the board has no such setting.
+pub type BoardSettings = fn(&str) -> Option<alloc::string::String>;
+
+/// PHY on which the bootloader advertises BLE DFU
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DfuPhy {
+    OneM,
+    Coded,
+}
+
+/// Board check for a reboot into BLE DFU, where `Err` is the reply that refuses the command
+pub type DfuCheck = fn(DfuPhy) -> Result<(), &'static str>;
+
 /// Priority tier of a node's wall-clock source, encoded as a single byte in mesh time replies so
 /// a requester can accept or reject the reported time by tier.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

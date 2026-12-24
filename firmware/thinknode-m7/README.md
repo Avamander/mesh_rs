@@ -6,7 +6,11 @@ A MeshCore **repeater** on the Elecrow ThinkNode M7: an ESP32-S3 with an LR1110 
 
 The node uses Ethernet whenever it has an address there, and Wi-Fi otherwise.
 Wi-Fi is selected after 5 s without a cable, or after 25 s without a DHCP response on a connected cable.
-Set the Wi-Fi network on the console with `set wifi.ssid <name>` and `set wifi.pwd <password>`.
+Set the Wi-Fi network on the console or over remote admin with `set wifi.ssid <name>` and `set wifi.pwd <password>`.
+
+## Remote administration
+
+The admin and guest passwords are unset, so remote logins are rejected until one is set with `login admin <password>` on the console.
 
 ## Pin map
 
