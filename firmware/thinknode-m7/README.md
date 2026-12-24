@@ -2,14 +2,11 @@
 
 A MeshCore **repeater** on the Elecrow ThinkNode M7: an ESP32-S3 with an LR1110 radio, a wired Ethernet link and PoE.
 
-Select either Ethernet or Wi-Fi at build time:
+## Network
 
-```sh
-cargo build --release --bin node                                       # `eth`, default
-cargo build --release --bin node --no-default-features --features wifi
-```
-
-Use `wifi` when powering the board over USB-C without an Ethernet connection.
+The node uses Ethernet whenever it has an address there, and Wi-Fi otherwise.
+Wi-Fi is selected after 5 s without a cable, or after 25 s without a DHCP response on a connected cable.
+Set the Wi-Fi network on the console with `set wifi.ssid <name>` and `set wifi.pwd <password>`.
 
 ## Pin map
 
@@ -39,12 +36,11 @@ The closure passed to `node::run` receives these in `node::Spare`, for tasks tha
 
 The status LED reports the network connection:
 
-| LED        | State                        |
-|------------|------------------------------|
-| Fast blink | link driver never started    |
-| Off        | no cable, or no link partner |
-| Slow blink | link up, no DHCP response    |
-| Steady     | node has an IP address       |
+| LED        | State                                        |
+|------------|----------------------------------------------|
+| Off        | no Ethernet link and no Wi-Fi network joined |
+| Slow blink | link up, no DHCP response                    |
+| Steady     | node has an IP address                       |
 
 Pressing the button prints the node's state to the console: uptime, heap, whether the radio is up, whether the clock is
-set, and the address.
+set, the link in use, and the address.

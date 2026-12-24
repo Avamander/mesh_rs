@@ -12,13 +12,10 @@ publish = false
 lora-phy = { path = "../../third_party/lora-phy" }
 
 [features]
-default = ["eth"]
+default = []
 firmware-debug = ["firmware-common/firmware-debug", "esp-common/firmware-debug"]
 # LR1110 transceiver image updates from the resource server in a radio service boot
 radio-update = ["firmware-common/radio-update", "esp-common/radio-update"]
-
-eth = ["dep:ch390", "esp-common/net"]
-wifi = ["esp-common/wifi", "esp-common/wifi-time"]
 
 [lib]
 test = false
@@ -43,7 +40,7 @@ mesh-core = { path = "../../crates/mesh-core", default-features = false, feature
 # `defmt-serial` queues defmt frames for the console task, which writes them to UART0 between
 # companion frames, so the WCH bridge on the USB-C port carries both.
 firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad", "defmt-serial", "lr11xx", "repeater"] }
-esp-common = { path = "../../crates/esp-common", features = ["esp32s3", "panic-stash"] }
+esp-common = { path = "../../crates/esp-common", features = ["esp32s3", "panic-stash", "wifi", "wifi-time"] }
 lr11xx = { path = "../../crates/lr11xx" }
 lora-phy = { git = "https://github.com/lora-rs/lora-rs.git", rev = "aef7483ed953fffe80bd19fdd71fa3fc01aa978b" }
 
@@ -68,12 +65,13 @@ esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe006
 esp-bootloader-esp-idf = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "esp32s3"] }
 esp-storage = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["esp32s3", "embedded-storage", "bytewise-read", "defmt"] }
 
-ch390 = { path = "../../crates/ch390", features = ["embassy-net", "defmt"], optional = true }
+ch390 = { path = "../../crates/ch390", features = ["embassy-net", "defmt"] }
 
 embassy-executor = { version = "0.10.0", features = ["defmt"] }
 embassy-time = { version = "0.5.0", features = ["defmt"] }
 embassy-sync = "0.8"
 embassy-net = { version = "0.9", features = ["defmt", "medium-ethernet", "proto-ipv4"] }
+embassy-net-driver = "0.2"
 
 static_cell = "2.1.1"
 

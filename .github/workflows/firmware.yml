@@ -52,7 +52,6 @@ jobs:
             target: esp32s3
             clippy: |
               cargo clippy -- -D warnings
-              cargo clippy --no-default-features --features wifi -- -D warnings
             build: |
               cargo build --release --config "$REMAP"
           - board: t-lora-dual

@@ -1,4 +1,4 @@
-//! Elecrow ThinkNode M7 mains-powered repeater with wired Ethernet or Wi-Fi and UART0 console
+//! Elecrow ThinkNode M7 mains-powered repeater with wired Ethernet, Wi-Fi and UART0 console
 
 use core::cell::RefCell;
 use core::marker::PhantomData;
@@ -69,10 +69,9 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
 
     let mut cfg = node_config::config();
     info!(
-        "thinknode-m7 node v{=str} \"{=str}\" over {=str}, built at unix {=str}",
+        "thinknode-m7 node v{=str} \"{=str}\", built at unix {=str}",
         mesh_core::proto::meshcore::FIRMWARE_VERSION_NUMBER,
         cfg.node_name,
-        if cfg!(feature = "eth") { "eth" } else { "wifi" },
         env!("BUILD_UNIX_EPOCH"),
     );
     info!("main stack: {} bytes", esp_common::census::stack_size());
@@ -206,35 +205,21 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         },
     );
 
-    // Start the network link (repeating continues regardless of network link state)
-    #[cfg(feature = "eth")]
-    let stack = {
-        let spi = board::eth_spi(
-            peripherals.SPI3,
-            peripherals.GPIO47,
-            peripherals.GPIO14,
-            peripherals.GPIO48,
-            peripherals.GPIO21,
-        );
-        match net::eth::start(spawner, spi, board::mac(), &node.node_name, stack_seed).await {
-            Ok(stack) => Some(stack),
-            Err(err) => {
-                defmt::error!("eth: {:?}", defmt::Debug2Format(&err));
-                None
-            }
-        }
-    };
-    // Start the Wi-Fi station task using saved credentials
-    #[cfg(feature = "wifi")]
-    let stack = Some(net::wifi::start(spawner, peripherals.WIFI, &node.node_name, stack_seed));
-
-    if let Some(stack) = stack {
-        spawner.spawn(net::sntp_task(stack, net::DEFAULT_NTP_HOST).expect("spawn sntp"));
-        // Spawn uplinks before IP and time are ready since each uplink waits internally
-        X::spawn_uplinks(spawner, stack, engine_state, public_key, cfg.node_name);
-        // Spawn OTA firmware updates into the A/B slots
-        X::spawn_updates(spawner, stack, ota_seed);
-    }
+    // Start both network links (repeating continues regardless of network link state).
+    // The Wi-Fi station uses saved credentials.
+    let spi = board::eth_spi(
+        peripherals.SPI3,
+        peripherals.GPIO47,
+        peripherals.GPIO14,
+        peripherals.GPIO48,
+        peripherals.GPIO21,
+    );
+    let stack = net::start(spawner, spi, peripherals.WIFI, &node.node_name, stack_seed).await;
+    spawner.spawn(net::sntp_task(stack, net::DEFAULT_NTP_HOST).expect("spawn sntp"));
+    // Spawn uplinks before IP and time are ready since each uplink waits internally
+    X::spawn_uplinks(spawner, stack, engine_state, public_key, cfg.node_name);
+    // Spawn OTA firmware updates into the A/B slots
+    X::spawn_updates(spawner, stack, ota_seed);
     spawner.spawn(tasks::status_led_task(led::status(peripherals.GPIO3), stack).expect("spawn status led"));
     spawner.spawn(tasks::button_task(board::button(peripherals.GPIO4), stack).expect("spawn button"));
     // Log periodic heap and stack stats to the console

@@ -16,7 +16,7 @@ use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
 use esp_radio::wifi::sta::{ScanMethod, StationConfig};
 use esp_radio::wifi::{
     AuthenticationMethod, AuthenticationMethodConfig, Config as WifiConfig, ConnectionError, ControllerConfig,
-    DisconnectReason, Interface, PowerSaveMode, Protocol, Protocols, WifiController, WifiError,
+    DisconnectReason, PowerSaveMode, Protocol, Protocols, WifiController, WifiError,
 };
 use firmware_common::addr_fmt::Mac;
 use firmware_common::ambient::{self, Method};
@@ -25,6 +25,9 @@ use firmware_common::power;
 use firmware_common::wifiscan::{self, Ap, Aps, Reselect, ScanState, Security, WIFI_SCAN_CAP};
 use firmware_common::wifisurvey;
 use static_cell::StaticCell;
+
+/// Station network device, which outlives each controller
+pub use esp_radio::wifi::Interface;
 
 use crate::net::{SOCKETS, dhcp_config};
 

@@ -140,7 +140,7 @@ pub fn external_box<T>(value: T) -> Option<alloc::boxed::Box<T>> {
 ///
 /// A future that drives a peripheral goes to [`internal_box_with`] instead: its DMA descriptors must be allocated in
 /// internal memory.
-#[cfg(feature = "psram")]
+/// Available without the `psram` feature for a board that maps PSRAM as heap overflow only.
 #[must_use]
 pub fn external_box_with<T>(make: impl FnOnce() -> T) -> Option<alloc::boxed::Box<T>> {
     box_with_caps(MemoryCapability::External.into(), make)
