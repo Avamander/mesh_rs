@@ -21,6 +21,9 @@ pub const MAX_FRAME_WITH_FCS: usize = 1536;
 /// Standard Ethernet frame length excluding the 4-byte FCS
 pub const MTU: usize = 1514;
 
+/// PHY power-down time in milliseconds during [`Ch390::init`]
+const PHY_POWER_DOWN_MS: u32 = 100;
+
 /// CH390 driver error
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -118,7 +121,7 @@ impl<SPI: SpiDevice, D: DelayNs> Ch390<SPI, D> {
         })
     }
 
-    /// Reset the controller, verify its product ID, and configure `mac` and `irq_polarity`
+    /// Reset the controller, verify its product ID, power-cycle the PHY, and configure `mac` and `irq_polarity`
     ///
     /// Accepts unicast frames for `mac` and broadcast frames while filtering out other multicast
     /// traffic.
@@ -138,8 +141,11 @@ impl<SPI: SpiDevice, D: DelayNs> Ch390<SPI, D> {
             });
         }
 
-        // Power up the PHY, which power-on reset leaves in sleep mode, and allow the 100 µs
-        // required by the datasheet before the next access (CH390DS1 5.19).
+        // Power-cycle the PHY because NCR_RST does not reset PHYPD (CH390DS1 5.19).
+        // The datasheet has no minimum power-down time.
+        self.write_reg(regs::GPR, regs::GPR_PHYPD).await?;
+        self.delay.delay_ms(PHY_POWER_DOWN_MS).await;
+        // Allow the 100 µs required by the datasheet after power-up before the next access
         self.write_reg(regs::GPR, 0).await?;
         self.delay.delay_ms(1).await;
 
