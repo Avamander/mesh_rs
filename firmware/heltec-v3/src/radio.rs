@@ -27,14 +27,12 @@ pub type Diag = esp_common::radio::Diag<SpiDev>;
 
 /// DIO3 feeds the 1.8 V TCXO and the module fits the VREG inductor, with the boosted receive path and the 140 mA OCP
 /// ceiling.
-/// With no external front end, the SX1262 22 dBm limit is the ceiling (`pa_gain_db: 0`), and upstream applies the
-/// RX-quality register patch only on the V4 so it is off here.
+/// With no external front end, the SX1262 22 dBm limit is the ceiling (`pa_gain_db: 0`).
 pub const MODULE: sx1262::Module = sx1262::Module {
     tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
     use_dcdc: true,
     rx_boost: true,
     ocp_ma: Some(140),
-    rx_patch: false,
     pa_gain_db: 0,
 };
 

@@ -95,9 +95,6 @@ pub struct Config<C: Sx126xVariant + Sized> {
     /// Over-current protection ceiling in mA, written in the chip's 2.5 mA steps after every PA configuration.
     /// `None` leaves the value the chip loads with each PA configuration.
     pub ocp_ma: Option<u8>,
-    /// A board-specific receive-quality patch: set bit 0 of register 0x08B5 after init.
-    /// `false` leaves the register at its reset value.
-    pub rx_patch: bool,
 }
 
 /// Base for the RadioKind implementation for the LoRa chip kind and board type
@@ -162,7 +159,11 @@ where
 
     async fn update_retention_list(&mut self) -> Result<(), RadioError> {
         self.add_register_to_retention_list(Register::RxGain).await?;
-        self.add_register_to_retention_list(Register::TxModulation).await
+        self.add_register_to_retention_list(Register::TxModulation).await?;
+        if self.config.chip.has_agc_lockup() {
+            self.add_register_to_retention_list(Register::RxAgc).await?;
+        }
+        Ok(())
     }
 
     // Set the number of symbols the radio will wait to detect a reception
@@ -345,10 +346,10 @@ where
         // Update register list to support warm starts from sleep mode
         self.update_retention_list().await?;
 
-        // Board-specific post-init write, applied only where the module asked for it
-        if self.config.rx_patch {
-            let val = self.reg_r_8(Register::RxPatch).await?;
-            self.reg_w_8(Register::RxPatch, val | 0x01).await?;
+        // Without this bit, a strong signal near the channel can lock the receiver gain at a low value
+        if self.config.chip.has_agc_lockup() {
+            let val = self.reg_r_8(Register::RxAgc).await?;
+            self.reg_w_8(Register::RxAgc, val | 0x01).await?;
         }
         Ok(())
     }

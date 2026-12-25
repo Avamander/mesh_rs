@@ -113,8 +113,8 @@ pub async fn build_radio(
         rx_boost: false,
     };
     let sx = Sx127x::new(SharedSpi(spi), iv, sx_config);
-    // Selects private network syncword 0x12 The SX1276 also receives about 10 to 40 % of the frames sent with another
-    // sync word.
+    // `false` selects the private network sync word 0x12.
+    // The SX1276 also receives about 10 to 40 % of the frames sent with another sync word.
     let lora = LoRa::new(sx, false, Delay).await?;
     let sched = firmware_common::radio::build_sched(
         lora,

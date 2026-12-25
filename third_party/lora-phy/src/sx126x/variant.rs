@@ -9,6 +9,11 @@ pub trait Sx126xVariant {
     fn use_dio2_as_rfswitch(&self) -> bool {
         true
     }
+
+    /// Whether a strong signal near the channel can lock the receiver gain, which bit 0 of register 0x08B5 prevents
+    fn has_agc_lockup(&self) -> bool {
+        false
+    }
 }
 
 /// Sx1261 uses only LowPowerPA
@@ -25,6 +30,9 @@ pub struct Sx1262;
 impl Sx126xVariant for Sx1262 {
     fn get_device_sel(&self) -> super::DeviceSel {
         super::DeviceSel::HighPowerPA
+    }
+    fn has_agc_lockup(&self) -> bool {
+        true
     }
 }
 

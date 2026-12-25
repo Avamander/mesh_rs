@@ -27,15 +27,13 @@ pub type Rssi = esp_common::radio::Rssi<SpiDev>;
 /// Self-diagnostics reader, read on console or panel request
 pub type Diag = esp_common::radio::Diag<SpiDev>;
 
-/// DIO3 feeds the 1.8 V TCXO and the module fits the VREG inductor, with the boosted receive path, the 140 mA OCP
-/// ceiling and the RX-quality register patch this variant ships.
+/// DIO3 powers the 1.8 V TCXO and the module includes the VREG inductor, with boosted receive and a 140 mA OCP limit.
 /// The FEM's +12 dB is subtracted from the chip's output setting, so `tx_power_dbm` is radiated power.
 pub const MODULE: sx1262::Module = sx1262::Module {
     tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
     use_dcdc: true,
     rx_boost: true,
     ocp_ma: Some(140),
-    rx_patch: true,
     pa_gain_db: 12,
 };
 

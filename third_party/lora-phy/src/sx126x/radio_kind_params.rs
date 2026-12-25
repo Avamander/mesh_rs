@@ -60,7 +60,7 @@ pub enum Register {
     RxGain = 0x08AC,                // RX gain (0x94: power saving, 0x96: rx boosted)
     XTATrim = 0x0911,               // device internal trimming capacitor
     OCP = 0x08E7,                   // over current protection max value
-    RxPatch = 0x08B5,               // board-specific receive-quality patch (set bit 0)
+    RxAgc = 0x08B5,                 // undocumented, bit 0 prevents a receiver gain lockup on the SX1262
     RetentionList = 0x029F,         // retention list
 
     // From 15.4 DS.SX1261-2.W.APP, Rev2.2 Dec 2024

@@ -22,7 +22,7 @@ use embedded_hal_async::spi::SpiDevice;
 use lora_phy::LoRa;
 use lora_phy::mod_params::RadioError;
 use lora_phy::mod_traits::InterfaceVariant;
-use lora_phy::sx126x::{Config as Sx126xConfig, Sx1262, Sx126x, TcxoCtrlVoltage};
+use lora_phy::sx126x::{Config as Sx126xConfig, Sx126x, Sx1262, TcxoCtrlVoltage};
 use mesh_core::RadioConfig;
 use mesh_core::proto::meshcore::NodeSetting;
 
@@ -125,9 +125,6 @@ pub struct Module {
     /// Over-current protection limit in mA for modules with an external PA.
     /// `None` keeps the SX1262 default for modules using the internal PA.
     pub ocp_ma: Option<u8>,
-    /// A receive-quality patch some modules need: a single-bit write to a Semtech register after
-    /// init. `false` on a module that does not.
-    pub rx_patch: bool,
     /// An external front end's transmit gain in dB, `0` where the chip's PA feeds the antenna.
     /// `tx_power_dbm` is the radiated power: the chip is set this much lower, after the
     /// request is limited to the 22 dBm radiated maximum of the chip class.
@@ -215,7 +212,6 @@ where
             use_dcdc: module.use_dcdc,
             rx_boost: module.rx_boost,
             ocp_ma: module.ocp_ma,
-            rx_patch: module.rx_patch,
         },
     );
     // `false` picks the private-network syncword
