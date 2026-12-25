@@ -64,6 +64,7 @@ mod content_types;
 mod crypto_engine;
 mod extensions;
 pub mod flush_policy;
+mod gcm;
 mod handshake;
 mod key_schedule;
 mod parse_buffer;
@@ -74,6 +75,7 @@ mod write_buffer;
 
 pub use config::UnsecureProvider;
 pub use extensions::extension_data::signature_algorithms::SignatureScheme;
+pub use gcm::{AesEngine, set_aes_engine};
 pub use handshake::certificate_verify::CertificateVerify;
 pub use rand_core::{CryptoRng, CryptoRngCore};
 
