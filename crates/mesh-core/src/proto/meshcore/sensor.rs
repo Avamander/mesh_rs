@@ -140,7 +140,12 @@ fn current_raw(records: &[Record], channel: u8, type_id: u8) -> i64 {
 fn current_gps(records: &[Record], channel: u8) -> [u8; GPS_LEN] {
     let mut out = [0; GPS_LEN];
     let fix = records.iter().find_map(|r| match r {
-        Record::GpsLocation { channel: c, lat, lon, alt } if *c == channel => Some([lat, lon, alt]),
+        Record::GpsLocation {
+            channel: c,
+            lat,
+            lon,
+            alt,
+        } if *c == channel => Some([lat, lon, alt]),
         _ => None,
     });
     if let Some(parts) = fix {
@@ -165,10 +170,8 @@ fn telem_has_changed(sub: &mut Subscription, records: &[Record]) -> bool {
     };
     let len = usize::from(terms.min_deltas_len).min(MIN_DELTAS_CAP);
     let list = &terms.min_deltas[..len];
-    let read = |buf: &[u8], e: &Entry, signed: bool| {
-        buf.get(e.at..e.at + e.size)
-            .map_or(0, |b| response::be_int(b, signed))
-    };
+    let read =
+        |buf: &[u8], e: &Entry, signed: bool| buf.get(e.at..e.at + e.size).map_or(0, |b| response::be_int(b, signed));
     let changed = entries(list).any(|e| match e.check {
         Check::Scalar { signed } => {
             let min_delta = read(list, &e, signed);
@@ -268,13 +271,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 body.extend_from_slice(&[0, 0]);
                 body.extend_from_slice(&region.name);
             }
-            _ => {
-                // A rejected subscribe still moves the existing subscription to the new push tag
-                if let Some(sub) = session.subscription.as_deref_mut() {
-                    sub.push_tag = push_tag;
-                }
-                body.extend_from_slice(&[0; 4]);
-            }
+            _ => body.extend_from_slice(&[0; 4]),
         }
         Some(body)
     }
