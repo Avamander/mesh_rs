@@ -79,6 +79,9 @@ pub enum Command {
     /// Originate a RAW_CUSTOM packet: opaque application bytes sent DIRECT along `path` (never
     /// flooded), transmitted verbatim with no MeshCore framing or encryption.
     SendRawCustom { path: Path, data: Vec<u8> },
+    /// Transmit `packet` unchanged with priority `prio`.
+    /// `packet` is a complete mesh packet that parses as a [`Frame`].
+    SendRawPacket { prio: TxPriority, packet: Vec<u8> },
     /// Originate a zero-hop CONTROL/discovery packet: `payload` is plaintext control bytes starting
     /// with the control byte (`0x80` marker set).
     /// The packet is sent DIRECT with an empty path so no repeater re-floods it.
@@ -322,15 +325,14 @@ pub enum Command {
     UpdateTelemetry(Option<response::SelfTelemetry>),
 }
 
-/// Contacts per snapshot chunk (8 x 88 B on 32-bit, ~704 B), sized to succeed on a nearly full heap
+/// Contacts per snapshot chunk (8 x 92 B on 32-bit, ~736 B), sized to succeed on a nearly full heap
 /// without allocating a full-table vector.
 pub const CONTACTS_CHUNK: usize = 8;
 
-/// Target contact public key referenced by `cmd`, if any.
-/// Commands that do not target a specific contact by full public key (or that create or scan contacts
-/// themselves) return `None`.
-fn command_target(cmd: &Command) -> Option<[u8; 32]> {
-    match cmd {
+/// Return the contact targeted by `cmd`, either by full public key or by the 6-byte companion wire prefix.
+/// Commands that do not target a single contact (or that create or scan contacts themselves) return `None`.
+fn command_target(cmd: &Command) -> Option<ContactKeyTarget> {
+    let key = match cmd {
         Command::SendText { to, .. }
         | Command::SendTextOnce { to, .. }
         | Command::SendAnonReq { to, .. }
@@ -339,15 +341,17 @@ fn command_target(cmd: &Command) -> Option<[u8; 32]> {
         | Command::SendPathReturn { to, .. }
         | Command::SendBinaryReq { to, .. }
         | Command::SendLogin { to, .. }
-        | Command::SendStatusReq { to, .. } => Some(*to),
+        | Command::SendStatusReq { to, .. } => *to,
         Command::RemoveContact { public_key, .. }
         | Command::ResetPath { public_key, .. }
         | Command::GetAdvertPath { public_key, .. }
         | Command::GetContactByKey { public_key, .. }
-        | Command::ShareContact { public_key, .. } => Some(*public_key),
-        Command::ExportContact { public_key, .. } => *public_key,
-        _ => None,
-    }
+        | Command::ShareContact { public_key, .. } => *public_key,
+        Command::ExportContact { public_key, .. } => (*public_key)?,
+        Command::SendTextToPrefix { dest_prefix, .. } => return Some(ContactKeyTarget::Prefix(*dest_prefix)),
+        _ => return None,
+    };
+    Some(ContactKeyTarget::Key(key))
 }
 
 /// The correlation token of a text, data, login, request, path discovery, trace or PATH return send, whose frame's
@@ -403,9 +407,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         st.stats.anchor(now);
         // A command naming a missing contact is suspended while the driver reads the record by key
         // from flash, then re-run.
-        if let Some(public_key) = self.cold_command_target(&cmd, st) {
+        if let Some(target) = self.cold_command_target(&cmd, st) {
             out.push(Action::Deliver(Event::ContactKeyFault(ContactKeyFault {
-                public_key,
+                target,
                 cmd: Arc::new(cmd),
             })));
             return Ok(());
@@ -513,10 +517,22 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     NodeSetting::Lbt { mode, rssi_threshold } => Some((*mode, *rssi_threshold)),
                     _ => None,
                 };
+                let autoadd_bits = match &setting {
+                    NodeSetting::AutoAddBits(config) => Some(*config),
+                    _ => None,
+                };
                 self.apply_setting(setting)?;
                 // The driver forwards the stored setting to the radio loop, whichever path set it
                 if let Some((mode, rssi_threshold)) = lbt {
                     out.push(Action::Deliver(Event::LbtChanged { mode, rssi_threshold }));
+                }
+                // The driver stores the bits together with the hop ceiling in effect
+                if let Some(config) = autoadd_bits {
+                    let max_hops = self.cfg.autoadd.max_hops;
+                    out.push(Action::Deliver(Event::SettingChanged(NodeSetting::AutoAdd {
+                        config,
+                        max_hops,
+                    })));
                 }
                 Ok(())
             }
@@ -531,6 +547,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             Command::SetPerm { pubkey, perms } => Self::build_set_perm(pubkey, perms, st),
             Command::SendRawCustom { path, data } => Self::build_send_raw_custom(path, data, out),
+            Command::SendRawPacket { prio, packet } => {
+                out.push(Action::Reply(OutFrame::new(packet, prio)));
+                Ok(())
+            }
             Command::SendControl { payload } => self.build_send_control(payload, out),
             Command::Advertise => self.build_advertise(st, now, out),
             Command::AdvertiseLocal => self.build_advertise_local(st, now, out),
@@ -662,7 +682,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if txt_type == txt::TxtType::SignedPlain {
             return Err(ProtoError::Unsupported);
         }
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         // The text is a C string, so the body and the ACK CRC both end at its first NUL
         if let Some(end) = text.iter().position(|&b| b == 0) {
             text.truncate(end);
@@ -809,14 +829,18 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // Divergence: upstream floods an info request to a contact without a path, and servers ignore it.
         // A login body is flooded: it starts with 0 or a printable character, or with the sync cursor for a room.
         let is_info = data.first().is_some_and(|b| (0x01..0x20).contains(b));
-        if is_info && st.contact(&to).is_some_and(|c| c.role != Role::Room && c.out_path.is_none()) {
+        if is_info
+            && st
+                .contact(&to)
+                .is_some_and(|c| c.role != Role::Room && c.out_path.is_none())
+        {
             out.push(Action::Deliver(Event::SendFailed {
                 token,
                 reason: SendFailReason::NoPath,
             }));
             return Ok(());
         }
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         // The tag leads the plaintext, the id the peer's RESPONSE reflects (a login server reads it
         // as the request timestamp). The client sends the bare body, the node folds the tag in.
         // `query_tag` steps the tag past those of queries pending to the same peer.
@@ -1137,7 +1161,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }));
             return Ok(());
         }
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         let tag = self.unique_time();
         let mut inner = tag.to_le_bytes().to_vec();
         inner.push(REQ_TYPE_GET_TELEMETRY_DATA);
@@ -1178,7 +1202,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }));
             return Ok(());
         }
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         let tag = self.unique_time();
         let blob = self.reply_seq;
         self.reply_seq = self.reply_seq.wrapping_add(1);
@@ -1267,7 +1291,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }));
             return Ok(());
         }
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         let tag = self.unique_time();
         let mut inner = tag.to_le_bytes().to_vec();
         inner.push(req_type);
@@ -1335,7 +1359,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }));
             return Ok(());
         };
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         // Room servers read a sync-since resume cursor after the timestamp (0 requests full recent
         // history).
         let sync_since = (role == Role::Room).then_some(cursor);
@@ -1387,7 +1411,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }));
             return Ok(());
         }
-        let shared = self.shared_with(st, &to)?;
+        let shared = self.shared_cached(st, &to)?;
         let tag = self.unique_time();
         let mut inner = tag.to_le_bytes().to_vec();
         inner.push(REQ_TYPE_GET_STATUS);
@@ -1778,12 +1802,45 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// record.
     /// Returns `None` when the command does not target a contact, the contact is resident, there is no flash
     /// tier, or a resume is under way (a key missing after one read is treated as absent).
-    fn cold_command_target(&self, cmd: &Command, st: &State) -> Option<[u8; 32]> {
+    fn cold_command_target(&self, cmd: &Command, st: &State) -> Option<ContactKeyTarget> {
         if !self.cold_contacts || self.in_contact_resume {
             return None;
         }
-        let public_key = command_target(cmd)?;
-        st.contact(&public_key).is_none().then_some(public_key)
+        let target = command_target(cmd)?;
+        let resident = match &target {
+            ContactKeyTarget::Key(public_key) => st.contact(public_key),
+            ContactKeyTarget::Prefix(prefix) => st.contact_by_prefix(prefix),
+        };
+        resident.is_none().then_some(target)
+    }
+
+    /// Insert a contact record fetched from flash, with its last activity and its room cursor.
+    /// The demotion event of a displaced contact is emitted before the events of the resumed operation.
+    fn insert_stored_contact(
+        &self,
+        rec: ContactSnapshot,
+        last_seen: Instant,
+        st: &mut State,
+        out: &mut Vec<Action<Event>>,
+    ) {
+        let stored = st.upsert_contact_record(
+            rec.public_key,
+            Role::from_flags(rec.adv_type),
+            rec.flags,
+            &rec.name,
+            rec.out_path,
+            rec.gps,
+            rec.last_advert_ts,
+            rec.lastmod,
+            last_seen,
+            rec.last_active,
+            // The displaced record is stored in flash, so even a favourite slot can be demoted
+            WhenFull::TakeAny,
+        );
+        st.advance_sync_since(&rec.public_key, rec.sync_since);
+        if let ContactPush::Stored { evicted: Some(old) } = &stored {
+            out.push(Action::Deliver(self.lost_slot(old)));
+        }
     }
 
     /// Re-run a command after the driver fetched the contact it targeted, inserting the record
@@ -1797,26 +1854,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         out: &mut Vec<Action<Event>>,
     ) -> Result<(), ProtoError> {
         if let Some(rec) = record {
-            let stored = st.upsert_contact_record(
-                rec.public_key,
-                Role::from_flags(rec.adv_type),
-                rec.flags,
-                &rec.name,
-                rec.out_path,
-                rec.gps,
-                rec.last_advert_ts,
-                rec.lastmod,
-                // Mark the fetched contact as the most recently used resident entry
-                now,
-                // Preserve the peer's last-activity timestamp
-                rec.last_active,
-                // Flash holds the displaced record, so even a favourite slot can be demoted
-                WhenFull::TakeAny,
-            );
-            // Emit the demotion event before the resumed command's events
-            if let ContactPush::Stored { evicted: Some(old) } = &stored {
-                out.push(Action::Deliver(self.lost_slot(old)));
-            }
+            // Mark the fetched contact as the most recently used resident entry
+            self.insert_stored_contact(rec, now, st, out);
         }
         self.in_contact_resume = true;
         // No runtime path clones a fault in flight, so the suspended command can be moved out
@@ -1841,24 +1880,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         out: &mut Vec<Action<Event>>,
     ) -> Result<(), ProtoError> {
         if let Some(rec) = record {
-            let stored = st.upsert_contact_record(
-                rec.public_key,
-                Role::from_flags(rec.adv_type),
-                rec.flags,
-                &rec.name,
-                rec.out_path,
-                rec.gps,
-                rec.last_advert_ts,
-                rec.lastmod,
-                restored_last_seen(rec.last_active, self.unix_time, now),
-                rec.last_active,
-                // Flash holds the record, so a displaced favourite slot is demoted
-                WhenFull::TakeAny,
-            );
-            // Emit the demotion event before the re-processed advert's events
-            if let ContactPush::Stored { evicted: Some(old) } = &stored {
-                out.push(Action::Deliver(self.lost_slot(old)));
-            }
+            let last_seen = restored_last_seen(rec.last_active, self.unix_time, now);
+            self.insert_stored_contact(rec, last_seen, st, out);
         }
         // The frame was relayed on first receipt, so this replays only the local advert update
         if let Ok(pkt) = Frame::parse(&fault.frame) {
@@ -1894,24 +1917,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if let Some((rec, shared)) = self.find_sender(&pkt, records) {
             let public_key = rec.public_key;
             // The full record gives the delivered event and any reply the contact's metadata
-            let stored = st.upsert_contact_record(
-                rec.public_key,
-                Role::from_flags(rec.adv_type),
-                rec.flags,
-                &rec.name,
-                rec.out_path,
-                rec.gps,
-                rec.last_advert_ts,
-                rec.lastmod,
-                restored_last_seen(rec.last_active, self.unix_time, now),
-                rec.last_active,
-                // Flash holds the record, so a displaced favourite slot is demoted
-                WhenFull::TakeAny,
-            );
-            // Emit the demotion event before the resumed frame's events
-            if let ContactPush::Stored { evicted: Some(old) } = &stored {
-                out.push(Action::Deliver(self.lost_slot(old)));
-            }
+            let last_seen = restored_last_seen(rec.last_active, self.unix_time, now);
+            self.insert_stored_contact(rec, last_seen, st, out);
             // Cached so the re-delivery does not derive the secret again
             if let Some(c) = st.contacts.iter_mut().find(|c| c.public_key == public_key) {
                 c.shared_secret = Some(shared);

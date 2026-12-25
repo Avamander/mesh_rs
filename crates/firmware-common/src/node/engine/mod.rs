@@ -11,13 +11,13 @@ use embassy_time::{Duration, Instant, Timer};
 use mesh_core::proto::meshcore::state::State;
 use mesh_core::proto::meshcore::status::ERR_EVENT_FULL;
 use mesh_core::proto::meshcore::{
-    AdvertBlobFault, AdvertKeyFault, Command, ContactFault, ContactKeyFault, ContactSnapshot, ContactsFault, Event,
-    GroupChannel, MeshCoreProto, NoFilter, PacketFilter,
+    AdvertBlobFault, AdvertKeyFault, Command, ContactFault, ContactKeyFault, ContactKeyTarget, ContactSnapshot,
+    ContactsFault, Event, GroupChannel, MeshCoreProto, NoFilter, PacketFilter,
 };
 
 use crate::flash_store::StorageWrite;
 use mesh_core::{CadReadback, ChannelReadback, Input, NodeEngine, Output, SupplyReadback};
-use portable_atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use portable_atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::transport::{PRIMARY, TRANSPORTS};
 use crate::{
@@ -441,6 +441,7 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
 
     // Read when `reboot` arrives, since the maintenance task attaches after this loop may start
     engine.set_reboot_served(Some(crate::maintenance::reboot_served));
+    engine.set_power_off_served(Some(crate::power::power_off_available));
     engine.set_ota_dfu(Some(crate::dfu::ota_dfu_ready));
     engine.set_board_settings(Some(crate::vendor::run_remote_setting));
 
@@ -621,14 +622,10 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                 engine.set_login(crate::login::current_bytes());
                 continue;
             }
-            // A `config` report requests the engine tier: the engine this loop owns stores the settings, so its diff
-            // lines and the closing `config end` are sent here.
+            // Send a `config` report with the non-default settings of this engine.
             // Not a step.
-            Either3::Second(Either4::Fourth(())) => {
-                for line in engine.config_diff() {
-                    crate::vendor::config_line(format_args!("{line}"));
-                }
-                crate::vendor::log("config end");
+            Either3::Second(Either4::Fourth(collected)) => {
+                crate::vendor::send_config_report(&collected, &engine.config_diff()).await;
                 continue;
             }
             // A repeater's local serial link ran a frame CLI line.
@@ -933,25 +930,18 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                         }
                     }
                 };
-                let now = stamp_clocks(&mut engine, &cfg);
-                engine.handle(
-                    &mut *state.borrow_mut(),
-                    Input::AppCmd {
-                        cmd: Command::ResumeAdvertBlob { fault, blob },
-                        now,
-                    },
-                    &mut outputs,
-                );
                 raised.absorb(
-                    dispatch_all(
+                    resume_fault(
+                        &mut engine,
                         state,
+                        &cfg,
+                        Command::ResumeAdvertBlob { fault, blob },
                         &mut outputs,
                         &egress,
                         &mut next_wake,
                         event_sinks,
                         &mut contact_persist,
                         &mut hooks,
-                        cfg.build_epoch,
                         answering,
                     )
                     .await,
@@ -961,44 +951,22 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             // Fetch by pubkey hash and resume to retry.
             if let Some(fault) = faults.contact.take() {
                 let want = crate::flash_store::ContactReadRequest::Hash(fault.hash_prefix);
-                crate::flash_store::request_contact_by_hash(fault.hash_prefix);
-                let records: Vec<ContactSnapshot> = loop {
-                    match select(
-                        crate::flash_store::wait_contact_read_reply(),
-                        Timer::after(Duration::from_millis(CONTACT_FETCH_TIMEOUT_MS)),
-                    )
-                    .await
-                    {
-                        // A reply from a fault that timed out earlier: discard and wait for ours
-                        Either::First(reply) if reply.req != want => continue,
-                        Either::First(reply) => {
-                            break reply.records.iter().map(to_contact_snapshot).collect();
-                        }
-                        Either::Second(()) => {
-                            defmt::warn!("cold-contact fetch timed out, dropping deferred DM");
-                            break Vec::new();
-                        }
-                    }
-                };
-                let now = stamp_clocks(&mut engine, &cfg);
-                engine.handle(
-                    &mut *state.borrow_mut(),
-                    Input::AppCmd {
-                        cmd: Command::ResumeContact { fault, records },
-                        now,
-                    },
-                    &mut outputs,
-                );
+                let records = read_stored_contacts(want).await.unwrap_or_else(|| {
+                    defmt::warn!("cold-contact fetch timed out, dropping deferred DM");
+                    Vec::new()
+                });
                 raised.absorb(
-                    dispatch_all(
+                    resume_fault(
+                        &mut engine,
                         state,
+                        &cfg,
+                        Command::ResumeContact { fault, records },
                         &mut outputs,
                         &egress,
                         &mut next_wake,
                         event_sinks,
                         &mut contact_persist,
                         &mut hooks,
-                        cfg.build_epoch,
                         answering,
                     )
                     .await,
@@ -1086,30 +1054,23 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                     };
                     let contacts: Vec<ContactSnapshot> = page.records.iter().map(to_contact_snapshot).collect();
                     let served = contacts.len();
-                    let now = stamp_clocks(&mut engine, &cfg);
-                    engine.handle(
-                        &mut *state.borrow_mut(),
-                        Input::AppCmd {
-                            cmd: Command::ResumeContacts {
+                    raised.absorb(
+                        resume_fault(
+                            &mut engine,
+                            state,
+                            &cfg,
+                            Command::ResumeContacts {
                                 fault: fault.clone(),
                                 contacts,
                                 offset,
                                 done: page.done,
                             },
-                            now,
-                        },
-                        &mut outputs,
-                    );
-                    raised.absorb(
-                        dispatch_all(
-                            state,
                             &mut outputs,
                             &egress,
                             &mut next_wake,
                             event_sinks,
                             &mut contact_persist,
                             &mut hooks,
-                            cfg.build_epoch,
                             answering,
                         )
                         .await,
@@ -1123,47 +1084,38 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             // A command named a contact evicted from the table.
             // Read that record by its key and run the command again.
             // With nothing to read it reports its own not-found.
-            if let Some(fault) = faults.contact_key.take() {
-                let prefix = key_prefix(&fault.public_key);
-                let want = crate::flash_store::ContactReadRequest::Prefix(prefix);
-                crate::flash_store::request_contact_by_key(prefix);
-                let record = loop {
-                    match select(
-                        crate::flash_store::wait_contact_read_reply(),
-                        Timer::after(Duration::from_millis(CONTACT_FETCH_TIMEOUT_MS)),
-                    )
-                    .await
-                    {
-                        // A reply from a fault that timed out earlier: discard and wait for ours
-                        Either::First(reply) if reply.req != want => continue,
-                        Either::First(reply) => {
-                            break reply.records.first().map(to_contact_snapshot);
-                        }
-                        Either::Second(()) => {
-                            defmt::warn!("contact fetch timed out");
-                            break None;
-                        }
+            if let Some(mut fault) = faults.contact_key.take() {
+                let want = match fault.target {
+                    ContactKeyTarget::Key(public_key) => {
+                        crate::flash_store::ContactReadRequest::Prefix(key_prefix(&public_key))
                     }
+                    ContactKeyTarget::Prefix(prefix) => crate::flash_store::ContactReadRequest::ShortPrefix(prefix),
                 };
-                let now = stamp_clocks(&mut engine, &cfg);
-                engine.handle(
-                    &mut *state.borrow_mut(),
-                    Input::AppCmd {
-                        cmd: Command::ResumeContactKey { fault, record },
-                        now,
+                let record = read_stored_contacts(want).await.map_or_else(
+                    || {
+                        defmt::warn!("contact fetch timed out");
+                        None
                     },
-                    &mut outputs,
+                    |records| records.into_iter().next(),
                 );
+                // The hooks could not resolve the prefix before the record was read
+                if let Some(record) = &record
+                    && fault.resolve_prefix(record)
+                {
+                    hooks.on_command(&state.borrow(), &fault.cmd);
+                }
                 raised.absorb(
-                    dispatch_all(
+                    resume_fault(
+                        &mut engine,
                         state,
+                        &cfg,
+                        Command::ResumeContactKey { fault, record },
                         &mut outputs,
                         &egress,
                         &mut next_wake,
                         event_sinks,
                         &mut contact_persist,
                         &mut hooks,
-                        cfg.build_epoch,
                         answering,
                     )
                     .await,
@@ -1173,46 +1125,26 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
             // Read the record by its key and learn the advert against it.
             // With nothing to read it learns as a newcomer.
             if let Some(fault) = faults.advert_key.take() {
-                let prefix = key_prefix(&fault.public_key);
-                let want = crate::flash_store::ContactReadRequest::Prefix(prefix);
-                crate::flash_store::request_contact_by_key(prefix);
-                let record = loop {
-                    match select(
-                        crate::flash_store::wait_contact_read_reply(),
-                        Timer::after(Duration::from_millis(CONTACT_FETCH_TIMEOUT_MS)),
-                    )
-                    .await
-                    {
-                        // A reply from a fault that timed out earlier: discard and wait for ours
-                        Either::First(reply) if reply.req != want => continue,
-                        Either::First(reply) => {
-                            break reply.records.first().map(to_contact_snapshot);
-                        }
-                        Either::Second(()) => {
-                            defmt::warn!("contact lookup timed out, treating advert sender as a new contact");
-                            break None;
-                        }
-                    }
-                };
-                let now = stamp_clocks(&mut engine, &cfg);
-                engine.handle(
-                    &mut *state.borrow_mut(),
-                    Input::AppCmd {
-                        cmd: Command::ResumeAdvertKey { fault, record },
-                        now,
+                let want = crate::flash_store::ContactReadRequest::Prefix(key_prefix(&fault.public_key));
+                let record = read_stored_contacts(want).await.map_or_else(
+                    || {
+                        defmt::warn!("contact lookup timed out, treating advert sender as a new contact");
+                        None
                     },
-                    &mut outputs,
+                    |records| records.into_iter().next(),
                 );
                 raised.absorb(
-                    dispatch_all(
+                    resume_fault(
+                        &mut engine,
                         state,
+                        &cfg,
+                        Command::ResumeAdvertKey { fault, record },
                         &mut outputs,
                         &egress,
                         &mut next_wake,
                         event_sinks,
                         &mut contact_persist,
                         &mut hooks,
-                        cfg.build_epoch,
                         answering,
                     )
                     .await,
@@ -1250,6 +1182,57 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
         }
         clamp_to_hooks(&mut next_wake, &mut hooks);
     }
+}
+
+/// Read the stored contacts for `req` from the storage task.
+/// Returns `None` when no reply arrives within `CONTACT_FETCH_TIMEOUT_MS`.
+async fn read_stored_contacts(req: crate::flash_store::ContactReadRequest) -> Option<Vec<ContactSnapshot>> {
+    crate::flash_store::request_contact_read(req);
+    loop {
+        match select(
+            crate::flash_store::wait_contact_read_reply(),
+            Timer::after(Duration::from_millis(CONTACT_FETCH_TIMEOUT_MS)),
+        )
+        .await
+        {
+            // Discard the reply to a read that timed out earlier
+            Either::First(reply) if reply.req != req => {}
+            Either::First(reply) => return Some(reply.records.iter().map(to_contact_snapshot).collect()),
+            Either::Second(()) => return None,
+        }
+    }
+}
+
+/// Run the resume command of a served fault and dispatch its outputs.
+/// Returns the faults raised by the resumed operation.
+#[expect(clippy::too_many_arguments, reason = "the engine and the driver state of one step")]
+async fn resume_fault<F: PacketFilter, H: EngineHooks, const U: usize>(
+    engine: &mut Engine<F>,
+    state: &RefCell<State>,
+    cfg: &BoardConfig,
+    cmd: Command,
+    outputs: &mut Vec<Output<Proto<F>>>,
+    egress: &EgressSender,
+    next_wake: &mut Option<u64>,
+    event_sinks: EventSinks<H::PanelEvent, U>,
+    contact_persist: &mut ContactPersist,
+    hooks: &mut H,
+    answering: bool,
+) -> PendingFaults {
+    let now = stamp_clocks(engine, cfg);
+    engine.handle(&mut *state.borrow_mut(), Input::AppCmd { cmd, now }, outputs);
+    dispatch_all(
+        state,
+        outputs,
+        egress,
+        next_wake,
+        event_sinks,
+        contact_persist,
+        hooks,
+        cfg.build_epoch,
+        answering,
+    )
+    .await
 }
 
 /// Move the loop's next wake up to the time its hooks are due

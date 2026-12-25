@@ -6,6 +6,7 @@ use super::*;
 use alloc::boxed::Box;
 use alloc::vec;
 use mesh_core::proto::meshcore::advert::Role;
+use mesh_core::proto::meshcore::companion::{CONTACT_FLAG_FAVOURITE, CONTACT_FLAG_REMOTE_CLI};
 use mesh_core::proto::meshcore::header::Path;
 use mesh_core::proto::meshcore::state::{ContactInfo, GpsLocation, contact_name};
 use mesh_core::proto::meshcore::transport::RxScope;
@@ -119,6 +120,16 @@ fn write_gating() {
     state.contacts[0].flags = 1;
     persist_contact_change(&state, &advert(pk), &mut fps);
     assert!(matches!(drain().as_slice(), [StorageWrite::Contact(_)]));
+
+    // Every bit of the flags byte gates the record, so a remote-CLI grant on a favourite rewrites it
+    let granted = CONTACT_FLAG_FAVOURITE | CONTACT_FLAG_REMOTE_CLI;
+    state.contacts[0].flags = granted;
+    persist_contact_change(&state, &advert(pk), &mut fps);
+    let writes = drain();
+    assert!(
+        matches!(writes.as_slice(), [StorageWrite::Contact(r)] if r.flags == Some(granted)),
+        "a flag above bit 0 writes the record with the whole byte and no blob, got {writes:?}"
+    );
 
     // A learned path is not an advert, so it rewrites the record without touching the blob
     state.contacts[0].out_path = Some(Path::new(1, vec![0xAB]).unwrap());
@@ -384,11 +395,7 @@ fn published_readings_in_replies() {
     use mesh_core::proto::meshcore::response::{LPP_TEMPERATURE, Record};
 
     fn receive(engine: &mut Engine, state: &RefCell<State>, frame: &[u8], now: u64, out: &mut Vec<Output<Proto>>) {
-        engine.handle(
-            &mut *state.borrow_mut(),
-            Input::RawRx { frame, meta: None, now },
-            out,
-        );
+        engine.handle(&mut *state.borrow_mut(), Input::RawRx { frame, meta: None, now }, out);
     }
     fn command(engine: &mut Engine, state: &RefCell<State>, cmd: Command, now: u64) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
@@ -398,10 +405,14 @@ fn published_readings_in_replies() {
 
     let ident = |seed: u8, role| Identity::from_seed(&[seed; 32], role, vec![b'n', seed], 2).unwrap();
     let (node_ident, peer_ident) = (ident(2, Role::Repeater), ident(1, Role::Chat));
-    let node_key = node_ident.public_key();
+    let (node_key, peer_key) = (node_ident.public_key(), peer_ident.public_key());
     let (mut node, node_state) = Engine::<NoFilter>::new(node_ident, Config::default());
     let (mut peer, peer_state) = Engine::<NoFilter>::new(peer_ident, Config::default());
     let (node_state, peer_state) = (RefCell::new(node_state), RefCell::new(peer_state));
+    // A repeater grants a guest the base class only, so the peer has a read-only grant
+    node_state
+        .borrow_mut()
+        .set_acl(peer_key, mesh_core::proto::meshcore::login::PERM_READ_ONLY);
     for advert in command(&mut node, &node_state, Command::Advertise, 10) {
         receive(&mut peer, &peer_state, &advert, 20, &mut Vec::new());
     }

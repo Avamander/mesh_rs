@@ -221,19 +221,17 @@ pub enum ContactReadRequest {
     /// A public key already held in full, read directly from the map by its 8-byte prefix.
     /// One record or none, and no partition scan.
     Prefix([u8; 8]),
+    /// The 6-byte public-key prefix of a companion command.
+    /// The read scans the partition for the first stored contact whose key starts with these bytes.
+    ShortPrefix([u8; 6]),
 }
 
 /// Raised by the engine task, awaited by the storage task
 static CONTACT_READ_REQUEST: Signal<CriticalSectionRawMutex, ContactReadRequest> = Signal::new();
 
-/// Requests every stored contact whose public key starts with `hash`
-pub fn request_contact_by_hash(hash: u8) {
-    CONTACT_READ_REQUEST.signal(ContactReadRequest::Hash(hash));
-}
-
-/// Requests one stored contact by its public key's 8-byte prefix
-pub fn request_contact_by_key(prefix: [u8; 8]) {
-    CONTACT_READ_REQUEST.signal(ContactReadRequest::Prefix(prefix));
+/// Requests the stored contacts matching `req`
+pub fn request_contact_read(req: ContactReadRequest) {
+    CONTACT_READ_REQUEST.signal(req);
 }
 
 /// Wait for a contact-read request (folded into [`wait_request`])
@@ -534,7 +532,10 @@ impl StorageWrite {
     #[inline(never)]
     fn single_encoded(key: SingleKey, buf: &[u8], len: Option<usize>) -> StorageWrite {
         let len = len.unwrap_or(buf.len());
-        StorageWrite::Ext(ExtWrite::Put(ExtSlot::Single(key), ExtBytes::from_slice(buf.get(..len).unwrap_or(buf))))
+        StorageWrite::Ext(ExtWrite::Put(
+            ExtSlot::Single(key),
+            ExtBytes::from_slice(buf.get(..len).unwrap_or(buf)),
+        ))
     }
 
     /// An extension record, encoded and appended to a queue partition
@@ -642,7 +643,7 @@ pub(crate) fn settle_write(write: StorageWrite, outcome: WriteOutcome) {
 }
 
 /// One slot per [`records::ConfigKey`] byte, through the highest
-const CONFIG_FP_SLOTS: usize = 48;
+const CONFIG_FP_SLOTS: usize = 49;
 
 /// Every key files inside the table, so a new one cannot fall past its end
 const _: () = {
@@ -807,6 +808,9 @@ pub(crate) fn try_next_write() -> Option<StorageWrite> {
     WRITES.try_receive().ok().or_else(take_key_write)
 }
 
+/// Maximum wait during power-off or reset for the store to finish queued writes
+pub const DRAIN_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(3);
+
 /// Wait until the write queue and pending BLE key writes drain, up to `timeout`
 pub async fn drain_writes(timeout: embassy_time::Duration) {
     // Flush any debounced config records to the write queue before waiting
@@ -816,7 +820,7 @@ pub async fn drain_writes(timeout: embassy_time::Duration) {
     while !WRITES.is_empty() || keys_held() {
         if embassy_time::Instant::now() >= deadline {
             defmt::warn!(
-                "storage: {} writes still queued at power off, BLE keys unconfirmed: {}",
+                "storage: {} writes still queued, BLE keys unconfirmed: {}",
                 WRITES.len(),
                 keys_held()
             );

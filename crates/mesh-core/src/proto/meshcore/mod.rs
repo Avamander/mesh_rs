@@ -59,11 +59,11 @@ pub use config::{
     ADVERT_LOC_NONE, ADVERT_LOC_PREFS, ADVERT_LOC_SHARE, AUTO_ADD_OVERWRITE_OLDEST, AdvertLocPolicy, AutoAddConfig,
     CLOCK_TOWER_INTERVAL_STEPS, Config, DevicePin, FloodScope, LBT_RSSI_MAX_DBM, LBT_RSSI_MIN_DBM,
     LOCAL_ADVERT_INTERVAL_MAX_MINS, LOCAL_ADVERT_INTERVAL_MIN_MINS, LbtMode, NodeSetting, NotSixDigits,
-    SELF_ADVERT_INTERVAL_MAX_HOURS, SELF_ADVERT_INTERVAL_MIN_HOURS,
+    SELF_ADVERT_INTERVAL_MAX_HOURS, SELF_ADVERT_INTERVAL_MIN_HOURS, TelemetryClass, TelemetryMode, TelemetryModes,
 };
 pub use event::{
-    AdvertBlobFault, AdvertBlobOp, AdvertKeyFault, AdvertPathSnapshot, ContactFault, ContactKeyFault, ContactOpResult,
-    ContactSnapshot, ContactsFault, Event, RadioInfo, RxRoute, SelfInfoSnapshot, SendFailReason,
+    AdvertBlobFault, AdvertBlobOp, AdvertKeyFault, AdvertPathSnapshot, ContactFault, ContactKeyFault, ContactKeyTarget,
+    ContactOpResult, ContactSnapshot, ContactsFault, Event, RadioInfo, RxRoute, SelfInfoSnapshot, SendFailReason,
 };
 pub use group::{DATA_TYPE_DEV, DATA_TYPE_RESERVED, GroupChannel, GroupData, GroupMsg};
 pub use limits::{max_dm_text_len, max_group_text_len};
@@ -149,6 +149,9 @@ const DIRECT_SEND_PER_HOP_EXTRA_MS: Instant = 250;
 /// this`.
 /// Covers worst-case time-to-air (LBT force cap alone is 4 s) while remaining finite.
 const KEYUP_ANCHOR_FALLBACK_MS: Instant = 5_000;
+
+/// Delay in ms before re-sending a PATH return to a contact that continues to flood, matching upstream
+const RETURN_PATH_RETRY_MS: u16 = 3_000;
 
 /// Highest text-DM attempt transmitted: attempt 0 plus retransmits 1..=3 (four total).
 /// The control byte encodes only `attempt mod 4`, so a 5th attempt would collide with attempt 0.
@@ -339,8 +342,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// A build-epoch clock sets none, so a client whose clock is also unset can still send `clock sync`.
     fn latch_replay_floor(&mut self) {
         if self.replay_floor.is_none() && self.cfg.clock_tier != TimeTier::Unset {
-            self.replay_floor =
-                core::num::NonZeroU32::new(self.unix_time.saturating_sub(LOGIN_TS_PAST_TOLERANCE_SECS));
+            self.replay_floor = core::num::NonZeroU32::new(self.unix_time.saturating_sub(LOGIN_TS_PAST_TOLERANCE_SECS));
         }
     }
 
@@ -507,8 +509,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     Err(_) => continue,
                 },
             };
+            // Cached on derivation, so a contact sharing the hash byte with other senders is derived once
+            contact.shared_secret = Some(shared);
             if let Ok(raw) = dm::mac_then_decrypt(&shared, sealed) {
-                contact.shared_secret = Some(shared);
                 contact.last_seen = now;
                 contact.last_active = core::num::NonZeroU32::new(self.unix_time);
                 // Pins the sender resident so their next message does not fault
@@ -569,6 +572,15 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             return Ok(s);
         }
         crypto::shared_secret(&self.identity.scalar(), to)
+    }
+
+    /// Shared secret for the destination of a send, stored on the contact when it is derived
+    fn shared_cached(&self, st: &mut State, to: &[u8; 32]) -> Result<[u8; 32], ProtoError> {
+        let shared = self.shared_with(st, to)?;
+        if let Some(c) = st.contacts.iter_mut().find(|c| c.public_key == *to) {
+            c.shared_secret = Some(shared);
+        }
+        Ok(shared)
     }
 
     /// Decrypt a RESPONSE DM from a peer no contact could open: a pending name-list query holds the
@@ -661,7 +673,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 let queued_mask = self.channel_readback().map_or(0, |r| r.qos_queued_mask);
                 let hops = pkt.path.hop_count();
                 let (decision, should_relay) =
-                    self.qos.admit(class, None, hops, relay_air_us, chutil, queued_mask, now);
+                    self.qos
+                        .admit(class, None, hops, relay_air_us, chutil, queued_mask, now);
                 if !should_relay {
                     return true;
                 }
@@ -1010,6 +1023,10 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
         self.cfg.reboot_served = served;
     }
 
+    fn set_power_off_served(&mut self, served: Option<fn() -> bool>) {
+        self.cfg.power_off_served = served;
+    }
+
     fn set_ota_dfu(&mut self, check: Option<crate::DfuCheck>) {
         self.cfg.ota_dfu = check;
     }
@@ -1081,7 +1098,7 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
         DedupKey(u64::from_le_bytes(pkt.packet_hash8()))
     }
 
-    // A dedup-dropped frame still counts toward the GET_STATUS duplicate totals, split by route
+    // A copy of a packet seen before counts toward the GET_STATUS duplicate totals, split by route
     fn note_duplicate(&mut self, pkt: &Frame, st: &mut State, out: &mut Vec<Action<Event>>) {
         st.stats.note_dup(pkt.route.is_flood());
         // Our own flood's echo is a duplicate by construction (we record our key at transmit), so

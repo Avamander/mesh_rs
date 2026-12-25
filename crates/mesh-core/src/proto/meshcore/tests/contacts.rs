@@ -1715,6 +1715,7 @@ fn cold_sender_dm_resumes() {
         out_path: None,
         gps: None,
         last_active: None,
+        sync_since: 0,
         has_shared_secret: false,
         has_advert: false,
     };
@@ -1761,6 +1762,7 @@ fn stored_snapshot(public_key: [u8; 32]) -> ContactSnapshot {
         out_path: None,
         gps: None,
         last_active: NonZeroU32::new(900),
+        sync_since: 0,
         has_shared_secret: false,
         has_advert: false,
     }
@@ -1993,7 +1995,7 @@ fn cold_command_reruns() {
             [Event::ContactKeyFault(f)] => f.clone(),
             other => panic!("{label}: expected one key fault, got {other:?}"),
         };
-        assert_eq!(fault.public_key, bob.public_key(), "{label}");
+        assert_eq!(fault.target, ContactKeyTarget::Key(bob.public_key()), "{label}");
         assert!(
             !out.iter().any(|a| matches!(a, Action::Reply(_))),
             "{label}: nothing goes out while the command is suspended"

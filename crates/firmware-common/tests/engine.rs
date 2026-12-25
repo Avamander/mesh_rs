@@ -77,9 +77,11 @@ pub mod fanout;
 /// The console-over-BLE interface, which the loop only reports to
 #[allow(dead_code)]
 pub mod vendor {
-    pub async fn wait_config_report() {
+    pub async fn wait_config_report() -> String {
         core::future::pending().await
     }
+
+    pub async fn send_config_report(_collected: &str, _engine: &[String]) {}
 
     pub async fn wait_cli() -> heapless::Vec<u8, { mesh_core::proto::meshcore::companion::MAX_FRAME_SIZE }> {
         core::future::pending().await
@@ -123,6 +125,10 @@ pub mod power {
     }
 
     pub fn request_power_off() -> bool {
+        false
+    }
+
+    pub fn power_off_available() -> bool {
         false
     }
 }
