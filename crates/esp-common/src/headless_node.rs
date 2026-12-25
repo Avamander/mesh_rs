@@ -57,10 +57,9 @@ use crate::panel::{Info, Panel};
 #[cfg(feature = "status-panel")]
 use crate::rail::{SharedVext, Vext};
 
-/// Additions a build makes to the repeater and room images beyond the public ones: the packet filter,
-/// the records and storage requests the store serves for them, the engine hooks, and the uplinks that run over the
-/// network.
-/// The public images take `()`, which adds none of these.
+/// Build-specific additions to the repeater and room images beyond the public build: the packet filter,
+/// extra store records and storage requests, engine hooks, and network uplinks.
+/// The public images use `()` as a no-op `Extension`.
 pub trait Extension {
     /// Packet filter the engine consults before it forwards a frame
     type Filter: PacketFilter + 'static;

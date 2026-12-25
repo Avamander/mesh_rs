@@ -203,9 +203,9 @@ fn capture_line(line: &[u8]) -> bool {
     })
 }
 
-/// Whether a frame-CLI reply capture is armed.
-/// A streaming or signal-driven command checks this to
-/// answer its console-only condition instead of arming a signal the one reply frame cannot await.
+/// Returns whether a frame-CLI reply capture is armed.
+/// Streaming and signal-driven handlers check `captured` and return a console-only error because a
+/// single reply frame cannot await a signal.
 #[must_use]
 pub fn captured() -> bool {
     CLI_CAPTURE.lock(|c| c.borrow().armed)

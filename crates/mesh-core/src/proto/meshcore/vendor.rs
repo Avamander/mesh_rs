@@ -4,8 +4,8 @@
 //! Commands are sent as console command text, parsed by the node's console grammar.
 //! Replies are returned as raw bytes, not hex.
 //!
-//! The opcodes avoid upstream's ranges (`CMD_*` 1-62, `RESP_CODE_*` 0-28, `PUSH_CODE_*`
-//! 0x80-0x91). Stock firmware returns `ERR_CODE_UNSUPPORTED_CMD`, and no stock app sends these.
+//! The vendor opcodes avoid upstream's ranges (`CMD_*` 1-62, `RESP_CODE_*` 0-28, `PUSH_CODE_*` 0x80-0x91).
+//! Stock firmware returns `ERR_CODE_UNSUPPORTED_CMD`, and stock apps do not send vendor frames.
 //!
 //! A repeater can process vendor frames without linking a companion server.
 

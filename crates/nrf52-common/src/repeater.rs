@@ -68,9 +68,9 @@ static RADIO_CTRL: firmware_common::RadioCtrlChannel = Channel::new();
 /// The engine's `State`, held in a `'static` cell for the spawned engine task
 static ENGINE_STATE: StaticCell<RefCell<State>> = StaticCell::new();
 
-/// Additions a build makes to the repeater beyond the public image: the packet filter, the engine hooks, the console's
-/// lines and frames, and the records and storage requests the store serves for them.
-/// The public image takes `()`, which adds none of these.
+/// Build-specific additions to the repeater beyond the public image: the packet filter, engine hooks,
+/// console commands and frames, and extra store records and storage requests.
+/// The public image uses `()` as a no-op `Extension`.
 pub trait Extension {
     /// Packet filter the engine consults before it forwards a frame
     type Filter: PacketFilter + 'static;

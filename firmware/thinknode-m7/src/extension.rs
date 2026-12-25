@@ -1,7 +1,6 @@
-//! Additions of a build to the node beyond the public image: the packet filter, the console's own
-//! lines and frames, the records and storage requests the store serves for them, the engine and
-//! radio hooks, and the uplinks that run over the network link.
-//! The public image takes `()`, which adds none of these.
+//! Build-specific additions to the node beyond the public image: the packet filter, extra console commands and frames,
+//! extra store records and storage requests, engine and radio hooks, and network uplinks.
+//! The public image uses `()` as a no-op [`Extension`].
 
 use core::cell::RefCell;
 

@@ -140,9 +140,9 @@ fn quarter_degrees(quarters: i32) -> i16 {
     i16::try_from((quarters + 2).div_euclid(4)).unwrap_or(i16::MAX)
 }
 
-/// Read and clear `RESETREAS` ahead of the clock restore, which then reports this read.
-/// A board whose boot can enter System OFF first needs this, because a wake bit left set through that sleep reads as
-/// a wake on the next reset, which skips the DFU button check.
+/// Read and clear `RESETREAS` before clock restore so the restore logs the captured value.
+/// A board whose boot path can enter System OFF must call `capture_reset_reason` first, because a wake bit left set
+/// across System OFF appears as a wake on the next reset and skips the DFU button check.
 pub fn capture_reset_reason() {
     RESET_REASON.store(read_and_clear_resetreas(), Ordering::Relaxed);
     CAPTURED.store(true, Ordering::Relaxed);

@@ -307,7 +307,7 @@ async fn read_ext<F: NorFlash + MultiwriteNorFlash, X: BootExt>(stores: &mut Sto
 }
 
 /// Queues the records of a channel seed, then the marker.
-/// The marker is queued only when every record was accepted, so the next boot otherwise runs the same pass again.
+/// Queues the marker only when every record is accepted, so the next boot repeats seeding if any write is dropped.
 fn queue_channel_seed(seed: records::ChannelSeed) {
     let took = seed
         .writes

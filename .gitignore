@@ -2,7 +2,7 @@
 **/*.rs.bk
 *.pdb
 
-# The chip-family crates are not workspace members, so a build from their directory leaves these
+# Ignore Cargo.lock and target/ created when building non-workspace crates in their own directories
 crates/*/Cargo.lock
 crates/*/target
 

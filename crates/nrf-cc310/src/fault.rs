@@ -43,7 +43,7 @@ pub fn timed_out(engine: Engine) -> bool {
     LATCHED[engine as usize].load(Ordering::Relaxed)
 }
 
-/// Timeouts latched since boot, recovered or not, so a recovery that leaves this at zero hid one
+/// Returns the cumulative count of timeouts latched on `engine` since boot, including recovered faults
 #[must_use]
 pub fn timeouts(engine: Engine) -> u32 {
     TIMEOUTS[engine as usize].load(Ordering::Relaxed)
