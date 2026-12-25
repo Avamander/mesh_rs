@@ -73,6 +73,111 @@ impl AdvertLocPolicy {
     }
 }
 
+/// Telemetry class selected by one `TELEM_PERM_*` bit
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TelemetryClass {
+    /// Battery voltage (`TELEM_PERM_BASE`)
+    Base,
+    /// GNSS position (`TELEM_PERM_LOCATION`)
+    Location,
+    /// Every other sensor reading (`TELEM_PERM_ENVIRONMENT`)
+    Environment,
+}
+
+impl TelemetryClass {
+    pub const ALL: [TelemetryClass; 3] = [
+        TelemetryClass::Base,
+        TelemetryClass::Location,
+        TelemetryClass::Environment,
+    ];
+
+    /// `TELEM_PERM_*` bit of the class
+    #[must_use]
+    pub const fn perm(self) -> u8 {
+        match self {
+            TelemetryClass::Base => response::TELEM_PERM_BASE,
+            TelemetryClass::Location => response::TELEM_PERM_LOCATION,
+            TelemetryClass::Environment => response::TELEM_PERM_ENVIRONMENT,
+        }
+    }
+
+    /// Bit offset of the class's mode in the [`TelemetryModes`] byte
+    const fn shift(self) -> u8 {
+        match self {
+            TelemetryClass::Base => 0,
+            TelemetryClass::Location => 2,
+            TelemetryClass::Environment => 4,
+        }
+    }
+}
+
+/// Access policy for one telemetry class on a chat node (`TELEM_MODE_*`)
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
+pub enum TelemetryMode {
+    /// Deny all requests for this telemetry class
+    #[default]
+    Deny,
+    /// Allow contacts whose flags include the permission bit for this telemetry class
+    AllowFlags,
+    /// Allow all requesters to read this telemetry class
+    AllowAll,
+}
+
+/// Telemetry modes of a chat node as the `SET_OTHER_PARAMS` and `SELF_INFO` byte: the base mode in bits 0 and 1,
+/// the location mode in bits 2 and 3, and the environment mode in bits 4 and 5.
+/// A mode value of 3 is stored and reported as received, and denies the class.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
+pub struct TelemetryModes(u8);
+
+impl TelemetryModes {
+    /// Decode the mode byte, clearing its two unused top bits
+    #[must_use]
+    pub const fn from_u8(byte: u8) -> TelemetryModes {
+        TelemetryModes(byte & 0b0011_1111)
+    }
+
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn mode(self, class: TelemetryClass) -> TelemetryMode {
+        match (self.0 >> class.shift()) & 0b11 {
+            1 => TelemetryMode::AllowFlags,
+            2 => TelemetryMode::AllowAll,
+            _ => TelemetryMode::Deny,
+        }
+    }
+
+    /// Return a copy of these modes with `class` set to `mode`
+    #[must_use]
+    pub const fn with_mode(self, class: TelemetryClass, mode: TelemetryMode) -> TelemetryModes {
+        let bits = match mode {
+            TelemetryMode::Deny => 0,
+            TelemetryMode::AllowFlags => 1,
+            TelemetryMode::AllowAll => 2,
+        };
+        TelemetryModes((self.0 & !(0b11 << class.shift())) | (bits << class.shift()))
+    }
+
+    /// Return the `TELEM_PERM_*` mask granted to a requester with `contact_flags` (pass `0` for non-contacts).
+    /// Flag permission bits are shifted left by 1 relative to `TELEM_PERM_*` because bit 0 is the favourite flag.
+    #[must_use]
+    pub fn permissions(self, contact_flags: u8) -> u8 {
+        let by_flags = contact_flags >> 1;
+        let mut granted = 0;
+        for class in TelemetryClass::ALL {
+            granted |= match self.mode(class) {
+                TelemetryMode::Deny => 0,
+                TelemetryMode::AllowFlags => by_flags & class.perm(),
+                TelemetryMode::AllowAll => class.perm(),
+            };
+        }
+        granted
+    }
+}
+
 /// Scope of an originated FLOOD (`CMD_SET_FLOOD_SCOPE_KEY`), a live override of the persisted default
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
 pub enum FloodScope {
@@ -183,6 +288,10 @@ pub enum NodeSetting {
     /// Auto-add role bitmask and hop ceiling (`SET_AUTOADD_CONFIG`).
     /// The low `AUTO_ADD_OVERWRITE_OLDEST` bit also sets the contact-table-full overwrite policy.
     AutoAdd { config: u8, max_hops: u8 },
+    /// Auto-add role bitmask and overwrite bit of a `SET_AUTOADD_CONFIG` frame without the hop byte.
+    /// The hop ceiling in effect is kept, and the engine reports the result as [`NodeSetting::AutoAdd`] in
+    /// [`Event::SettingChanged`](super::Event::SettingChanged) for the driver to store.
+    AutoAddBits(u8),
     /// Region key that scopes locally originated FLOOD frames, `None` unscoped
     /// (`SET_DEFAULT_FLOOD_SCOPE`).
     OriginScope(Option<[u8; 16]>),
@@ -246,6 +355,9 @@ pub enum NodeSetting {
     /// Whether originated self-adverts include the location (`SET_OTHER_PARAMS`), independent of
     /// the coordinates.
     AdvertLocPolicy(AdvertLocPolicy),
+    /// Telemetry classes that a chat node serves to requesters (`SET_OTHER_PARAMS` / `set telemetry.base`,
+    /// `set telemetry.loc`, `set telemetry.env`).
+    TelemetryModes(TelemetryModes),
     /// Local timezone rule and its configuration source, owned by the board and ignored by the
     /// protocol engine.
     TimezoneRule {
@@ -336,8 +448,8 @@ pub const CLOCK_TOWER_INTERVAL_DEFAULT_SECS: u32 = 1800;
 /// Time request intervals in seconds offered in settings and stepped through by the unanswered request back-off
 pub const CLOCK_TOWER_INTERVAL_STEPS: [u32; 5] = [900, 1_800, 3_600, 10_800, 43_200];
 
-/// `AUTO_ADD_OVERWRITE_OLDEST` bit of the auto-add config byte: when set, a full contact table
-/// overwrites its oldest entry to admit a new contact instead of dropping it.
+/// `AUTO_ADD_OVERWRITE_OLDEST` bit of the auto-add config byte.
+/// When it is set, a new contact replaces the oldest entry of a full contact table.
 pub const AUTO_ADD_OVERWRITE_OLDEST: u8 = 0x01;
 
 /// Lowest RSSI threshold accepted by an `Rssi` listen-before-talk gate, in dBm
@@ -406,6 +518,9 @@ pub struct Config {
     /// Local telemetry readings (battery voltage plus optional extra sensors) served in reply to
     /// `GET_TELEMETRY_DATA` requests. When `None`, telemetry requests receive no reply.
     pub self_telemetry: Option<response::SelfTelemetry>,
+    /// Telemetry classes that a chat node serves in reply to `GET_TELEMETRY_DATA` (defaults to denying all classes).
+    /// Other roles grant telemetry classes based on the requester's login permissions.
+    pub telemetry_modes: TelemetryModes,
     /// When the contact table is full, overwrite the least-recently-seen contact instead of dropping the new one.
     /// The default is `true`.
     /// When `false`, the engine emits [`Event::ContactsFull`](super::Event::ContactsFull).
@@ -485,6 +600,9 @@ pub struct Config {
     /// Callback checking whether the host supports rebooting, installed by the driver.
     /// When `None` (default) or returning `false`, `reboot` returns an error.
     pub reboot_served: Option<fn() -> bool>,
+    /// Callback checking whether the board has a power-off path, installed by the driver.
+    /// When `None` (default) or returning `false`, `poweroff` returns an error.
+    pub power_off_served: Option<fn() -> bool>,
     /// Callback checking whether the board can reboot into BLE DFU, installed by the driver.
     /// When `None` (default), `ota coded` and `start ota` reply that the board does not support them.
     pub ota_dfu: Option<crate::DfuCheck>,
@@ -521,6 +639,7 @@ impl Default for Config {
             sensed_location: None,
             advert_loc_policy: AdvertLocPolicy::default(),
             self_telemetry: None,
+            telemetry_modes: TelemetryModes::default(),
             overwrite_oldest_contact_when_full: true,
             resident_contacts: None,
             origin_scope: None,
@@ -545,6 +664,7 @@ impl Default for Config {
             identify_readback: None,
             build_epoch: 0,
             reboot_served: None,
+            power_off_served: None,
             ota_dfu: None,
             board_settings: None,
             start_ota: None,
@@ -624,6 +744,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 self.cfg.autoadd.max_hops = max_hops;
                 self.cfg.overwrite_oldest_contact_when_full = config & AUTO_ADD_OVERWRITE_OLDEST != 0;
             }
+            NodeSetting::AutoAddBits(config) => {
+                let max_hops = self.cfg.autoadd.max_hops;
+                return self.apply_setting(NodeSetting::AutoAdd { config, max_hops });
+            }
             NodeSetting::OriginScope(scope) => self.cfg.origin_scope = scope,
             NodeSetting::HomeRegion(key) => self.cfg.home_region = key,
             NodeSetting::SendScope(scope) => self.cfg.send_scope = scope,
@@ -681,6 +805,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             NodeSetting::AdvertLocation(loc) => self.cfg.advert_location = loc,
             NodeSetting::SensedLocation(loc) => self.cfg.sensed_location = loc,
             NodeSetting::AdvertLocPolicy(policy) => self.cfg.advert_loc_policy = policy,
+            NodeSetting::TelemetryModes(modes) => self.cfg.telemetry_modes = modes,
             // Timezone is owned by the board, persisted on the way through and restored at boot
             NodeSetting::TimezoneRule { .. } | NodeSetting::TimezoneFollowNetwork(_) => {}
             NodeSetting::LocalAdvertInterval(interval) => self.cfg.local_advert_interval = interval,

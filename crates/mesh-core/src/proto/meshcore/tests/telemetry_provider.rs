@@ -174,7 +174,7 @@ fn avg_min_max_windows() {
         (window(86_400, 0, [0, 0]), true, Some((100, 200, 166))), // (100 * 100 + 200 * 200) / 300
         (window(350, 250, [0, 0]), true, Some((100, 200, 151))),  // 49 s at 10.0 and 51 s at 20.0
         (window(250, 150, [0, 0]), true, Some((200, 200, 200))),
-        (window(50, 0, [0, 0]), true, None), // after the withdrawal
+        (window(50, 0, [0, 0]), true, None),     // after the withdrawal
         (window(900, 500, [0, 0]), false, None), // before the node started
         (window(50, 50, [0, 0]), false, None),
         (window(86_400, 0, [0, 1]), false, None),
@@ -212,7 +212,11 @@ fn avg_min_max_windows() {
                 .find(|r| r.channel == channel && r.type_id == type_id)
                 .map(|r| (r.min.raw, r.max.raw, r.avg.raw))
         };
-        assert_eq!(find(1, response::LPP_VOLTAGE), voltage.then_some((370, 370, 370)), "case {i}");
+        assert_eq!(
+            find(1, response::LPP_VOLTAGE),
+            voltage.then_some((370, 370, 370)),
+            "case {i}"
+        );
         assert_eq!(find(2, response::LPP_TEMPERATURE), temperature, "case {i}");
     }
 }
@@ -305,6 +309,8 @@ fn permission_mask_filters() {
     let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), cfg);
     learn_each_other(&mut a_proto, &mut a_state, &mut b_proto, &mut b_state);
     b_state.set_out_path(&alice.public_key(), Path::new(2, vec![0x01, 0x02]).unwrap(), 0);
+    // A repeater grants a guest the base class only, so Alice has a read-only grant
+    b_state.set_acl(alice.public_key(), PERM_ACL_READ_ONLY);
 
     // Decrypt + parse the RESPONSE telemetry from Bob's reply
     let decode = |b_out: &[Action<Event>]| {
@@ -350,6 +356,114 @@ fn permission_mask_filters() {
         !b_out.iter().any(|a| matches!(a, Action::Reply(_))),
         "a mask without the base bit produces no telemetry reply"
     );
+}
+
+// Config of a node with one reading of each telemetry class
+fn every_class_config() -> Config {
+    let temperature = response::Reading::new(2, response::LPP_TEMPERATURE, 215).unwrap();
+    Config {
+        self_telemetry: Some(
+            response::SelfTelemetry::from_battery_mv(3700)
+                .with_location(59_437_000, 24_753_600, 10)
+                .with_scalar(temperature),
+        ),
+        ..Config::default()
+    }
+}
+
+// Classes of the readings in the responder's reply to a request for every class, empty when there is no reply
+fn classes_received(
+    requester: &MeshCoreProto,
+    requester_state: &State,
+    responder: &mut MeshCoreProto,
+    responder_state: &mut State,
+    ts: u32,
+) -> Vec<TelemetryClass> {
+    let to = responder.identity.public_key();
+    let req = build_telemetry_req_masked(requester, requester_state, &to, ts, 0x00);
+    let mut out = Vec::new();
+    responder.ingest_first(req, None, responder_state, 40, &mut out);
+    if !out.iter().any(|a| matches!(a, Action::Reply(_))) {
+        return Vec::new();
+    }
+    let reply = Frame::parse(&reply_bytes(&out)).unwrap();
+    let shared = requester.shared_with(requester_state, &to).unwrap();
+    let raw = dm::mac_then_decrypt(&shared, &reply.payload[2..]).unwrap();
+    let telemetry = response::parse(&raw).unwrap();
+    telemetry
+        .readings
+        .iter()
+        .map(|record| match record {
+            response::Record::Scalar(r) if r.type_id == response::LPP_VOLTAGE => TelemetryClass::Base,
+            response::Record::GpsLocation { .. } => TelemetryClass::Location,
+            _ => TelemetryClass::Environment,
+        })
+        .collect()
+}
+
+// A chat node grants each telemetry class based on its configured mode and the contact's flags.
+// A contact without the base class does not receive a reply.
+#[test]
+fn chat_modes_gate_classes() {
+    use TelemetryClass::{Base, Environment, Location};
+    use TelemetryMode::{AllowAll, AllowFlags, Deny};
+
+    let alice = ident(1, Role::Chat);
+    let bob = ident(2, Role::Chat);
+    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice, Config::default());
+    let (mut b_proto, mut b_state) = MeshCoreProto::new(bob, every_class_config());
+    learn_each_other(&mut a_proto, &mut a_state, &mut b_proto, &mut b_state);
+
+    let modes = |base, location, environment| {
+        TelemetryModes::default()
+            .with_mode(Base, base)
+            .with_mode(Location, location)
+            .with_mode(Environment, environment)
+    };
+    // (modes, contact flags with the favourite in bit 0 and the class permissions from bit 1, classes received)
+    let cases: [(TelemetryModes, u8, &[TelemetryClass]); 5] = [
+        (TelemetryModes::default(), 0xFF, &[]),
+        (modes(AllowAll, Deny, Deny), 0xFF, &[Base]),
+        (modes(AllowFlags, AllowFlags, AllowFlags), 0b1010, &[Base, Environment]),
+        (modes(AllowFlags, AllowFlags, AllowFlags), 0b1101, &[]), // favourite, location and environment
+        (modes(AllowAll, AllowAll, AllowAll), 0, &[Base, Location, Environment]),
+    ];
+    for (ts, (modes, flags, expected)) in (0x60u32..).zip(cases) {
+        b_proto.cfg.telemetry_modes = modes;
+        b_state.contacts[0].flags = flags;
+        assert_eq!(
+            classes_received(&a_proto, &a_state, &mut b_proto, &mut b_state, ts),
+            expected,
+            "{modes:?} with contact flags {flags:#06b}"
+        );
+    }
+}
+
+// A repeater, room or sensor grants a guest the base class only, and a read-only client every class
+#[test]
+fn guest_receives_base_only() {
+    use TelemetryClass::{Base, Environment, Location};
+
+    let grants: [(u8, &[TelemetryClass]); 2] = [
+        (PERM_ACL_GUEST, &[Base]),
+        (PERM_ACL_READ_ONLY, &[Base, Location, Environment]),
+    ];
+    for role in [Role::Repeater, Role::Room, Role::Sensor] {
+        let alice = ident(1, Role::Chat);
+        let bob = ident(2, role);
+        let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
+        let (mut b_proto, mut b_state) = MeshCoreProto::new(bob, every_class_config());
+        learn_each_other(&mut a_proto, &mut a_state, &mut b_proto, &mut b_state);
+
+        for (ts, (perms, expected)) in (0x60u32..).zip(grants) {
+            assert!(b_state.upsert_session(&alice.public_key(), perms, ts, 0));
+            assert_eq!(
+                classes_received(&a_proto, &a_state, &mut b_proto, &mut b_state, ts),
+                expected,
+                "{role:?} with permissions {perms}"
+            );
+        }
+    }
 }
 
 // Command::RequestTelemetry originates a GET_TELEMETRY_DATA REQ DM (0x03 discriminator).

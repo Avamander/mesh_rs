@@ -43,7 +43,9 @@ pub fn config_change_write(ev: &Event) -> Option<ConfigWrite> {
             return Some(ConfigWrite::Config(ConfigRecord::new(ConfigValue::regions(regions))));
         }
         Event::AdvertisedChannelsChanged(names) => {
-            return Some(ConfigWrite::Config(ConfigRecord::new(ConfigValue::advertised_channels(names))));
+            return Some(ConfigWrite::Config(ConfigRecord::new(
+                ConfigValue::advertised_channels(names),
+            )));
         }
         Event::SettingChanged(setting) => return ConfigRecord::from_setting(setting).map(ConfigWrite::Config),
         Event::LoginPasswordsChanged(passwords) => {
@@ -97,7 +99,7 @@ fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
 #[must_use]
 pub fn contact_fingerprint(c: &ContactInfo) -> u64 {
     let mut hash = fnv1a(0xcbf2_9ce4_8422_2325, &c.name);
-    hash = fnv1a(hash, &[c.role.as_u8(), c.flags & 1]);
+    hash = fnv1a(hash, &[c.role.as_u8(), c.flags]);
     // The room resume cursor is persistent, not freshness: folding it in rewrites the record when a push advances it,
     // so a reboot resumes the room rather than replaying it.
     hash = fnv1a(hash, &c.sync_since.to_le_bytes());
@@ -227,6 +229,7 @@ pub fn to_contact_snapshot(c: &ContactRecord) -> ContactSnapshot {
         // A record written before the activity stamp existed falls back to `lastmod`, the same stand-in
         // `contact_record_rank` uses, and a stored `0` is a contact never received from.
         last_active: NonZeroU32::new(c.last_active.unwrap_or(c.lastmod)),
+        sync_since: c.sync_since.unwrap_or(0),
         // Neither is stored in the contact record: the secret is re-derived on demand, and the advert blob is stored
         // under its own key, read only for Share or Export.
         has_shared_secret: false,
@@ -309,12 +312,12 @@ pub fn contact_change(
         let content = Some(advert_content_fingerprint(c));
         if fp.blob != content
             && write(ContactWrite::Advert {
-            prefix,
-            record: AdvertRecord {
-                version: RECORD_VERSION,
-                payload: blob.clone(),
-            },
-        })
+                prefix,
+                record: AdvertRecord {
+                    version: RECORD_VERSION,
+                    payload: blob.clone(),
+                },
+            })
         {
             fp.blob = content;
         }

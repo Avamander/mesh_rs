@@ -5,7 +5,7 @@ use super::*;
 use core::num::NonZeroU32;
 
 use crate::proto::meshcore::routing::LoopDetect;
-use crate::proto::meshcore::{AdvertLocPolicy, DevicePin, NodeSetting, transport};
+use crate::proto::meshcore::{AdvertLocPolicy, DevicePin, NodeSetting, TelemetryModes, transport};
 use crate::tz::{TZ_RULE_MAX, TzRule, TzSource};
 
 /// Key of a setting in the config store, a stable byte independent of `NodeSetting` discriminants
@@ -109,6 +109,8 @@ pub enum ConfigKey {
     QosOverrides = 46,
     #[n(47)]
     KeepAliveInterval = 47,
+    #[n(48)]
+    TelemetryModes = 48,
 }
 
 impl ConfigKey {
@@ -162,6 +164,7 @@ impl ConfigKey {
         #[cfg(feature = "repeater")]
         ConfigKey::QosOverrides,
         ConfigKey::KeepAliveInterval,
+        ConfigKey::TelemetryModes,
     ];
 
     /// Config store key byte for this setting, matching its CBOR index
@@ -369,6 +372,9 @@ pub enum ConfigValue {
     /// Keep-alive interval in seconds suggested to room clients, `0` when off
     #[n(47)]
     KeepAliveInterval(#[n(0)] u16),
+    /// Telemetry modes byte of a chat node, as `SELF_INFO` reports it
+    #[n(48)]
+    TelemetryModes(#[n(0)] u8),
 }
 
 /// Geographic coordinates in 1e-6 degrees
@@ -468,6 +474,7 @@ impl ConfigValue {
             NodeSetting::DevicePin(pin) => ConfigValue::DevicePin(DevicePin::to_wire(*pin)),
             NodeSetting::AdvertLocation(at) => ConfigValue::AdvertLocation(at.map(|(lat, lon)| LatLon { lat, lon })),
             NodeSetting::AdvertLocPolicy(policy) => ConfigValue::AdvertLocPolicy(policy.as_u8()),
+            NodeSetting::TelemetryModes(modes) => ConfigValue::TelemetryModes(modes.as_u8()),
             NodeSetting::TimezoneRule { rule, source } => ConfigValue::TimezoneRule {
                 rule: rule_text(rule)?,
                 source: source.as_u8(),
@@ -509,8 +516,9 @@ impl ConfigValue {
                     })
                     .collect(),
             ),
-            // Filed by the build that owns the setting under a dedicated single-value record
-            NodeSetting::Extension { .. } => return None,
+            // `Extension` is stored by the build in a dedicated record, and `AutoAddBits` as the `AutoAdd` setting that
+            // the engine reports after applying it.
+            NodeSetting::AutoAddBits(_) | NodeSetting::Extension { .. } => return None,
         })
     }
 
@@ -571,6 +579,7 @@ impl ConfigValue {
             ConfigValue::DevicePin(pin) => NodeSetting::DevicePin(DevicePin::from_wire(*pin).ok().flatten()),
             ConfigValue::AdvertLocation(at) => NodeSetting::AdvertLocation(at.map(|at| (at.lat, at.lon))),
             ConfigValue::AdvertLocPolicy(byte) => NodeSetting::AdvertLocPolicy(AdvertLocPolicy::from_u8(*byte)),
+            ConfigValue::TelemetryModes(byte) => NodeSetting::TelemetryModes(TelemetryModes::from_u8(*byte)),
             // `to_setting` falls back to UTC, and `to_setting_checked` drops unparseable rules
             ConfigValue::TimezoneRule { rule, source } => match TzRule::parse(rule) {
                 Ok(rule) => NodeSetting::TimezoneRule {
@@ -687,6 +696,7 @@ impl ConfigValue {
             ConfigValue::DevicePin(_) => ConfigKey::DevicePin,
             ConfigValue::AdvertLocation(_) => ConfigKey::AdvertLocation,
             ConfigValue::AdvertLocPolicy(_) => ConfigKey::AdvertLocPolicy,
+            ConfigValue::TelemetryModes(_) => ConfigKey::TelemetryModes,
             ConfigValue::Lbt { .. } => ConfigKey::Lbt,
             ConfigValue::LocalAdvertInterval(_) => ConfigKey::LocalAdvertInterval,
             ConfigValue::SelfAdvertInterval(_) => ConfigKey::SelfAdvertInterval,

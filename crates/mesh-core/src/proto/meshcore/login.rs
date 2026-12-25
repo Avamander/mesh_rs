@@ -112,11 +112,22 @@ pub enum PasswordKind {
 }
 
 /// The three login passwords, `None` when unset
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LoginPasswords {
     pub admin: Option<Vec<u8>>,
     pub guest: Option<Vec<u8>>,
     pub ro: Option<Vec<u8>>,
+}
+
+/// Prints which passwords are set, never their text
+impl core::fmt::Debug for LoginPasswords {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LoginPasswords")
+            .field("admin", &self.admin.is_some())
+            .field("guest", &self.guest.is_some())
+            .field("ro", &self.ro.is_some())
+            .finish()
+    }
 }
 
 impl LoginPasswords {
@@ -496,6 +507,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    // `Debug` output depends only on which passwords are set and never on their bytes, including inside logged events
+    #[test]
+    fn debug_omits_password_bytes() {
+        fn printed([admin, guest, ro]: [Option<&[u8]>; 3]) -> [alloc::string::String; 2] {
+            let passwords = LoginPasswords {
+                admin: admin.map(<[u8]>::to_vec),
+                guest: guest.map(<[u8]>::to_vec),
+                ro: ro.map(<[u8]>::to_vec),
+            };
+            let direct = alloc::format!("{passwords:?}");
+            let event = super::super::Event::LoginPasswordsChanged(alloc::boxed::Box::new(passwords));
+            [direct, alloc::format!("{event:?}")]
+        }
+
+        let set: [Option<&[u8]>; 3] = [Some(b"admin"), Some(b"guest"), Some(b"reader")];
+        for slot in 0..set.len() {
+            let mut changed = set;
+            changed[slot] = Some(b"pw");
+            assert_eq!(printed(changed), printed(set), "password {slot} changed");
+            let mut unset = set;
+            unset[slot] = None;
+            assert_ne!(printed(unset), printed(set), "password {slot} unset");
         }
     }
 

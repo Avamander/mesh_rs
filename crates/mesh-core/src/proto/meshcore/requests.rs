@@ -120,16 +120,21 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 let source = self.cfg.self_telemetry.as_ref()?; // no telemetry source: no reply
                 let reflected_ts = Reader::new(raw).u32_le().ok()?;
                 // The first reserved request data byte is the inverse of the permission mask.
-                // A sensor grants a guest the BASE class only and a shared login every class but LOCATION.
-                // Other roles grant all classes, so the mask alone selects the readings.
-                // A request without the BASE bit receives no reply.
+                // A chat node grants each class by its telemetry mode and the requester's contact flags.
+                // A repeater, room or sensor grants a guest the BASE class only.
+                // A sensor grants a shared login every class but LOCATION.
+                // A request without the BASE bit, or addressed to a chat node denying BASE, does not produce a reply.
                 let mut perm_mask = raw.get(5).map_or(0xFFu8, |b| !b);
-                if self.identity.role == Role::Sensor {
-                    if self.requester_perms(from, st) & PERM_ACL_ROLE_MASK == PERM_ACL_GUEST {
-                        perm_mask &= response::TELEM_PERM_BASE;
-                    } else if st.is_shared_login(from) {
-                        perm_mask &= !response::TELEM_PERM_LOCATION;
-                    }
+                let role = self.identity.role;
+                if role == Role::Chat {
+                    let flags = st.contact(from).map_or(0, |c| c.flags);
+                    perm_mask &= self.cfg.telemetry_modes.permissions(flags);
+                } else if matches!(role, Role::Repeater | Role::Room | Role::Sensor)
+                    && self.requester_perms(from, st) & PERM_ACL_ROLE_MASK == PERM_ACL_GUEST
+                {
+                    perm_mask &= response::TELEM_PERM_BASE;
+                } else if role == Role::Sensor && st.is_shared_login(from) {
+                    perm_mask &= !response::TELEM_PERM_LOCATION;
                 }
                 let records = source.records_for(perm_mask)?; // no BASE permission: no reply
                 response::build_telemetry(reflected_ts, &records)
@@ -258,6 +263,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // grants a guest, read-only or admin role. An unmatched password is read-only in open rooms, or ignored.
         // A guest or read-only login on a repeater or sensor is shared unless the client has a standing grant.
         let role = self.identity.role;
+        // Divergence: upstream also accepts a blank password from a client listed only by an earlier password login
         let acl_role = password.is_empty().then(|| st.acl_perms(client)).flatten();
         // Permission byte to store in the ACL, for a login with the admin password on a sensor
         let mut acl_entry = None;
@@ -296,6 +302,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if !st.session_admits(client, shared) {
             return reject(out, login::Rejection::TableFull);
         }
+        // The secret of a client that is a contact is stored here, so the reply and later pushes do not derive it again
+        let _ = self.shared_cached(st, client);
         // Frame the reply before committing: build_login_reply only reads session state, so a
         // framing failure leaves the last-login timestamp untouched and a retransmit still
         // eligible.
