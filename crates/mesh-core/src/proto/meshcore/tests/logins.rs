@@ -492,9 +492,25 @@ fn login_reply_route() {
     let stored = || Some(Path::new(1, vec![0x11, 0x22]).unwrap());
     // Case tuple: label, login route, `out_path` before login, reply payload type, whether the reply is flooded,
     // reply outer path, and `out_path` after login.
-    type Case = (&'static str, RouteType, Option<Path>, PayloadType, bool, &'static [u8], Option<Path>);
+    type Case = (
+        &'static str,
+        RouteType,
+        Option<Path>,
+        PayloadType,
+        bool,
+        &'static [u8],
+        Option<Path>,
+    );
     let cases: [Case; 3] = [
-        ("flooded", RouteType::Flood, stored(), PayloadType::Path, true, &[], None),
+        (
+            "flooded",
+            RouteType::Flood,
+            stored(),
+            PayloadType::Path,
+            true,
+            &[],
+            None,
+        ),
         (
             "DIRECT with an out_path",
             RouteType::Direct,
@@ -504,7 +520,15 @@ fn login_reply_route() {
             &[0x11, 0x22],
             stored(),
         ),
-        ("DIRECT without an out_path", RouteType::Direct, None, PayloadType::Response, true, &[], None),
+        (
+            "DIRECT without an out_path",
+            RouteType::Direct,
+            None,
+            PayloadType::Response,
+            true,
+            &[],
+            None,
+        ),
     ];
     for (ts, (label, route, before, want_kind, want_flood, want_path, after)) in (5000..).zip(cases) {
         let key = client_id.public_key();
@@ -1091,12 +1115,20 @@ fn second_login_reply_is_login_result() {
             })
         };
         let out = ingest(guest_reply, &mut client, &mut cst);
-        assert_eq!(login_result(&out), Some((false, Some(2))), "status pending {status_pending}");
+        assert_eq!(
+            login_result(&out),
+            Some((false, Some(2))),
+            "status pending {status_pending}"
+        );
 
-        let status_reply = status_pending
-            .then(|| exchange(Command::SendStatusReq { to, token: Some(3) }, &mut client, &mut cst));
+        let status_reply =
+            status_pending.then(|| exchange(Command::SendStatusReq { to, token: Some(3) }, &mut client, &mut cst));
         let out = ingest(admin_reply, &mut client, &mut cst);
-        assert_eq!(login_result(&out), Some((true, Some(2))), "status pending {status_pending}");
+        assert_eq!(
+            login_result(&out),
+            Some((true, Some(2))),
+            "status pending {status_pending}"
+        );
         assert!(
             !out.iter()
                 .any(|a| matches!(a, Action::Deliver(Event::StatusResponse { .. }))),
@@ -1104,10 +1136,10 @@ fn second_login_reply_is_login_result() {
         );
         if let Some(status_reply) = status_reply {
             let out = ingest(status_reply, &mut client, &mut cst);
-            assert!(out.iter().any(|a| matches!(
-                a,
-                Action::Deliver(Event::StatusResponse { token: Some(3), .. })
-            )));
+            assert!(
+                out.iter()
+                    .any(|a| matches!(a, Action::Deliver(Event::StatusResponse { token: Some(3), .. })))
+            );
         }
 
         // An empty binary reply is all zero after its tag once the cipher pads it to 16 bytes
@@ -1115,7 +1147,11 @@ fn second_login_reply_is_login_result() {
         let empty = server
             .build_dm(&sst, &client_key, PayloadType::Response, &shared, &[7, 0, 0, 0], false)
             .unwrap();
-        let out = ingest(Frame::parse(&empty.serialize().unwrap()).unwrap(), &mut client, &mut cst);
+        let out = ingest(
+            Frame::parse(&empty.serialize().unwrap()).unwrap(),
+            &mut client,
+            &mut cst,
+        );
         assert_eq!(login_result(&out), None, "status pending {status_pending}");
         assert!(
             out.iter()

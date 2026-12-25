@@ -53,11 +53,11 @@ const DEFAULT_A: [Option<[(usize, usize); 2]>; 16] = [
 const QPSK_RATES: [u16; 10] = [120, 157, 193, 251, 308, 379, 449, 526, 602, 679];
 /// Transport block sizes up to 3824 bits (38.214 Table 5.1.3.2-1)
 const TBS_TABLE: [u16; 93] = [
-    24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 208, 224,
-    240, 256, 272, 288, 304, 320, 336, 352, 368, 384, 408, 432, 456, 480, 504, 528, 552, 576, 608, 640, 672, 704,
-    736, 768, 808, 848, 888, 928, 984, 1032, 1064, 1128, 1160, 1192, 1224, 1256, 1288, 1320, 1352, 1416, 1480,
-    1544, 1608, 1672, 1736, 1800, 1864, 1928, 2024, 2088, 2152, 2216, 2280, 2408, 2472, 2536, 2600, 2664, 2728,
-    2792, 2856, 2976, 3104, 3240, 3368, 3496, 3624, 3752, 3824,
+    24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 208, 224, 240,
+    256, 272, 288, 304, 320, 336, 352, 368, 384, 408, 432, 456, 480, 504, 528, 552, 576, 608, 640, 672, 704, 736, 768,
+    808, 848, 888, 928, 984, 1032, 1064, 1128, 1160, 1192, 1224, 1256, 1288, 1320, 1352, 1416, 1480, 1544, 1608, 1672,
+    1736, 1800, 1864, 1928, 2024, 2088, 2152, 2216, 2280, 2408, 2472, 2536, 2600, 2664, 2728, 2792, 2856, 2976, 3104,
+    3240, 3368, 3496, 3624, 3752, 3824,
 ];
 
 /// CORESET#0 of `controlResourceSetZero` for a 15 kHz SSB and PDCCH (38.213 Table 13-1): resource
@@ -67,7 +67,11 @@ pub fn coreset_zero(index: u8) -> Option<(usize, usize, usize)> {
     Some(match index {
         0..=2 => (24, 2, 2 * usize::from(index)),
         3..=5 => (24, 3, 2 * usize::from(index - 3)),
-        6..=11 => (48, usize::from((index - 6) / 2 + 1), if index % 2 == 0 { 12 } else { 16 }),
+        6..=11 => (
+            48,
+            usize::from((index - 6) / 2 + 1),
+            if index % 2 == 0 { 12 } else { 16 },
+        ),
         12..=14 => (96, usize::from(index - 11), 38),
         _ => return None,
     })
@@ -196,7 +200,8 @@ impl NrSlot {
     #[must_use]
     pub fn dmrs(&self, l: usize, count: usize) -> Vec<Cplx> {
         let n_id = u64::from(self.pci);
-        let c_init = ((1u64 << 17) * (14 * u64::from(self.slot) + l as u64 + 1) * (2 * n_id + 1) + 2 * n_id) % (1 << 31);
+        let c_init =
+            ((1u64 << 17) * (14 * u64::from(self.slot) + l as u64 + 1) * (2 * n_id + 1) + 2 * n_id) % (1 << 31);
         let mut gold = Gold::new(c_init as u32);
         (0..count)
             .map(|_| {
@@ -251,7 +256,12 @@ impl NrSlot {
         let pilots: Vec<(usize, Cplx)> = rbs
             .iter()
             .flat_map(|&rb| (0..3).map(move |kk| (rb, kk)))
-            .map(|(rb, kk)| (rb * RB + 4 * kk + 1, self.re(l, rb * RB + 4 * kk + 1) * reference[3 * rb + kk].conj()))
+            .map(|(rb, kk)| {
+                (
+                    rb * RB + 4 * kk + 1,
+                    self.re(l, rb * RB + 4 * kk + 1) * reference[3 * rb + kk].conj(),
+                )
+            })
             .collect();
         fit_channel(&pilots)
     }
@@ -269,7 +279,9 @@ impl NrSlot {
         let bundle_of = |j: usize| ((j % 2) * columns + j / 2 + usize::from(self.pci)) % bundles;
         for (level, starts) in [(4usize, [0usize, 4].as_slice()), (8, [0].as_slice())] {
             for &first in starts {
-                let mut rb_list: Vec<usize> = (first..first + level).flat_map(|j| (0..6).map(move |r| 6 * bundle_of(j) + r)).collect();
+                let mut rb_list: Vec<usize> = (first..first + level)
+                    .flat_map(|j| (0..6).map(move |r| 6 * bundle_of(j) + r))
+                    .collect();
                 rb_list.sort_unstable();
                 let mut soft = Vec::with_capacity(level * 108);
                 for bundle in rb_list.chunks(6) {
@@ -313,7 +325,9 @@ fn tbs(n_re: usize, rate_1024: usize, qm: usize) -> Option<usize> {
     if n_info > 3824 {
         return None;
     }
-    let n = (usize::BITS - 1 - n_info.max(1).leading_zeros()).saturating_sub(6).max(3);
+    let n = (usize::BITS - 1 - n_info.max(1).leading_zeros())
+        .saturating_sub(6)
+        .max(3);
     let n_info = (n_info >> n << n).max(24);
     TBS_TABLE.iter().map(|&v| usize::from(v)).find(|&v| v >= n_info)
 }
@@ -363,12 +377,20 @@ impl ChannelFit {
 /// Channel fitted to estimates at equally spaced pilot subcarriers in ascending order
 fn fit_channel(pilots: &[(usize, Cplx)]) -> ChannelFit {
     let spacing = pilots.get(1).zip(pilots.first()).map_or(1, |(b, a)| b.0 - a.0) as f32;
-    let turn = pilots.windows(2).fold(Cplx::default(), |acc, pair| acc + pair[1].1 * pair[0].1.conj());
+    let turn = pilots
+        .windows(2)
+        .fold(Cplx::default(), |acc, pair| acc + pair[1].1 * pair[0].1.conj());
     let slope = turn.arg() / spacing;
     let count = pilots.len().max(1) as f32;
     let centre = pilots.iter().map(|p| p.0 as f32).sum::<f32>() / count;
-    let mean = pilots.iter().fold(Cplx::default(), |acc, &(k, h)| acc + h * Cplx::expj(-slope * (k as f32 - centre)));
-    ChannelFit { mean: mean.scale(1.0 / count), slope, centre }
+    let mean = pilots.iter().fold(Cplx::default(), |acc, &(k, h)| {
+        acc + h * Cplx::expj(-slope * (k as f32 - centre))
+    });
+    ChannelFit {
+        mean: mean.scale(1.0 / count),
+        slope,
+        centre,
+    }
 }
 
 /// PDSCH of one transport block for SI-RNTI: its resource elements, its code and the soft bits
@@ -397,7 +419,16 @@ impl SibBlock {
     /// `dci` assigns the resource blocks, symbols and transport block size of this block
     #[must_use]
     pub fn assigned_by(&self, dci: &Dci10) -> bool {
-        let fields = |dci: &Dci10| (dci.first_rb, dci.rbs, dci.time_alloc, dci.interleaved, dci.mcs, dci.other_si);
+        let fields = |dci: &Dci10| {
+            (
+                dci.first_rb,
+                dci.rbs,
+                dci.time_alloc,
+                dci.interleaved,
+                dci.mcs,
+                dci.other_si,
+            )
+        };
         fields(&self.dci) == fields(dci)
     }
 
@@ -458,8 +489,15 @@ impl NrSlot {
         if vrbs.end > grid_rbs || start + length > SLOT_SYMBOLS {
             return None;
         }
-        let prbs: Vec<usize> =
-            vrbs.map(|vrb| if dci.interleaved { interleaved_prb(vrb, grid_rbs) } else { vrb }).collect();
+        let prbs: Vec<usize> = vrbs
+            .map(|vrb| {
+                if dci.interleaved {
+                    interleaved_prb(vrb, grid_rbs)
+                } else {
+                    vrb
+                }
+            })
+            .collect();
         let dmrs = dmrs_symbols(if dmrs_type_a_pos3 { 3 } else { 2 }, start + length);
         let data: Vec<usize> = (start..start + length).filter(|l| !dmrs.contains(l)).collect();
         if data.is_empty() {
@@ -471,7 +509,16 @@ impl NrSlot {
         let code = Ldpc::bg2(tbs + 16)?;
         let input = code.input()?;
         let soft = bulk_vec(2 * data.len() * prbs.len() * RB);
-        Some(SibBlock { dci: *dci, prbs, dmrs, data, tbs, code, input, soft })
+        Some(SibBlock {
+            dci: *dci,
+            prbs,
+            dmrs,
+            data,
+            tbs,
+            code,
+            input,
+            soft,
+        })
     }
 
     /// Soft bits of the PDSCH of `block` in transmission order, with 0 for the data symbols that
@@ -519,14 +566,19 @@ impl NrSlot {
         // Data fills the VRBs in increasing order, then maps to PRBs (38.211 7.3.1.5, 7.3.1.6)
         soft.clear();
         for &l in data {
-            let nearest = channels.iter().min_by_key(|(dl, _)| dl.abs_diff(l)).filter(|_| demodulated(&l));
+            let nearest = channels
+                .iter()
+                .min_by_key(|(dl, _)| dl.abs_diff(l))
+                .filter(|_| demodulated(&l));
             let Some((dl, fits)) = nearest else {
                 soft.extend(core::iter::repeat_n(0.0, 2 * prbs.len() * RB));
                 continue;
             };
             let drift = Cplx::expj(per_symbol * (l as f32 - *dl as f32));
             for &prb in prbs {
-                let channels = fits[prb / 2].as_ref().map_or([Cplx::default(); RB], |fit| fit.block(prb));
+                let channels = fits[prb / 2]
+                    .as_ref()
+                    .map_or([Cplx::default(); RB], |fit| fit.block(prb));
                 for (k, channel) in channels.into_iter().enumerate() {
                     let z = self.re(l, prb * RB + k) * (channel * drift).conj();
                     soft.push(z.re);
@@ -575,7 +627,11 @@ fn channel_at(fits: &[Option<ChannelFit>], k: usize) -> Cplx {
 fn interleaved_prb(vrb: usize, rbs: usize) -> usize {
     let bundles = rbs.div_ceil(2);
     let j = vrb / 2;
-    let f = if j + 1 == bundles { j } else { (j % 2) * (bundles / 2) + j / 2 };
+    let f = if j + 1 == bundles {
+        j
+    } else {
+        (j % 2) * (bundles / 2) + j / 2
+    };
     2 * f + vrb % 2
 }
 

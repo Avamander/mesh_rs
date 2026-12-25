@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, Receiver, Sender};
-use mesh_core::proto::meshcore::{Command, Event};
 #[cfg(feature = "repeater")]
 use mesh_core::OutQos;
+use mesh_core::proto::meshcore::{Command, Event};
 use mesh_core::{RxMeta, TxPacing, TxPriority, TxTag};
 
 use crate::fanout::CompanionSinks;

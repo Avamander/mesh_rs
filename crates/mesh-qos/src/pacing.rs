@@ -220,7 +220,10 @@ mod tests {
 
     #[test]
     fn pacing_delay_uniform_draw_and_clamps() {
-        assert_eq!(pacing_delay_ms(TxBand::Local, 500_000, 1, false, 16, 2_500, u32::MAX), 0);
+        assert_eq!(
+            pacing_delay_ms(TxBand::Local, 500_000, 1, false, 16, 2_500, u32::MAX),
+            0
+        );
         assert_eq!(
             pacing_delay_ms(TxBand::DirectData, 500_000, 2, false, 16, 1_000, 12_345),
             DIRECT_FAST_GUARD_MS
@@ -265,6 +268,9 @@ mod tests {
         assert_eq!(post_budget_jitter_ms(TxBand::Local, 18, u32::MAX), slot * 2);
         assert_eq!(post_budget_jitter_ms(TxBand::FloodInteractive, 18, u32::MAX), slot * 6);
         // Slow preset CAD caps at 1500 ms
-        assert_eq!(post_budget_jitter_ms(TxBand::FloodAdvert, 500, u32::MAX), POST_BUDGET_JITTER_CAP_MS);
+        assert_eq!(
+            post_budget_jitter_ms(TxBand::FloodAdvert, 500, u32::MAX),
+            POST_BUDGET_JITTER_CAP_MS
+        );
     }
 }

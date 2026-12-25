@@ -56,10 +56,7 @@ pub fn publish(channel: u8, type_id: u8, raw: i64) -> Result<(), PublishError> {
     })?;
     let changed = TABLE.lock(|table| {
         let mut table = table.borrow_mut();
-        if let Some(entry) = table
-            .iter_mut()
-            .find(|r| r.channel == channel && r.type_id == type_id)
-        {
+        if let Some(entry) = table.iter_mut().find(|r| r.channel == channel && r.type_id == type_id) {
             let changed = *entry != reading;
             *entry = reading;
             return Ok(changed);

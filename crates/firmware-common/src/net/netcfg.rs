@@ -338,7 +338,10 @@ pub fn restore(record: Option<WifiRecord>) {
             record.as_ref().and_then(|r| r.tcp_companion).unwrap_or(false),
             Ordering::Relaxed,
         );
-        let allow = record.as_ref().and_then(|r| r.tcp_allow).and_then(AllowedNet::from_bytes);
+        let allow = record
+            .as_ref()
+            .and_then(|r| r.tcp_allow)
+            .and_then(AllowedNet::from_bytes);
         TCP_ALLOW.lock(|slot| slot.set(allow));
         TCP_CHANGED.signal(());
     }
@@ -867,11 +870,19 @@ mod tests {
             ([192, 168, 1, 0], [255, 255, 255, 0], Ok(())),
             ([192, 168, 1, 0], [255, 0, 255, 0], Err(AllowError::NonContiguous)),
             ([0, 0, 0, 0], [0, 0, 0, 255], Err(AllowError::NonContiguous)),
-            ([192, 168, 1, 7], [255, 255, 255, 0], Err(AllowError::HostBits([192, 168, 1, 0]))),
+            (
+                [192, 168, 1, 7],
+                [255, 255, 255, 0],
+                Err(AllowError::HostBits([192, 168, 1, 0])),
+            ),
             ([10, 0, 0, 5], [255, 0, 0, 0], Err(AllowError::HostBits([10, 0, 0, 0]))),
         ];
         for (addr, mask, want) in parsed {
-            assert_eq!(AllowedNet::parse(addr, mask).map(|_| ()), want, "parse {addr:?} {mask:?}");
+            assert_eq!(
+                AllowedNet::parse(addr, mask).map(|_| ()),
+                want,
+                "parse {addr:?} {mask:?}"
+            );
         }
 
         // (address, mask, remote, admitted)
@@ -918,7 +929,7 @@ mod tests {
                 enabled: None,
                 tcp_companion: Some(true),
                 tcp_allow: field,
-            wifi_time: None,
+                wifi_time: None,
             }));
             assert_eq!(tcp_allow(), want, "restored from {field:?}");
         }

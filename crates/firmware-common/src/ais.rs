@@ -323,12 +323,7 @@ impl BaseStation {
         if civil_from_days(days) != (y, m, d) {
             return None;
         }
-        Some(
-            days * 86_400
-                + i64::from(self.hour) * 3_600
-                + i64::from(self.minute) * 60
-                + i64::from(self.second),
-        )
+        Some(days * 86_400 + i64::from(self.hour) * 3_600 + i64::from(self.minute) * 60 + i64::from(self.second))
     }
 
     /// Slot number of this transmission in the UTC minute, sent in the sub message for slot timeouts 2, 4 and 6
@@ -399,7 +394,12 @@ mod tests {
             air.push(level);
         }
         air.chunks(8)
-            .map(|chunk| chunk.iter().enumerate().fold(0u8, |acc, (k, &b)| acc | u8::from(b) << (7 - k)))
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0u8, |acc, (k, &b)| acc | u8::from(b) << (7 - k))
+            })
             .collect()
     }
 
@@ -422,7 +422,12 @@ mod tests {
         let mut body = logical.clone();
         body.extend(fcs(&logical));
         let raw = on_air(&body, false);
-        let air = AirBits { sync: 0, sync_bits: 0, raw: &raw, lsb_first: false };
+        let air = AirBits {
+            sync: 0,
+            sync_bits: 0,
+            raw: &raw,
+            lsb_first: false,
+        };
         let frame = decode(&air).ok().expect("valid frame");
         assert_eq!(frame.bytes(), &logical[..]);
         assert_eq!(frame.message_type(), 1);
@@ -437,7 +442,12 @@ mod tests {
         assert_eq!(position.heading, Some(181));
 
         let raw = on_air(&[], true);
-        let air = AirBits { sync: 0, sync_bits: 0, raw: &raw, lsb_first: false };
+        let air = AirBits {
+            sync: 0,
+            sync_bits: 0,
+            raw: &raw,
+            lsb_first: false,
+        };
         assert!(matches!(decode(&air), Err(Stage::Abort { .. })));
     }
 }

@@ -158,7 +158,10 @@ fn raise_prompt(rule: TzRule, from: OfferFrom) {
 /// Offer the Time Zone element of the beacon that set the clock.
 /// A beacon is not authenticated, so its rule is applied only after the user confirms it.
 pub fn offer_from_beacon(rule: TzRule, ssid: &[u8]) {
-    raise_prompt(rule, OfferFrom::Beacon(heapless::Vec::from_slice(ssid).unwrap_or_default()));
+    raise_prompt(
+        rule,
+        OfferFrom::Beacon(heapless::Vec::from_slice(ssid).unwrap_or_default()),
+    );
 }
 
 /// Take the pending timezone prompt if the node's timezone is still unset.

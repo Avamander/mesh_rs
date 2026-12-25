@@ -167,7 +167,10 @@ pub enum Ocp {
 pub enum Oscillator {
     Tcxo,
     /// A crystal with the foot capacitor trims on XTA and XTB, 11.3 pF plus 0.47 pF per step
-    Crystal { xta: u8, xtb: u8 },
+    Crystal {
+        xta: u8,
+        xtb: u8,
+    },
 }
 
 impl Oscillator {
@@ -283,7 +286,11 @@ fn lr_reset(value: u8) -> Option<ResetSource> {
 /// Decodes the LR11xx `Stat1` (command status bits 3:1) and `Stat2` (reset source bits 7:4, chip mode bits 3:1)
 #[must_use]
 pub fn decode_lr11xx_status(stat1: u8, stat2: u8) -> (ChipMode, CmdStatus, Option<ResetSource>) {
-    (lr_mode((stat2 >> 1) & 0x7), lr_cmd((stat1 >> 1) & 0x7), lr_reset(stat2 >> 4))
+    (
+        lr_mode((stat2 >> 1) & 0x7),
+        lr_cmd((stat1 >> 1) & 0x7),
+        lr_reset(stat2 >> 4),
+    )
 }
 
 /// Decodes the LR20xx 16-bit `Stat`: command status bits 11:9, reset source bits 7:4, chip mode bits 2:0.

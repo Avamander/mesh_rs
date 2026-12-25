@@ -7,6 +7,7 @@
 //! The carrier-sense reader reads RSSI through the driver, because a `GetRssiInst` reply is valid only after BUSY goes
 //! low.
 
+use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, Tcxo, ops};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Delay;
@@ -15,7 +16,6 @@ use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
 use lora_phy::LoRa;
 use lora_phy::mod_params::RadioError;
-use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, Tcxo, ops};
 use mesh_core::RadioConfig;
 
 use crate::BoardConfig;
@@ -67,7 +67,10 @@ pub async fn hard_reset<O: OutputPin, B: InputPin>(reset: &mut O, busy: &mut B) 
 /// `reset` is left driven high, and a dropped `Output` releases the line, so the board stores it in a static.
 /// The TCXO start-up allowance is `cfg.sniff_wake_us`, so the chip and the sniff plan use one wake time.
 /// Returns the chip version for the boot log.
-#[allow(clippy::too_many_arguments, reason = "the board's lines, front end and radio settings")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the board's lines, front end and radio settings"
+)]
 pub async fn build<S, O, B, I>(
     spi: &'static Mutex<CriticalSectionRawMutex, S>,
     reset: &mut O,
@@ -110,7 +113,10 @@ where
 }
 
 /// Configure the opened chip and build the scheduler state
-#[allow(clippy::too_many_arguments, reason = "the board's lines, front end and radio settings")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the board's lines, front end and radio settings"
+)]
 async fn finish<S, B, I>(
     dev: Lr11xx<RadioSpi<S>, B>,
     irq: I,
@@ -160,7 +166,10 @@ pub enum Bringup<S: SpiDevice + 'static, B: InputPin + Wait, I: Wait> {
 /// retained service request is set or the chip is in the bootloader.
 /// Takes the service request, so call it once per boot after [`crate::lora::radio_service::install`].
 #[cfg(feature = "radio-update")]
-#[allow(clippy::too_many_arguments, reason = "the board's lines, front end and radio settings")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the board's lines, front end and radio settings"
+)]
 pub async fn build_or_service<S, O, B, I>(
     spi: &'static Mutex<CriticalSectionRawMutex, S>,
     reset: &mut O,

@@ -133,7 +133,11 @@ fn polar_encode(payload: &[u8], e: usize) -> Vec<u8> {
     let k = payload.len() + 24;
     let ceil_log2 = |v: usize| v.next_power_of_two().trailing_zeros() as usize;
     let log_e = ceil_log2(e);
-    let n1 = if 8 * e <= 9 << (log_e - 1) && 16 * k < 9 * e { log_e - 1 } else { log_e };
+    let n1 = if 8 * e <= 9 << (log_e - 1) && 16 * k < 9 * e {
+        log_e - 1
+    } else {
+        log_e
+    };
     let n = 1 << n1.min(ceil_log2(8 * k)).min(9).max(5);
     let subblock = |out: usize| usize::from(SUBBLOCK_INTERLEAVER[out / (n / 32)]) * (n / 32) + out % (n / 32);
     let puncture = 16 * k <= 7 * e;
@@ -145,19 +149,33 @@ fn polar_encode(payload: &[u8], e: usize) -> Vec<u8> {
             }
         }
         if puncture {
-            let low = if 4 * e >= 3 * n { (3 * n - 2 * e).div_ceil(4) } else { (9 * n - 4 * e).div_ceil(16) };
+            let low = if 4 * e >= 3 * n {
+                (3 * n - 2 * e).div_ceil(4)
+            } else {
+                (9 * n - 4 * e).div_ceil(16)
+            };
             excluded[..low].fill(true);
         }
     }
     let mut frozen = vec![true; n];
-    for &i in RELIABILITY.iter().rev().filter(|&&i| usize::from(i) < n && !excluded[usize::from(i)]).take(k) {
+    for &i in RELIABILITY
+        .iter()
+        .rev()
+        .filter(|&&i| usize::from(i) < n && !excluded[usize::from(i)])
+        .take(k)
+    {
         frozen[usize::from(i)] = false;
     }
     let offset = INPUT_INTERLEAVER.len() - k;
-    let interleaver = INPUT_INTERLEAVER.iter().filter_map(|&v| usize::from(v).checked_sub(offset));
+    let interleaver = INPUT_INTERLEAVER
+        .iter()
+        .filter_map(|&v| usize::from(v).checked_sub(offset));
     let c = with_crc(payload, CRC24C, 24, 24);
     let mut interleaved = interleaver.map(|i| c[i]);
-    let mut x: Vec<u8> = frozen.iter().map(|&f| if f { 0 } else { interleaved.next().unwrap_or(0) }).collect();
+    let mut x: Vec<u8> = frozen
+        .iter()
+        .map(|&f| if f { 0 } else { interleaved.next().unwrap_or(0) })
+        .collect();
     let mut half = 1;
     while half < n {
         for i in (0..n).filter(|i| i & half == 0) {
@@ -183,7 +201,9 @@ fn polar_encode(payload: &[u8], e: usize) -> Vec<u8> {
 /// rate matched to `e_len` bits for redundancy version `rv` and QPSK (38.212 5.3.2, 5.4.2).
 fn ldpc_encode(payload: &[u8], z: usize, rv: u8, e_len: usize) -> Vec<u8> {
     let b = payload.len() + 16;
-    let set = [2usize, 3, 5, 7, 9, 11, 13, 15].iter().position(|&a| (z / a).is_power_of_two() && z % a == 0);
+    let set = [2usize, 3, 5, 7, 9, 11, 13, 15]
+        .iter()
+        .position(|&a| (z / a).is_power_of_two() && z % a == 0);
     let set = set.unwrap_or(0);
     let (columns, rows, k) = (52 * z, 42 * z, 10 * z);
     let words = columns.div_ceil(64);
@@ -204,7 +224,9 @@ fn ldpc_encode(payload: &[u8], z: usize, rv: u8, e_len: usize) -> Vec<u8> {
     let mut system: Vec<(Vec<u64>, u8)> = h
         .into_iter()
         .map(|row| {
-            let rhs = (0..k).filter(|&column| bit(&row, column)).fold(0, |acc, column| acc ^ c[column]);
+            let rhs = (0..k)
+                .filter(|&column| bit(&row, column))
+                .fold(0, |acc, column| acc ^ c[column]);
             (row, rhs)
         })
         .collect();
@@ -244,12 +266,24 @@ fn ldpc_encode(payload: &[u8], z: usize, rv: u8, e_len: usize) -> Vec<u8> {
 
 enum Code {
     /// Tail-biting convolutional code of `bits` bits
-    Viterbi { bits: usize },
-    Turbo { tbs: usize, rv: u8, e: usize },
+    Viterbi {
+        bits: usize,
+    },
+    Turbo {
+        tbs: usize,
+        rv: u8,
+        e: usize,
+    },
     /// Polar code of `a` payload bits and CRC24C rate matched to `e` bits
-    Polar { a: usize, e: usize },
+    Polar {
+        a: usize,
+        e: usize,
+    },
     /// LDPC base graph 2 of `tbs` payload bits and CRC16 rate matched to `e` bits
-    Ldpc { tbs: usize, e: usize },
+    Ldpc {
+        tbs: usize,
+        e: usize,
+    },
 }
 
 /// Encode a random payload with the reference encoder of `code`, invert `flips` code bits and
@@ -290,7 +324,9 @@ fn round_trip(code: &Code, flips: usize, seed: u64) -> bool {
                 return false;
             };
             ldpc.dematch(&llr, 2, 0, &mut input)
-                && ldpc.decode(&input, CRC16, 16).is_some_and(|bits| bits[..tbs] == payload[..])
+                && ldpc
+                    .decode(&input, CRC16, 16)
+                    .is_some_and(|bits| bits[..tbs] == payload[..])
         }
     }
 }
@@ -302,9 +338,30 @@ fn decoders_correct_inverted_code_bits() {
         (Code::Viterbi { bits: 40 }, 6),
         (Code::Viterbi { bits: 27 }, 4),
         (Code::Turbo { tbs: 16, rv: 0, e: 400 }, 40),
-        (Code::Turbo { tbs: 1032, rv: 0, e: 3000 }, 150),
-        (Code::Turbo { tbs: 488, rv: 2, e: 2000 }, 120),
-        (Code::Turbo { tbs: 2216, rv: 1, e: 5000 }, 180),
+        (
+            Code::Turbo {
+                tbs: 1032,
+                rv: 0,
+                e: 3000,
+            },
+            150,
+        ),
+        (
+            Code::Turbo {
+                tbs: 488,
+                rv: 2,
+                e: 2000,
+            },
+            120,
+        ),
+        (
+            Code::Turbo {
+                tbs: 2216,
+                rv: 1,
+                e: 5000,
+            },
+            180,
+        ),
         (Code::Polar { a: 32, e: 864 }, 80),
         (Code::Polar { a: 39, e: 432 }, 35),
         (Code::Polar { a: 39, e: 216 }, 9),
@@ -327,7 +384,15 @@ fn part(code: &Code, payload: &[u8], rv: u8, received: core::ops::Range<usize>) 
         _ => None,
     };
     let bits = bits.unwrap_or_default();
-    (0..bits.len()).map(|i| if received.contains(&i) { 1.0 - 2.0 * f32::from(bits[i]) } else { 0.0 }).collect()
+    (0..bits.len())
+        .map(|i| {
+            if received.contains(&i) {
+                1.0 - 2.0 * f32::from(bits[i])
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// Payload decoded from the sum of `first` under redundancy version 0 and of `second`.
@@ -363,9 +428,30 @@ fn halves_of_two_transmissions_decode_only_summed() {
     // Each half holds fewer soft bits than the block has payload bits.
     // The second half is of a later transmission under the listed redundancy version.
     let table = [
-        (Code::Turbo { tbs: 1032, rv: 0, e: 1800 }, 0),
-        (Code::Turbo { tbs: 1032, rv: 0, e: 1800 }, 2),
-        (Code::Turbo { tbs: 488, rv: 0, e: 1000 }, 3),
+        (
+            Code::Turbo {
+                tbs: 1032,
+                rv: 0,
+                e: 1800,
+            },
+            0,
+        ),
+        (
+            Code::Turbo {
+                tbs: 1032,
+                rv: 0,
+                e: 1800,
+            },
+            2,
+        ),
+        (
+            Code::Turbo {
+                tbs: 488,
+                rv: 0,
+                e: 1000,
+            },
+            3,
+        ),
         (Code::Ldpc { tbs: 176, e: 360 }, 0),
         (Code::Ldpc { tbs: 176, e: 360 }, 1),
         (Code::Ldpc { tbs: 176, e: 360 }, 2),
@@ -385,7 +471,11 @@ fn halves_of_two_transmissions_decode_only_summed() {
         assert_eq!(summed(code, &first, Some((&second, *rv))), Some(payload), "row {row}");
         // A second half of another transport block fails the CRC of the sum
         let foreign = part(code, &other, *rv, e / 2..e);
-        assert_eq!(summed(code, &first, Some((&foreign, *rv))), None, "row {row} other block");
+        assert_eq!(
+            summed(code, &first, Some((&foreign, *rv))),
+            None,
+            "row {row} other block"
+        );
     }
 }
 
@@ -419,9 +509,24 @@ fn lte_si_window_occasions() {
 
 #[test]
 fn nr_si_window_occasions() {
-    let type0 = nr::SiSearch { period: 20, offset: 2, duration: 2, symbol: 0 };
-    let every = nr::SiSearch { period: 1, offset: 0, duration: 1, symbol: 0 };
-    let fifth = nr::SiSearch { period: 5, offset: 2, duration: 1, symbol: 0 };
+    let type0 = nr::SiSearch {
+        period: 20,
+        offset: 2,
+        duration: 2,
+        symbol: 0,
+    };
+    let every = nr::SiSearch {
+        period: 1,
+        offset: 0,
+        duration: 1,
+        symbol: 0,
+    };
+    let fifth = nr::SiSearch {
+        period: 5,
+        offset: 2,
+        duration: 1,
+        symbol: 0,
+    };
     // SI message index, window in slots, period in frames, search space, frame of the window, its SFN and the
     // pass, then the window's first frame, first slot and frame count, and the captured slot.
     let table = [
@@ -450,25 +555,49 @@ fn nr_si_window_occasions() {
 #[test]
 fn scan_bands_follow_the_preset() {
     let covered = |bands: &[scan::Band], band: &scan::Band| {
-        bands.iter().any(|kept| {
-            kept.system == band.system && kept.low_khz <= band.low_khz && band.high_khz <= kept.high_khz
-        })
+        bands
+            .iter()
+            .any(|kept| kept.system == band.system && kept.low_khz <= band.low_khz && band.high_khz <= kept.high_khz)
     };
     let union = scan::bands(None);
     // A full list would have dropped a band
     assert!(union.len() < scan::SCAN_BANDS, "union of {} bands", union.len());
     for (i, band) in union.iter().enumerate() {
-        let others: Vec<scan::Band> = union.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, b)| *b).collect();
-        assert!(!covered(&others, band), "union band {} lies inside another band", band.number);
+        let others: Vec<scan::Band> = union
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .map(|(_, b)| *b)
+            .collect();
+        assert!(
+            !covered(&others, band),
+            "union band {} lies inside another band",
+            band.number
+        );
     }
     for preset in scan::PRESETS {
         let narrowed = scan::bands(Some(preset));
         for band in preset.bands {
-            assert!(covered(&union, band), "{} band {} outside the union", preset.name, band.number);
-            assert!(covered(&narrowed, band), "{} band {} not scanned", preset.name, band.number);
+            assert!(
+                covered(&union, band),
+                "{} band {} outside the union",
+                preset.name,
+                band.number
+            );
+            assert!(
+                covered(&narrowed, band),
+                "{} band {} not scanned",
+                preset.name,
+                band.number
+            );
         }
         for band in &narrowed {
-            assert!(preset.bands.contains(band), "{} scans band {} of another preset", preset.name, band.number);
+            assert!(
+                preset.bands.contains(band),
+                "{} scans band {} of another preset",
+                preset.name,
+                band.number
+            );
         }
     }
 }

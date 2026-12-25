@@ -9,7 +9,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::Instant;
 use mesh_core::proto::meshcore::TimeTier;
 use mesh_core::proto::meshcore::reader::Reader;
-use portable_atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// Notifies checkpoint writers whenever the clock changes
 static CLOCK_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -183,7 +183,10 @@ impl ClockSource {
     /// [`Ambient`](ClockSource::Ambient) source only through [`offer_ambient_to_rtc`].
     #[must_use]
     pub fn is_synced(self) -> bool {
-        matches!(self, ClockSource::Manual | ClockSource::App | ClockSource::Network | ClockSource::Gnss)
+        matches!(
+            self,
+            ClockSource::Manual | ClockSource::App | ClockSource::Network | ClockSource::Gnss
+        )
     }
 
     /// Wire tier reported in a time reply for this source
@@ -1018,14 +1021,19 @@ impl Estimator {
                     u64::from(sigma_ppb) * u64::from(sigma_ppb),
                 );
                 let var_sum = held_var + new_var;
-                let weighted =
-                    i64::from(held.rate_ppb) * signed(new_var) + i64::from(rate.rate_ppb) * signed(held_var);
+                let weighted = i64::from(held.rate_ppb) * signed(new_var) + i64::from(rate.rate_ppb) * signed(held_var);
                 let combined_sigma =
                     u64::from(held.sigma_ppb) * u64::from(sigma_ppb) / mesh_core::math::isqrt(var_sum).max(1);
                 (
                     i32::try_from(weighted / signed(var_sum)).unwrap_or(rate.rate_ppb),
-                    u32::try_from(combined_sigma).unwrap_or(sigma_ppb).max(RATE_SIGMA_FLOOR_PPB),
-                    if sigma_ppb < held.sigma_ppb { reference } else { held.reference },
+                    u32::try_from(combined_sigma)
+                        .unwrap_or(sigma_ppb)
+                        .max(RATE_SIGMA_FLOOR_PPB),
+                    if sigma_ppb < held.sigma_ppb {
+                        reference
+                    } else {
+                        held.reference
+                    },
                 )
             }
             _ => (rate.rate_ppb, sigma_ppb, reference),
@@ -1111,7 +1119,8 @@ impl Estimator {
         let newer = match self.learned {
             None => true,
             Some(Learned {
-                at: LearnedAt::Unix(at), ..
+                at: LearnedAt::Unix(at),
+                ..
             }) => stored.learned_unix > at,
             Some(_) => false,
         };
@@ -1173,10 +1182,7 @@ impl State {
     /// steps the clock.
     /// Below the threshold the clock slews to the offer only when the offer's sigma is below the clock's phase
     /// uncertainty, so a whole-second time does not move a clock that a sub-second reference set.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the decision reads every input of a claim"
-    )]
+    #[allow(clippy::too_many_arguments, reason = "the decision reads every input of a claim")]
     fn offer(
         &mut self,
         uptime_us: u64,
@@ -1540,10 +1546,17 @@ mod tests {
         let at_second = at_first + 1_000 * US_PER_SEC - 20_000 + 150_000;
         assert_eq!(clock.now_us(second_us), at_second);
         clock.set_rate(second_us, -50_000, 100);
-        assert_eq!(clock.now_us(second_us), at_second, "reading across the second rate change");
+        assert_eq!(
+            clock.now_us(second_us),
+            at_second,
+            "reading across the second rate change"
+        );
 
         let span_us = 10 * 365 * 86_400 * US_PER_SEC;
-        assert_eq!(clock.now_us(second_us + span_us), at_second + span_us + span_us / 20_000);
+        assert_eq!(
+            clock.now_us(second_us + span_us),
+            at_second + span_us + span_us / 20_000
+        );
     }
 
     /// An App time read `reference_secs` after the first, on a timebase 20 ppm fast

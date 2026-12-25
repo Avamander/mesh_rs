@@ -19,12 +19,7 @@ pub trait RadioHooks {
     /// Called with the chip and its RSSI and frequency error sources at the start of each pass on the radio of record,
     /// where the RSSI source can read.
     /// Returns whether it used the chip, and the loop then serves no mesh traffic on that pass.
-    async fn sweep<RK, DLY, RS, FE>(
-        &mut self,
-        _lora: &mut LoRa<RK, DLY>,
-        _rssi: &mut RS,
-        _freq_error: &mut FE,
-    ) -> bool
+    async fn sweep<RK, DLY, RS, FE>(&mut self, _lora: &mut LoRa<RK, DLY>, _rssi: &mut RS, _freq_error: &mut FE) -> bool
     where
         RK: RadioKind,
         DLY: DelayNs,

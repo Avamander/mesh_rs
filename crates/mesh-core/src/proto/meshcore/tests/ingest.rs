@@ -178,7 +178,10 @@ fn path_return_command_goes_direct_over_the_out_path_or_fails_without_a_frame() 
                 Action::Deliver(_) => None,
             })
             .collect();
-        assert!(frames.iter().all(|frame| !frame.route.is_flood()), "{label}: a frame was flooded");
+        assert!(
+            frames.iter().all(|frame| !frame.route.is_flood()),
+            "{label}: a frame was flooded"
+        );
         let events = delivered(&out);
         assert_eq!(events.len(), 1, "{label}: {events:?}");
         if let Some(reason) = failure {
@@ -190,7 +193,15 @@ fn path_return_command_goes_direct_over_the_out_path_or_fails_without_a_frame() 
             continue;
         }
         assert!(
-            matches!(events[0], Event::Sent { is_flood: false, token: Some(77), crc: None, .. }),
+            matches!(
+                events[0],
+                Event::Sent {
+                    is_flood: false,
+                    token: Some(77),
+                    crc: None,
+                    ..
+                }
+            ),
             "{label}: {events:?}"
         );
         let Ok([mut frame]) = <[Frame; 1]>::try_from(frames) else {
@@ -204,7 +215,11 @@ fn path_return_command_goes_direct_over_the_out_path_or_fails_without_a_frame() 
         frame.path = Path::empty(frame.path.hash_size()).unwrap();
         let mut got = Vec::new();
         b.ingest_first(frame, None, &mut b_st, 40, &mut got);
-        assert_eq!(b_st.contact(&alice.public_key()).unwrap().out_path, Some(return_path), "{label}");
+        assert_eq!(
+            b_st.contact(&alice.public_key()).unwrap().out_path,
+            Some(return_path),
+            "{label}"
+        );
     }
 }
 

@@ -585,10 +585,7 @@ mod tests {
 
         let boot = provision(&mut flash, 0, 128, &cfg(), |seed| *seed = [4u8; 32]);
 
-        assert_eq!(
-            boot.node.public(),
-            NodeIdentity::Unavailable(IdentityFault::NotSaved)
-        );
+        assert_eq!(boot.node.public(), NodeIdentity::Unavailable(IdentityFault::NotSaved));
     }
 
     /// A stored identity is loaded rather than re-derived, and the two boot draws happen anyway:

@@ -618,7 +618,10 @@ fn qos_advert_ceiling_sheds_while_direct_passes() {
             relayed_advs += 1;
         }
     }
-    assert!(relayed_advs > 0 && relayed_advs < 8, "advert burst partially shed: {relayed_advs}");
+    assert!(
+        relayed_advs > 0 && relayed_advs < 8,
+        "advert burst partially shed: {relayed_advs}"
+    );
     assert!(eng.protocol().qos().stats(mesh_qos::QosClass::FloodAdvert).shed_ceil > 0);
 
     // A direct data frame routed through this repeater still passes
@@ -661,10 +664,10 @@ fn qos_advert_ceiling_sheds_while_direct_passes() {
         },
         &mut out,
     );
-    assert!(out.iter().any(|o| matches!(
-        o,
-        Output::Deliver(Event::SettingChanged(NodeSetting::QosOverrides(_)))
-    )));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Deliver(Event::SettingChanged(NodeSetting::QosOverrides(_)))))
+    );
     assert!(
         out.iter()
             .any(|o| matches!(o, Output::Deliver(Event::QosRadioChanged(_))))

@@ -12,8 +12,8 @@ pub mod nr_dl;
 pub mod nr_rrc;
 mod pbch;
 pub mod polar;
-mod resample;
 pub mod request;
+mod resample;
 pub mod rrc;
 mod sync;
 pub mod turbo;
@@ -100,10 +100,7 @@ impl Sub for Cplx {
 impl Mul for Cplx {
     type Output = Self;
     fn mul(self, rhs: Self) -> Self {
-        Self::new(
-            self.re * rhs.re - self.im * rhs.im,
-            self.re * rhs.im + self.im * rhs.re,
-        )
+        Self::new(self.re * rhs.re - self.im * rhs.im, self.re * rhs.im + self.im * rhs.re)
     }
 }
 

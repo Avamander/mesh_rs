@@ -56,7 +56,11 @@ fn parse_index(input: syn::parse::ParseStream<'_>) -> Result<u32> {
 }
 
 fn parse_spec(attrs: &[Attribute]) -> Result<Spec> {
-    let mut spec = Spec { index: None, wire: Wire::Plain, absent_default: false };
+    let mut spec = Spec {
+        index: None,
+        wire: Wire::Plain,
+        absent_default: false,
+    };
     for attr in attrs {
         if attr.path().is_ident("n") || attr.path().is_ident("b") {
             spec.index = Some(attr.parse_args::<LitInt>()?.base10_parse()?);
@@ -66,12 +70,18 @@ fn parse_spec(attrs: &[Attribute]) -> Result<Spec> {
                     spec.index = Some(parse_index(meta.input)?);
                 } else if meta.path.is_ident("with") {
                     let with: LitStr = meta.value()?.parse()?;
-                    spec.wire = if with.value() == "minicbor::bytes" { Wire::Bytes } else { Wire::With(with.parse()?) };
+                    spec.wire = if with.value() == "minicbor::bytes" {
+                        Wire::Bytes
+                    } else {
+                        Wire::With(with.parse()?)
+                    };
                 } else if meta.path.is_ident("skip_if") {
                     let _: LitStr = meta.value()?.parse()?;
                     spec.absent_default = true;
                 } else {
-                    return Err(meta.error("RecordDecode does not support this cbor attribute, use `with = \"module\"`"));
+                    return Err(
+                        meta.error("RecordDecode does not support this cbor attribute, use `with = \"module\"`")
+                    );
                 }
                 Ok(())
             })?;
@@ -81,7 +91,10 @@ fn parse_spec(attrs: &[Attribute]) -> Result<Spec> {
 }
 
 fn parse_container(attrs: &[Attribute]) -> Result<Container> {
-    let mut container = Container { index_only: false, inline_never: false };
+    let mut container = Container {
+        index_only: false,
+        inline_never: false,
+    };
     for attr in attrs {
         if attr.path().is_ident("cbor") {
             attr.parse_nested_meta(|meta| {
@@ -113,7 +126,9 @@ fn option_inner(ty: &Type) -> Option<&Type> {
     if last.ident != "Option" {
         return None;
     }
-    let PathArguments::AngleBracketed(args) = &last.arguments else { return None };
+    let PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
     match args.args.first()? {
         GenericArgument::Type(inner) if args.args.len() == 1 => Some(inner),
         _ => None,
@@ -126,13 +141,19 @@ fn read_expr(spec: &Spec, ty: &Type, arr: &Ident) -> Result<TokenStream2> {
     if spec.absent_default {
         return match spec.wire {
             Wire::Plain => Ok(quote!(<#ty as #cbor::Field>::opt(&mut #arr)?.unwrap_or_default())),
-            _ => Err(Error::new(ty.span(), "RecordDecode supports `skip_if` only on fields without `with`")),
+            _ => Err(Error::new(
+                ty.span(),
+                "RecordDecode supports `skip_if` only on fields without `with`",
+            )),
         };
     }
     match &spec.wire {
         Wire::With(module) => {
             if option_inner(ty).is_some() {
-                return Err(Error::new(ty.span(), "RecordDecode supports `with = \"module\"` only on required fields"));
+                return Err(Error::new(
+                    ty.span(),
+                    "RecordDecode supports `with = \"module\"` only on required fields",
+                ));
             }
             Ok(quote!({
                 #arr.req_present()?;
@@ -161,7 +182,10 @@ fn field_reads(fields: &Fields, ctor: TokenStream2, arr: &Ident) -> Result<(Toke
             return Err(Error::new(field.span(), "RecordDecode field needs `#[n(k)]`"));
         };
         if index < expected {
-            return Err(Error::new(field.span(), "RecordDecode field indices must increase in declaration order"));
+            return Err(Error::new(
+                field.span(),
+                "RecordDecode field indices must increase in declaration order",
+            ));
         }
         // Retired indices are read and dropped
         for _ in expected..index {
@@ -180,7 +204,10 @@ fn field_reads(fields: &Fields, ctor: TokenStream2, arr: &Ident) -> Result<(Toke
 
 fn expand(input: &DeriveInput) -> Result<TokenStream2> {
     if !input.generics.params.is_empty() {
-        return Err(Error::new(input.generics.span(), "RecordDecode does not support generic records"));
+        return Err(Error::new(
+            input.generics.span(),
+            "RecordDecode does not support generic records",
+        ));
     }
     let container = parse_container(&input.attrs)?;
     let name = &input.ident;
@@ -204,7 +231,11 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
         Data::Enum(data) => (payload_enum(data)?, field_impl(name)),
         Data::Union(_) => return Err(Error::new(name.span(), "RecordDecode does not support unions")),
     };
-    let inline = if container.inline_never { quote!(#[inline(never)]) } else { quote!() };
+    let inline = if container.inline_never {
+        quote!(#[inline(never)])
+    } else {
+        quote!()
+    };
     Ok(quote! {
         impl<'__b, __C> #cbor::minicbor::Decode<'__b, __C> for #name {
             #inline
@@ -302,7 +333,12 @@ fn payload_enum(data: &syn::DataEnum) -> Result<TokenStream2> {
                     group.tags.push(tag);
                     group.ctors.push(ctor);
                 }
-                None => groups.push(Group { key, read, tags: vec![tag], ctors: vec![ctor] }),
+                None => groups.push(Group {
+                    key,
+                    read,
+                    tags: vec![tag],
+                    ctors: vec![ctor],
+                }),
             }
             continue;
         }
@@ -347,7 +383,9 @@ fn payload_enum(data: &syn::DataEnum) -> Result<TokenStream2> {
 fn single_field(variant: &syn::Variant) -> Result<Option<(String, TokenStream2, TokenStream2)>> {
     let cbor = cbor_path();
     let mut fields = variant.fields.iter();
-    let (Some(field), None) = (fields.next(), fields.next()) else { return Ok(None) };
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return Ok(None);
+    };
     let spec = parse_spec(&field.attrs)?;
     if spec.index != Some(0) || spec.absent_default {
         return Ok(None);

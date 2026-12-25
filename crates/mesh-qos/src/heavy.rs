@@ -327,7 +327,10 @@ mod tests {
                 flagged = true;
             }
         }
-        assert!(flagged, "dominant 5:1 flow against an active peer must trigger fairness");
+        assert!(
+            flagged,
+            "dominant 5:1 flow against an active peer must trigger fairness"
+        );
     }
 
     #[test]

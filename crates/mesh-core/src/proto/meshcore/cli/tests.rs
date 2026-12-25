@@ -102,10 +102,7 @@ fn parse_table() {
             }
         ),
         // A value past one byte, odd-length hex and a missing role all fail
-        (
-            setperm_over_byte.as_str(),
-            AdminCommand::Rejected("Error: bad params")
-        ),
+        (setperm_over_byte.as_str(), AdminCommand::Rejected("Error: bad params")),
         ("setperm abc 2", AdminCommand::Rejected(BAD_PUBKEY)),
         (setperm_no_role.as_str(), AdminCommand::Rejected("Error: bad params")),
         ("frobnicate", AdminCommand::Unknown),

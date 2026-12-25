@@ -147,7 +147,7 @@ mod async_tests {
 
     impl MultiwriteNorFlash for MockFlash {}
 
-    use super::{Health, SECTOR, SECTORS, SECTOR_ERASE_US, async_erase_clock, block_on, fake_clock};
+    use super::{Health, SECTOR, SECTOR_ERASE_US, SECTORS, async_erase_clock, block_on, fake_clock};
 
     /// A count of erase calls is not a count of sectors: one call can clear a whole partition
     #[test]
