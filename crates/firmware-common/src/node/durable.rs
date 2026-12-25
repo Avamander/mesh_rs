@@ -18,7 +18,7 @@ use mesh_core::records::{acl_fingerprint, acl_record, dedup_record, dedup_seen, 
 use portable_atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::engine::{ClockSource, clock_source, seeded_wall_clock_unix};
-use crate::flash_store::{StorageWrite, persist, store_mounted};
+use crate::flash_store::{StorageWrite, persist, store_mounted, try_persist};
 use crate::records::{AclRecord, DedupRecord, RECORD_VERSION, StatsRecord};
 
 /// Longest interval between writes of the lifetime totals, so a power loss without warning loses at most this much
@@ -124,8 +124,9 @@ fn file_stats() {
     if FILED.lock(Cell::get) == Some(now) {
         return;
     }
-    FILED.lock(|cell| cell.set(Some(now)));
-    persist(StorageWrite::Stats(now));
+    if try_persist(StorageWrite::Stats(now)) {
+        FILED.lock(|cell| cell.set(Some(now)));
+    }
 }
 
 /// Record what the boot restore seated, so the first step after it files nothing.
@@ -141,10 +142,12 @@ fn file_acl(acl: &[AclEntry]) {
         return;
     }
     let fp = acl_fingerprint(acl);
-    if ACL_FP.swap(fp, Ordering::Relaxed) == fp {
+    if ACL_FP.load(Ordering::Relaxed) == fp {
         return;
     }
-    persist(StorageWrite::Acl(Box::new(acl_record(acl))));
+    if try_persist(StorageWrite::Acl(Box::new(acl_record(acl)))) {
+        ACL_FP.store(fp, Ordering::Relaxed);
+    }
 }
 
 /// Seat the permission table a stored record holds, and mark the result as filed
