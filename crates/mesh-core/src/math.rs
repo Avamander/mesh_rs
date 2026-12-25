@@ -24,6 +24,30 @@ pub fn isqrt(n: u64) -> u64 {
     root
 }
 
+/// Return the quotient `a / b` rounded toward zero for a non-zero `b`.
+/// On 32-bit targets, the compiler inlines each `i128` division as roughly 1 KB of code.
+/// This out-of-line binary long division emits a single copy roughly a quarter as large.
+#[inline(never)]
+#[must_use]
+pub fn div_i128(a: i128, b: i128) -> i128 {
+    let (mut quotient, divisor) = (a.unsigned_abs(), b.unsigned_abs());
+    let mut rem = 0u128;
+    for _ in 0..u128::BITS {
+        rem = rem << 1 | quotient >> 127;
+        quotient <<= 1;
+        if rem >= divisor {
+            rem -= divisor;
+            quotient |= 1;
+        }
+    }
+    let quotient = quotient as i128;
+    if (a < 0) == (b < 0) {
+        quotient
+    } else {
+        quotient.wrapping_neg()
+    }
+}
+
 /// Approximate distance in whole metres between two positions as `(lat, lon)` in 1e-6 degrees.
 /// An equirectangular projection on an R = 6,371,000 m sphere, within ~0.5% of the great-circle distance over
 /// mesh ranges and needing no f64 trig: the M4F has no double FPU, so an f64 haversine pulls in software double

@@ -178,7 +178,7 @@ pub fn parse(sentence: &str) -> Option<(Talker, Sentence)> {
                 quality: parse_u8(field(0))?,
                 sats_used: parse_u8(field(0)).unwrap_or(0),
                 hdop_e2: scaled(field(0), 2).and_then(|v| u16::try_from(v).ok()),
-                altitude_m: scaled(field(0), 0).and_then(|v| i32::try_from(v).ok()),
+                altitude_m: scaled(field(0), 0),
                 lat_e6: coord_e6(lat.0, lat.1),
                 lon_e6: coord_e6(lon.0, lon.1),
             })
@@ -503,47 +503,34 @@ fn parse_u8(s: &str) -> Option<u8> {
 }
 
 /// A decimal string as an integer scaled by `10^decimals`, rounding the digits that do not fit
-fn scaled(s: &str, decimals: u32) -> Option<i64> {
+fn scaled(s: &str, decimals: u32) -> Option<i32> {
     let (negative, digits) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, s),
     };
-    if digits.is_empty() {
-        return None;
-    }
     let (int_part, frac_part) = match digits.split_once('.') {
         // A decimal point needs a digit on each side, so ".5" and "5." are not numbers
-        Some((int, frac)) if int.is_empty() || frac.is_empty() => return None,
+        Some((_, "")) => return None,
         Some(parts) => parts,
         None => (digits, ""),
     };
-
-    let units: i64 = int_part.parse().ok()?;
-
-    // Fraction accumulated separately, then added once: folding it into an already-scaled running
-    // total would scale the integer part twice.
-    let mut fraction: i64 = 0;
-    let mut kept = 0;
-    let mut round_up = false;
-    for c in frac_part.chars() {
-        let digit = i64::from(c.to_digit(10)?);
-        if kept < decimals {
-            fraction = fraction * 10 + digit;
-            kept += 1;
-        } else {
-            // Only the first dropped digit determines the rounding, and the rest cannot change it
-            round_up = digit >= 5;
-            break;
-        }
-    }
-    for _ in kept..decimals {
-        fraction *= 10;
+    if int_part.is_empty() {
+        return None;
     }
 
-    let value = units
-        .checked_mul(10i64.checked_pow(decimals)?)?
-        .checked_add(fraction)?
-        .checked_add(i64::from(round_up))?;
+    let append = |value: i32, digit: u32| value.checked_mul(10)?.checked_add_unsigned(digit);
+    let mut value = 0i32;
+    for c in int_part.chars() {
+        value = append(value, c.to_digit(10)?)?;
+    }
+    let mut frac = frac_part.chars();
+    for _ in 0..decimals {
+        value = append(value, frac.next().map_or(Some(0), |c| c.to_digit(10))?)?;
+    }
+    // Only the first dropped digit determines the rounding, and the rest cannot change it
+    if frac.next().map_or(Some(0), |c| c.to_digit(10))? >= 5 {
+        value = value.checked_add(1)?;
+    }
     Some(if negative { -value } else { value })
 }
 
