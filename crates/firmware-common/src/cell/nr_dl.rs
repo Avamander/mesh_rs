@@ -11,10 +11,9 @@ use super::fec::{CRC16, CRC24C, bits_value, crc};
 use super::fft::Fft;
 use super::gold::Gold;
 use super::ldpc::{Ldpc, LdpcInput};
-use super::nr::rotate;
 use super::nr_rrc::PdschAllocation;
 use super::polar::PolarCode;
-use super::{Cplx, Samples};
+use super::{Cplx, Samples, rotate};
 use crate::platform::bulk::bulk_vec;
 
 /// Symbols of a slot
@@ -247,9 +246,8 @@ impl NrSlot {
         (-turn.arg() * FFT as f32 / (2.0 * PI * 4.0) - ADVANCE as f32) * 16.0e6 / WIDE_RATE_HZ as f32
     }
 
-    /// Channel of a REG bundle of consecutive resource blocks `rbs` on symbol `l` as a function of
-    /// the grid subcarrier.
-    fn bundle_channel(&self, l: usize, rbs: &[usize], reference: &[Cplx]) -> impl Fn(usize) -> Cplx {
+    /// Channel of a REG bundle of consecutive resource blocks `rbs` on symbol `l`
+    fn bundle_channel(&self, l: usize, rbs: &[usize], reference: &[Cplx]) -> ChannelFit {
         let pilots: Vec<(usize, Cplx)> = rbs
             .iter()
             .flat_map(|&rb| (0..3).map(move |kk| (rb, kk)))
@@ -275,13 +273,13 @@ impl NrSlot {
                 rb_list.sort_unstable();
                 let mut soft = Vec::with_capacity(level * 108);
                 for bundle in rb_list.chunks(6) {
-                    let channel = self.bundle_channel(l, bundle, &reference);
+                    let fit = self.bundle_channel(l, bundle, &reference);
                     for &rb in bundle {
-                        for k in 0..RB {
+                        for (k, channel) in fit.block(rb).into_iter().enumerate() {
                             if k % 4 == 1 {
                                 continue;
                             }
-                            let z = self.re(l, rb * RB + k) * channel(rb * RB + k).conj();
+                            let z = self.re(l, rb * RB + k) * channel.conj();
                             soft.push(z.re);
                             soft.push(z.im);
                         }
@@ -336,17 +334,41 @@ fn dmrs_symbols(l0: usize, l_d: usize) -> &'static [usize] {
     }
 }
 
-/// Channel as a function of the subcarrier from estimates at equally spaced pilot subcarriers in
-/// ascending order: their mean with a fitted linear phase.
-fn fit_channel(pilots: &[(usize, Cplx)]) -> impl Fn(usize) -> Cplx + use<> {
+/// Channel over the subcarriers as a mean with a linear phase
+struct ChannelFit {
+    mean: Cplx,
+    /// Phase advance per subcarrier in radians
+    slope: f32,
+    /// Subcarrier where the phase is that of `mean`
+    centre: f32,
+}
+
+impl ChannelFit {
+    fn at(&self, k: usize) -> Cplx {
+        self.mean * Cplx::expj(self.slope * (k as f32 - self.centre))
+    }
+
+    /// Channel of the subcarriers of resource block `rb`
+    fn block(&self, rb: usize) -> [Cplx; RB] {
+        let turn = Cplx::expj(self.slope);
+        let mut value = self.at(rb * RB);
+        [(); RB].map(|()| {
+            let channel = value;
+            value = value * turn;
+            channel
+        })
+    }
+}
+
+/// Channel fitted to estimates at equally spaced pilot subcarriers in ascending order
+fn fit_channel(pilots: &[(usize, Cplx)]) -> ChannelFit {
     let spacing = pilots.get(1).zip(pilots.first()).map_or(1, |(b, a)| b.0 - a.0) as f32;
     let turn = pilots.windows(2).fold(Cplx::default(), |acc, pair| acc + pair[1].1 * pair[0].1.conj());
     let slope = turn.arg() / spacing;
     let count = pilots.len().max(1) as f32;
     let centre = pilots.iter().map(|p| p.0 as f32).sum::<f32>() / count;
     let mean = pilots.iter().fold(Cplx::default(), |acc, &(k, h)| acc + h * Cplx::expj(-slope * (k as f32 - centre)));
-    let mean = mean.scale(1.0 / count);
-    move |k| mean * Cplx::expj(slope * (k as f32 - centre))
+    ChannelFit { mean: mean.scale(1.0 / count), slope, centre }
 }
 
 /// PDSCH of one transport block for SI-RNTI: its resource elements, its code and the soft bits
@@ -504,8 +526,9 @@ impl NrSlot {
             };
             let drift = Cplx::expj(per_symbol * (l as f32 - *dl as f32));
             for &prb in prbs {
-                for k in prb * RB..(prb + 1) * RB {
-                    let z = self.re(l, k) * (channel_at(fits, k) * drift).conj();
+                let channels = fits[prb / 2].as_ref().map_or([Cplx::default(); RB], |fit| fit.block(prb));
+                for (k, channel) in channels.into_iter().enumerate() {
+                    let z = self.re(l, prb * RB + k) * (channel * drift).conj();
                     soft.push(z.re);
                     soft.push(z.im);
                 }
@@ -543,8 +566,8 @@ impl NrSlot {
 }
 
 /// Channel at grid subcarrier `k` from the estimates of the PRB bundles of 2 resource blocks
-fn channel_at(fits: &[Option<impl Fn(usize) -> Cplx>], k: usize) -> Cplx {
-    fits[k / (2 * RB)].as_ref().map_or(Cplx::default(), |fit| fit(k))
+fn channel_at(fits: &[Option<ChannelFit>], k: usize) -> Cplx {
+    fits[k / (2 * RB)].as_ref().map_or(Cplx::default(), |fit| fit.at(k))
 }
 
 /// PRB of `vrb` under the interleaved VRB-to-PRB mapping with bundles of 2 resource blocks over a

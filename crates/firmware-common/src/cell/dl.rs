@@ -14,7 +14,7 @@ use core::f32::consts::{FRAC_1_SQRT_2, PI};
 use super::fec::{CRC16, Viterbi, bits_value, conv_buffer_map, conv_dematch, crc};
 use super::gold::Gold;
 use super::turbo::{CodeBlock, TurboDecoder, TurboInput, turbo_dematch};
-use super::{Cplx, Fft, Samples, unpack};
+use super::{Cplx, Fft, Samples, rotate, unpack};
 use crate::platform::bulk::bulk_vec;
 
 /// Sample rate of the 1024-point grid
@@ -428,9 +428,7 @@ impl Downlink {
                 continue;
             }
             self.present |= 1 << l;
-            for (n, value) in self.buf.iter_mut().enumerate() {
-                *value = *value * Cplx::expj(step * (first + n as isize) as f32);
-            }
+            rotate(&mut self.buf, step, first);
             self.fft.forward(&mut self.buf);
             let row = &mut self.grid[l * self.n_sc..(l + 1) * self.n_sc];
             for (k, value) in row.iter_mut().enumerate() {

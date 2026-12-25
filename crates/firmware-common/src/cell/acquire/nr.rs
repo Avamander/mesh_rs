@@ -7,7 +7,7 @@ use super::super::dl::SI_RNTI;
 use super::super::nr::{self, NrMib, SsbReceiver};
 use super::super::nr_dl::{Dci10, NrSlot, SLOT_SYMBOLS, SibBlock, coreset_zero, search_space_zero};
 use super::super::nr_rrc::{NrSearchSpace, NrSib1, parse_nr_sib1, parse_nr_system_information};
-use super::super::{Cplx, unpack};
+use super::super::{Cplx, rotate, unpack};
 use super::{
     Acquirer, CAPTURE_WORDS, Capture, Micros, Observer, Outcome, PART_WINDOWS, Progress, Stage, System, TIME_WINDOWS,
     TimeBlock, capture,
@@ -171,14 +171,14 @@ pub enum Event<'a> {
 /// Time-domain PSS symbol for `nid2` at 2 MS/s, on subcarriers 56 to 182 of an SSB centred on
 /// subcarrier 120.
 fn pss_symbol(nid2: usize) -> Vec<Cplx> {
-    let d = nr::pss(nid2 as u16);
+    let d = nr::pss(nid2 as u16).map(|value| Cplx::new(f32::from(value), 0.0));
     (0..SYMBOL)
         .map(|i| {
-            let t = i as f32 / 2.0e6;
-            d.iter().enumerate().fold(Cplx::default(), |sum, (n, &value)| {
-                let f = (n as f32 - 64.0) * 15_000.0;
-                sum + Cplx::expj(2.0 * core::f32::consts::PI * f * t).scale(f32::from(value))
-            })
+            let mut subcarriers = d;
+            // Phase advance per subcarrier at sample `i`
+            let step = 2.0 * core::f32::consts::PI * 15_000.0 * i as f32 / 2.0e6;
+            rotate(&mut subcarriers, step, -64);
+            subcarriers.into_iter().fold(Cplx::default(), |sum, value| sum + value)
         })
         .collect()
 }
@@ -258,7 +258,8 @@ impl PssSearch {
             let cfo = base_cfo + step;
             let w = -2.0 * core::f32::consts::PI * cfo / 2.0e6;
             self.rotated.clear();
-            self.rotated.extend(self.y.iter().enumerate().map(|(m, &v)| v * Cplx::expj(w * m as f32)));
+            self.rotated.extend_from_slice(&self.y);
+            rotate(&mut self.rotated, w, 0);
             for (nid2, symbol) in self.symbols.iter().enumerate().filter(|(nid2, _)| allowed >> nid2 & 1 == 1) {
                 for (p, window) in self.rotated.windows(SYMBOL).enumerate() {
                     let mut acc = Cplx::default();
@@ -557,8 +558,7 @@ impl Acquirer {
             return None;
         }
         rx.set_gain(gain);
-        // A fast crystal puts the LO above the carrier, so the carrier lands below it by the same fraction
-        let base_cfo = -(khz as f32) * self.crystal_ppb as f32 * 1e-6;
+        let base_cfo = self.crystal.map_or(0.0, |crystal| crystal.cfo_hz(khz));
         obs.nr(&Event::Sweep { khz, gain, cfo_hz: base_cfo });
         let search = self.nr_search.get_or_insert_with(PssSearch::new);
         let mut strongest: Option<(PssHit, Micros)> = None;

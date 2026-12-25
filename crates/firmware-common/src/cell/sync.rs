@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::f32::consts::PI;
 
-use super::{Cplx, Fft, SEARCH_RATE_HZ};
+use super::{Cplx, Fft, SEARCH_RATE_HZ, rotate};
 use crate::platform::bulk::bulk_vec;
 
 /// FFT size at 1.92 MS/s
@@ -377,10 +377,10 @@ impl Searcher {
             return None;
         }
         let step = -2.0 * PI * hit.cfo_hz / SEARCH_RATE_HZ as f32;
-        for k in 0..N {
-            self.pss_bins[k] = x[hit.at + k] * Cplx::expj(step * (hit.at + k) as f32);
-            self.sss_bins[k] = x[sss_at + k] * Cplx::expj(step * (sss_at + k) as f32);
-        }
+        self.pss_bins.copy_from_slice(&x[hit.at..hit.at + N]);
+        self.sss_bins.copy_from_slice(&x[sss_at..sss_at + N]);
+        rotate(&mut self.pss_bins, step, hit.at as isize);
+        rotate(&mut self.sss_bins, step, sss_at as isize);
         self.fft.forward(&mut self.pss_bins);
         self.fft.forward(&mut self.sss_bins);
         let pss = self.pss_freq.get(usize::from(hit.root))?;

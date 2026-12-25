@@ -7,7 +7,7 @@ use core::f32::consts::{FRAC_1_SQRT_2, PI};
 
 use super::fec::{CRC16, Viterbi, bits_value, conv_buffer_map, conv_dematch, crc};
 use super::gold::Gold;
-use super::{CellHit, Cplx, Fft, SEARCH_RATE_HZ};
+use super::{CellHit, Cplx, Fft, SEARCH_RATE_HZ, rotate};
 
 /// FFT size at 1.92 MS/s
 const N: usize = 128;
@@ -115,9 +115,8 @@ impl Pbch {
         let start = at.checked_sub(ADVANCE)?;
         let window = x.get(start..start + N)?;
         let step = -2.0 * PI * cfo_hz / SEARCH_RATE_HZ as f32;
-        for (k, (slot, sample)) in self.buf.iter_mut().zip(window).enumerate() {
-            *slot = *sample * Cplx::expj(step * (start + k) as f32);
-        }
+        self.buf.copy_from_slice(window);
+        rotate(&mut self.buf, step, start as isize);
         self.fft.forward(&mut self.buf);
         let mut out = [Cplx::default(); WIDTH];
         for (k, value) in out.iter_mut().enumerate() {

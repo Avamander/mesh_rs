@@ -150,6 +150,26 @@ pub trait Observer {
 
 impl Observer for () {}
 
+/// Crystal error with its standard uncertainty, both in parts per billion
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrystalError {
+    pub ppb: i32,
+    pub sigma_ppb: u32,
+}
+
+impl CrystalError {
+    /// Carrier offset at `khz` caused by the crystal error.
+    /// A fast crystal puts the LO above the carrier, so the carrier lands below it by the same fraction.
+    fn cfo_hz(self, khz: u32) -> f32 {
+        -(khz as f32) * self.ppb as f32 * 1e-6
+    }
+
+    /// Uncertainty of [`Self::cfo_hz`]
+    fn cfo_sigma_hz(self, khz: u32) -> f32 {
+        khz as f32 * self.sigma_ppb as f32 * 1e-6
+    }
+}
+
 /// Working buffers of an acquisition
 pub struct Acquirer {
     /// Words of the last capture
@@ -161,8 +181,8 @@ pub struct Acquirer {
     pbch: Pbch,
     /// NR PSS search tables, built by the first NR search
     nr_search: Option<nr::PssSearch>,
-    /// Crystal error in parts per billion, from which the NR search derives its carrier offset
-    pub crystal_ppb: i32,
+    /// Crystal error, `None` when it is unknown
+    pub crystal: Option<CrystalError>,
     /// Word count of the last successful capture, which a failed capture leaves in place
     capture_words: usize,
 }
@@ -182,7 +202,7 @@ impl Acquirer {
             searcher: Searcher::new(),
             pbch: Pbch::new(),
             nr_search: None,
-            crystal_ppb: 0,
+            crystal: None,
             capture_words: 0,
         })
     }
