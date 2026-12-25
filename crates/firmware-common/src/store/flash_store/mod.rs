@@ -98,6 +98,29 @@ pub const QSPI_2M: Layout = Layout {
     version: LAYOUT_VERSION,
 };
 
+/// A dedicated 8 MB QSPI NOR part on a board without a display, with the span given to the message archive
+pub const QSPI_8M: Layout = Layout {
+    // Minimum partition size, since only a panel UI records history samples
+    history: Partition {
+        start: QSPI_2M.history.start,
+        end: 0x04_4000,
+    },
+    archive: Partition {
+        start: 0x04_4000,
+        end: 0x7F_8000,
+    },
+    agnss: Partition {
+        start: 0x7F_8000,
+        end: 0x7F_8000,
+    },
+    reserved: Partition {
+        start: 0x7F_8000,
+        end: 0x7F_F000,
+    },
+    version: LAYOUT_VERSION + 2,
+    ..QSPI_2M
+};
+
 /// 256 KiB carved from internal flash below the identity page, for a board with no external part whose receiver backup
 /// needs an assistance partition.
 /// A map needs two erase pages to work and a third to reclaim, so every non-empty partition is at least four 4 KiB
@@ -151,9 +174,16 @@ pub const INTERNAL_256K: Layout = Layout {
 pub const ACTIVE: Layout = INTERNAL_256K_AGNSS;
 #[cfg(all(feature = "store-internal", not(feature = "store-agnss")))]
 pub const ACTIVE: Layout = INTERNAL_256K;
+#[cfg(all(feature = "store-qspi-8m", not(feature = "store-internal")))]
+pub const ACTIVE: Layout = QSPI_8M;
 /// The layout this build resolved to
-#[cfg(not(feature = "store-internal"))]
+#[cfg(not(any(feature = "store-internal", feature = "store-qspi-8m")))]
 pub const ACTIVE: Layout = QSPI_2M;
+
+#[cfg(all(feature = "store-internal", feature = "store-qspi-8m"))]
+compile_error!("a build has one store layout, so enable either store-internal or store-qspi-8m, not both");
+#[cfg(all(feature = "store-agnss", feature = "store-qspi-8m"))]
+compile_error!("the store-qspi-8m layout has no assistance partition, which store-agnss needs");
 
 // Flat aliases of the active layout
 pub const CONFIG: Partition = ACTIVE.config;

@@ -171,6 +171,14 @@ pub fn open_with<X: BootExt + 'static>(
             // A node whose flash never answered still runs, so the bus is reported not waited on
             match session(flash) {
                 Ok(session) => store_task::open::<_, X>(session, store_task::default_contacts_kept()).await,
+                #[cfg(feature = "store-qspi-8m")]
+                Err(Error::QuadEnable) => {
+                    defmt::warn!(
+                        "storage: the flash rejected the quad enable bit. The node is running without \
+                         storage: settings and messages will not survive a reboot"
+                    );
+                    store_task::Boot::empty()
+                }
                 Err(_) => {
                     defmt::warn!(
                         "storage: no flash answered on the bus. The node is running without \

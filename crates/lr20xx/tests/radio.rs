@@ -9,7 +9,7 @@ use lora_phy::{
     mod_traits::{IrqState, RadioKind},
 };
 use lr20xx::{
-    Config, DioNum::*, Lr20xx, Lr20xxRadio, PaLfMode, PaSetting, Reset, RfSwitch, RxBoost, Tcxo, TcxoVoltage,
+    Config, DioNum::*, Lr20xx, Lr20xxRadio, PaLfMode, PaSetting, RegMode, Reset, RfSwitch, RxBoost, Tcxo, TcxoVoltage,
 };
 
 // Each entry spans exactly one assertion of NSS, even for a FIFO header followed by its payload
@@ -132,6 +132,7 @@ fn radio<'a>(
             voltage: TcxoVoltage::Tcxo3v0,
             startup_us: 5_000,
         }),
+        reg_mode: RegMode::SimoOff,
         rx_boost: RxBoost::Max,
         pa: |dbm| match dbm {
             0 | 10 => Some(PaSetting {

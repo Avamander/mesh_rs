@@ -18,6 +18,8 @@ softdevice = ["dep:nrf-softdevice"]
 boot-markers = []
 sx1262 = ["dep:lora-phy", "dep:embedded-hal-bus"]
 qspi-store = []
+# The external store on an 8 MB part, with quad access and the 8 MB layout
+store-qspi-8m = ["qspi-store", "firmware-common/store-qspi-8m"]
 internal-store = ["firmware-common/store-internal"]
 # A build names its store beside it, either qspi-store or internal-store
 repeater = ["sx1262", "mesh-core/repeater", "firmware-common/repeater", "firmware-common/login"]

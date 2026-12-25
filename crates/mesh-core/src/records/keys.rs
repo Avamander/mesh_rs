@@ -37,6 +37,7 @@ pub const DASHBOARD_KEY: u8 = 0xE4;
 pub const CLOCK_RATE_KEY: u8 = 0xE3;
 pub const CELL_TIME_KEY: u8 = 0xE2;
 pub const BEACON_TIME_KEY: u8 = 0xE1;
+pub const HAPTIC_CAL_KEY: u8 = 0xE0;
 
 /// The relay filter's two settings, single-value records that keep the `ConfigKey` bytes they were
 /// first filed under, so a store written before keeps them.
@@ -108,6 +109,8 @@ pub enum SingleKey {
     CellTime,
     /// LoRaWAN beacon time setting
     BeaconTime,
+    /// Auto-calibration result of the haptic driver
+    HapticCal,
 }
 
 impl SingleKey {
@@ -145,6 +148,7 @@ impl SingleKey {
             SingleKey::AdvertRateLimit => ADVERT_RATE_LIMIT_KEY,
             SingleKey::CellTime => CELL_TIME_KEY,
             SingleKey::BeaconTime => BEACON_TIME_KEY,
+            SingleKey::HapticCal => HAPTIC_CAL_KEY,
         }
     }
 }

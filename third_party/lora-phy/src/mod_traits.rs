@@ -137,6 +137,11 @@ pub trait RadioKind {
     /// Write the LoRa sync word without reinitializing the chip, for receiving frames of another network
     async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError>;
 
+    /// Select standby on the crystal or TCXO (`on`) or on the RC oscillator as the mode entered after each operation
+    async fn set_xosc_standby(&mut self, _on: bool) -> Result<(), RadioError> {
+        Err(RadioError::InvalidConfiguration)
+    }
+
     /// Configure an FSK capture at `frequency_in_hz` and receive continuously
     async fn fsk_capture_start(&mut self, _frequency_in_hz: u32, _params: &FskCapture) -> Result<(), RadioError> {
         Err(RadioError::FskUnsupported)
