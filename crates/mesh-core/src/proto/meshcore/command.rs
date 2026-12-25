@@ -151,6 +151,18 @@ pub enum Command {
     /// The forward path is cached as the contact's `out_path` only if it has none.
     /// Emits [`Event::Sent`] with the tag, or [`Event::SendFailed`] if the contact is unknown.
     SendPathDiscovery { to: [u8; 32], token: Option<u64> },
+    /// Send a contact its return path to the local node: a PATH packet without an extra, sent DIRECT over the
+    /// contact's `out_path` and never flooded.
+    /// `path` lists the hops from the contact to the local node, which the contact stores as its route for replies.
+    /// Emits [`Event::Sent`] without a `crc`, as the packet has no reply.
+    /// Emits [`Event::SendFailed`] with [`SendFailReason::NoContact`] for an unknown contact,
+    /// [`SendFailReason::NoPath`] for a contact without an `out_path`, or [`SendFailReason::Internal`] when
+    /// framing fails.
+    SendPathReturn {
+        to: [u8; 32],
+        path: Path,
+        token: Option<u64>,
+    },
     /// Broadcast an active node-discovery probe (zero-hop CONTROL).
     /// Each reply within the window is recorded as a direct neighbour (queryable via `GET_NEIGHBOURS`).
     DiscoverNodes,
@@ -191,7 +203,8 @@ pub enum Command {
     /// Emits [`Event::Sent`] with the reflected tag in `crc`, and delivers the reply as
     /// [`Event::StatusResponse`] echoing `token`.
     SendStatusReq { to: [u8; 32], token: Option<u64> },
-    /// Log out from `peer`: local only, clearing any pending login so a stale reply is ignored
+    /// Log out from `peer`: local only, clearing the stored login and any pending status, telemetry, and binary
+    /// requests for `peer` so stale replies are not matched.
     Logout { peer: [u8; 32] },
     /// Send a TRACE route probe DIRECT along `path_hashes` (flat hop hashes, each
     /// `1 << (flags & 3)` bytes).
@@ -323,6 +336,7 @@ fn command_target(cmd: &Command) -> Option<[u8; 32]> {
         | Command::SendAnonReq { to, .. }
         | Command::RequestTelemetry { to, .. }
         | Command::SendPathDiscovery { to, .. }
+        | Command::SendPathReturn { to, .. }
         | Command::SendBinaryReq { to, .. }
         | Command::SendLogin { to, .. }
         | Command::SendStatusReq { to, .. } => Some(*to),
@@ -336,20 +350,29 @@ fn command_target(cmd: &Command) -> Option<[u8; 32]> {
     }
 }
 
-/// The correlation token of a text or data send, whose frame's transmit outcome is reported
+/// The correlation token of a text, data, login, request, path discovery, trace or PATH return send, whose frame's
+/// transmit outcome is reported.
 fn own_send_token(cmd: &Command) -> Option<u64> {
     match cmd {
         Command::SendText { token, .. }
         | Command::SendTextOnce { token, .. }
         | Command::SendTextToPrefix { token, .. }
         | Command::SendGroupText { token, .. }
-        | Command::SendGroupData { token, .. } => *token,
+        | Command::SendGroupData { token, .. }
+        | Command::SendLogin { token, .. }
+        | Command::SendAnonReq { token, .. }
+        | Command::SendStatusReq { token, .. }
+        | Command::RequestTelemetry { token, .. }
+        | Command::SendBinaryReq { token, .. }
+        | Command::SendPathDiscovery { token, .. }
+        | Command::SendTrace { token, .. }
+        | Command::SendPathReturn { token, .. } => *token,
         _ => None,
     }
 }
 
 impl<F: PacketFilter> MeshCoreProto<F> {
-    /// Build `cmd`, and with transmit outcomes on, record the frame of a text or data send for its outcome
+    /// Build `cmd`, and with transmit outcomes enabled, record frames of tracked own sends for their outcome
     pub(super) fn build_command(
         &mut self,
         cmd: Command,
@@ -513,6 +536,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             Command::AdvertiseLocal => self.build_advertise_local(st, now, out),
             Command::RequestTelemetry { to, token } => self.build_request_telemetry(to, token, st, now, out),
             Command::SendPathDiscovery { to, token } => self.build_send_path_discovery(to, token, st, now, out),
+            Command::SendPathReturn { to, path, token } => {
+                self.build_send_path_return(to, &path, token, st, now, out);
+                Ok(())
+            }
             Command::DiscoverNodes => self.originate_node_discover(st, now, out),
             Command::RequestRegions { to } => self.build_request_regions(to, st, out),
             Command::RequestChannels { to } => self.build_request_channels(to, st, out),
@@ -1120,7 +1147,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let bytes = frame.serialize()?;
         let is_flood = frame.route.is_flood();
         let timeout = self.est_ack_timeout_ms(bytes.len(), is_flood, frame.path.hop_count());
-        st.track_pending_telemetry(to, token);
+        st.track_pending_telemetry(to, tag, token);
         st.touch_contact(&to, now, self.unix_time);
         out.push(Action::Reply(OutFrame::new(bytes, TxPriority::Data)));
         out.push(Action::Deliver(Event::Sent {
@@ -1177,6 +1204,46 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         Ok(())
     }
 
+    /// Send `to` a PATH return with `path` over its `out_path`, with every failure reported as [`Event::SendFailed`]
+    fn build_send_path_return(
+        &mut self,
+        to: [u8; 32],
+        path: &Path,
+        token: Option<u64>,
+        st: &mut State,
+        now: Instant,
+        out: &mut Vec<Action<Event>>,
+    ) {
+        let route = match st.contact(&to).map(|c| c.out_path.clone()) {
+            Some(Some(route)) => Ok(route),
+            Some(None) => Err(SendFailReason::NoPath),
+            None => Err(SendFailReason::NoContact),
+        };
+        let built = route.and_then(|route| {
+            let hop_count = route.hop_count();
+            self.build_path_return(st, &to, path, 0, &[], Some(route))
+                .map(|frame| (frame, hop_count))
+                .ok_or(SendFailReason::Internal)
+        });
+        let (frame, hop_count) = match built {
+            Ok(built) => built,
+            Err(reason) => {
+                out.push(Action::Deliver(Event::SendFailed { token, reason }));
+                return;
+            }
+        };
+        let timeout = self.est_ack_timeout_ms(frame.bytes.len(), false, hop_count);
+        st.touch_contact(&to, now, self.unix_time);
+        out.push(Action::Reply(frame));
+        out.push(Action::Deliver(Event::Sent {
+            crc: None,
+            retransmitting: false,
+            is_flood: false,
+            est_timeout_ms: u32::try_from(timeout).unwrap_or(u32::MAX),
+            token,
+        }));
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "the fields of one binary request, arriving together"
@@ -1209,7 +1276,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let bytes = frame.serialize()?;
         let is_flood = frame.route.is_flood();
         let timeout = self.est_ack_timeout_ms(bytes.len(), is_flood, frame.path.hop_count());
-        st.track_pending_binary(to, token);
+        st.track_pending_binary(to, tag, token);
         st.touch_contact(&to, now, self.unix_time);
         out.push(Action::Reply(OutFrame::new(bytes, TxPriority::Data)));
         out.push(Action::Deliver(Event::Sent {
@@ -1330,7 +1397,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let bytes = frame.serialize()?;
         let is_flood = frame.route.is_flood();
         let timeout = self.est_ack_timeout_ms(bytes.len(), is_flood, frame.path.hop_count());
-        st.track_pending_status(to, token);
+        st.track_pending_status(to, tag, token);
         st.touch_contact(&to, now, self.unix_time);
         out.push(Action::Reply(OutFrame::new(bytes, TxPriority::Data)));
         out.push(Action::Deliver(Event::Sent {
@@ -1344,8 +1411,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     }
 
     fn build_logout(peer: [u8; 32], st: &mut State) -> Result<(), ProtoError> {
-        // Local only: drop the pending login so a stale reply isn't surfaced, and send nothing
+        // Local only: drop the login and the pending requests so a stale reply isn't matched, and send nothing
         let _ = st.take_pending_login(&peer);
+        st.drop_pending_reqs(&peer);
         Ok(())
     }
 

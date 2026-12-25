@@ -1,8 +1,23 @@
-//! Selection of the messages an observer publishes, and the status interval
+//! Selection of the messages that an observer publishes, the status interval, and opt-out markers for node names
 
 use mesh_core::proto::meshcore::header::PayloadType;
 
 use crate::Direction;
+
+/// Opt-out marker at the start or the end of a name
+const EDGE_MARKER: char = '🚫';
+/// Opt-out markers anywhere in a name
+const INNER_MARKERS: [char; 2] = ['⛔', '🛑'];
+/// Variation selector that some keyboards append to an emoji
+const VARIATION_SELECTOR: char = '\u{FE0F}';
+
+/// Whether `name` starts or ends with 🚫, or contains ⛔ or 🛑.
+/// Leading and trailing whitespace and variation selectors are ignored.
+#[must_use]
+pub fn is_marked_name(name: &str) -> bool {
+    let trimmed = name.trim_matches(|c: char| c.is_whitespace() || c == VARIATION_SELECTOR);
+    trimmed.starts_with(EDGE_MARKER) || trimmed.ends_with(EDGE_MARKER) || name.contains(INNER_MARKERS)
+}
 
 /// Transmitted frames to publish
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

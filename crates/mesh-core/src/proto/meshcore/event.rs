@@ -430,8 +430,9 @@ pub enum Event {
         scope: transport::RxScope,
     },
     /// An originated message was framed for transmission.
-    /// `crc` is the 4-byte ACK CRC expected from the recipient, `None` when no ACK is expected (`CLI_DATA` or a
-    /// sender-matched login), or the reflected tag for a tagged request (status, telemetry, binary, or path).
+    /// `crc` is the 4-byte ACK CRC expected from the recipient, `None` when no ACK is expected (`CLI_DATA`, a path
+    /// return, or a sender-matched login), or the reflected tag for a tagged request (status, telemetry, binary, or
+    /// path discovery).
     /// `retransmitting` is `true` when tracked for retransmit, `is_flood` indicates the route, and `est_timeout_ms` is
     /// the estimated ACK wait.
     Sent {
@@ -509,9 +510,11 @@ pub enum Event {
     Login { from: [u8; 32], is_admin: bool },
     /// A client's login request to the local node was rejected, with the rejection `reason` for logging
     LoginRejected { from: [u8; 32], reason: login::Rejection },
-    /// Reply to an outgoing [`Command::SendLogin`], matched by sender while a login to that peer is pending (on both
-    /// bare `RESPONSE` and `PATH`-piggybacked replies).
-    /// `token` echoes the request.
+    /// Reply to an outgoing [`Command::SendLogin`], matched by sender (on both bare `RESPONSE` and
+    /// `PATH`-piggybacked replies).
+    /// Delivered for the first `RESPONSE` after the login, and again for each later granted login reply until
+    /// [`Command::Logout`].
+    /// `token` echoes the last login to that peer.
     LoginResult {
         from: [u8; 32],
         success: bool,
@@ -524,10 +527,12 @@ pub enum Event {
         fw_ver: u8,
         token: Option<u64>,
     },
-    /// Reply to [`Command::SendStatusReq`]: the raw status block after the reflected tag, matched
-    /// by sender while a status request is pending.
+    /// Reply to [`Command::SendStatusReq`]: the raw status block after the leading 4 bytes, which are `tag`.
+    /// `tag` equals the request tag in [`Event::Sent`], except in a reply matched by sender alone, where it is the
+    /// clock of an upstream repeater before v1.6.0.
     StatusResponse {
         from: [u8; 32],
+        tag: u32,
         data: Vec<u8>,
         token: Option<u64>,
     },
@@ -609,7 +614,8 @@ pub enum Event {
     },
     /// Send command failure notification with `reason` and the echoed `token`
     SendFailed { token: Option<u64>, reason: SendFailReason },
-    /// The first frame of the local node's text or data send with `token` keyed up.
+    /// The first frame of the local node's text, data, login, request, path discovery, trace or PATH return send with
+    /// `token` keyed up.
     /// Emitted only when the driver reports transmit outcomes
     /// ([`set_tx_outcomes`](crate::proto::traits::MeshProtocol::set_tx_outcomes)).
     /// `post_hash` is the [`packet_hash8`](header::Frame::packet_hash8) of a channel post, and `None` for any other
@@ -750,7 +756,7 @@ pub struct ContactFault {
 pub enum SendFailReason {
     /// The destination resolves to no known contact
     NoContact,
-    /// The request is only served over a DIRECT route, and the contact has no cached path
+    /// The packet is only sent over a DIRECT route, and the contact has no cached path
     NoPath,
     /// The content type cannot be originated (`SIGNED_PLAIN` is for room-server redistribution)
     Unsupported,

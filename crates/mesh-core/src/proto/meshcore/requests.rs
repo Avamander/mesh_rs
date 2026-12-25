@@ -312,6 +312,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if let Some(perms) = acl_entry {
             st.set_acl(*client, perms);
         }
+        // A flooded login clears the cached out_path, so later replies are flooded until a PATH from the client arrives
+        if req.route.is_flood() {
+            st.reset_out_path(client, self.unix_time);
+        }
         // A room client resumes at the supplied cursor: posts after the cursor are retransmitted.
         // Unlike stock implementations, a blank-password ACL login also accepts the cursor,
         // allowing playback across both authentication paths.
@@ -326,9 +330,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     }
 
     /// Frame the login reply.
-    /// A FLOOD login is answered with a flooded PATH return that contains the client's return path
-    /// and the reply payload attached as a RESPONSE, so later transmissions can be DIRECT.
-    /// A DIRECT login is answered with a RESPONSE datagram containing only the 13-byte reply.
+    /// For a FLOOD login, replies with a flooded PATH return containing the client's return path and the reply
+    /// payload attached as a RESPONSE, so later transmissions can be DIRECT.
+    /// For a DIRECT login, replies with a RESPONSE datagram containing only the 13-byte reply, sent DIRECT over
+    /// the client's cached `out_path` or flooded when none is cached.
     fn build_login_reply(&mut self, client: &[u8; 32], req: &Frame, perms: u8, st: &State) -> Option<OutFrame> {
         let secret = self.shared_with(st, client).ok()?;
         let blob = self.next_reply_blob();
@@ -339,8 +344,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if req.route.is_flood() {
             self.build_path_return(st, client, &req.path, PayloadType::Response as u8, &reply, None)
         } else {
-            // RESPONSE datagram, which build_dm floods since we do not have a cached out_path yet
-            self.build_dm(st, client, PayloadType::Response, &secret, &reply, true)
+            // An upstream sensor floods the reply to every DIRECT login
+            let force_flood = role == Role::Sensor;
+            // Divergence: the out_path is stored per contact, so the reply to a client that is not a contact is flooded
+            self.build_dm(st, client, PayloadType::Response, &secret, &reply, force_flood)
                 .ok()?
                 .serialize()
                 .ok()

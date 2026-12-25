@@ -334,7 +334,7 @@ fn alert_delivery() {
         let mut sends = Vec::new();
         for second in 0..80 {
             let now = Instant::from_secs(second);
-            // Raising an active alert does nothing, also after its last send
+            // Raising an active alert does nothing, even after its last send
             alerts.raise(0, 7, priority, "low cell").unwrap();
             let Some(cmd) = alerts.poll(now, &state) else {
                 continue;

@@ -126,19 +126,33 @@ pub const ANON_INFO_REPLY_WINDOW_MS: u64 = 180_000;
 /// tracked in a separate rate-limit window from other anonymous info queries.
 pub const TIME_REPLY_MAX: usize = 16;
 
-/// Outbound request awaiting an async RESPONSE, stored so the reply is recognized by its
-/// sender and correlated back to the caller's token.
+/// Outbound status, telemetry or binary request awaiting an async RESPONSE, stored so the reply is recognized by its
+/// sender and reflected tag and correlated back to the caller's token.
 #[derive(Debug)]
 pub struct PendingReq {
-    /// Target peer of the request, whose RESPONSE is matched by this key (one pending per peer)
+    /// Target peer of the request (one pending request per peer and table)
     pub peer: [u8; 32],
+    /// Request tag that the responder reflects as the leading 4 bytes of the reply
+    pub tag: u32,
+    /// Opaque correlation id echoed back in the resulting event, `None` when uncorrelated
+    pub token: Option<u64>,
+}
+
+/// Login sent to a server, stored so its RESPONSE is recognized by its sender and correlated back to the caller's
+/// token.
+/// A login reply leads with the server's clock and does not reflect a tag.
+#[derive(Debug)]
+pub struct PendingLogin {
+    /// Server of the login (one entry per server)
+    pub peer: [u8; 32],
+    /// Whether a reply was delivered, after which the entry matches only a RESPONSE with a login reply body
+    pub answered: bool,
     /// Opaque correlation id echoed back in the resulting event, `None` when uncorrelated
     pub token: Option<u64>,
 }
 
 /// A path-discovery probe awaiting its PATH-wrapped RESPONSE.
-/// Unlike [`PendingReq`], matched by the reflected tag and the peer, so another request's reply from the same peer
-/// can't claim the probe.
+/// Matched by the reflected tag and the peer, so another request's reply from the same peer cannot claim the probe.
 #[derive(Debug)]
 pub struct PendingDiscovery {
     /// Target peer of the probe (one pending probe per peer)
@@ -207,7 +221,8 @@ pub struct OwnPost {
 /// The bound is for memory, not policy.
 const MAX_OWN_POSTS: usize = 8;
 
-/// The first frame of a text or data send the local node originated, awaiting its transmit outcome
+/// The first frame of a text, data, login, request, path discovery, trace, or PATH return send originated by the local
+/// node, awaiting its transmit outcome.
 #[derive(Debug, Clone, Copy)]
 pub struct OwnTx {
     /// Content tag of the frame
@@ -557,7 +572,7 @@ pub struct State {
     /// Channel posts the local node originated, keyed by the packet hash of a re-flood of them (see
     /// [`OwnPost`]). Bounded by [`MAX_OWN_POSTS`], with the oldest evicted.
     pub own_posts: Vec<OwnPost>,
-    /// Frames of the local node's text and data sends whose transmit outcome is not yet reported, oldest first.
+    /// Frames of tracked own sends whose transmit outcome is not yet reported, oldest first.
     /// Bounded by [`MAX_OWN_TX`], and empty unless the driver reports transmit outcomes.
     pub own_tx: Vec<OwnTx>,
     /// Text DMs the local node originated that are awaiting an ACK (see [`PendingAck`])
@@ -565,13 +580,14 @@ pub struct State {
     /// DMs from the local node already confirmed once, retained briefly to count repeat ACKs (see
     /// [`OwnDmAck`]). Bounded by [`MAX_OWN_DM_ACKS`], with the oldest evicted.
     pub own_dm_acks: Vec<OwnDmAck>,
-    /// Logins the local node sent that await their RESPONSE, keyed by server (see [`PendingReq`])
-    pub pending_logins: Vec<PendingReq>,
-    /// Status requests the local node sent that await their RESPONSE, keyed by peer (see [`PendingReq`])
+    /// Outbound logins, keyed by server and retained after the first reply until logout or eviction (see
+    /// [`PendingLogin`]).
+    pub pending_logins: Vec<PendingLogin>,
+    /// Outbound status requests awaiting their RESPONSE, keyed by peer and reflected tag (see [`PendingReq`])
     pub pending_statuses: Vec<PendingReq>,
-    /// Telemetry requests the local node sent that await their RESPONSE, keyed by peer (see [`PendingReq`])
+    /// Outbound telemetry requests awaiting their RESPONSE, keyed by peer and reflected tag (see [`PendingReq`])
     pub pending_telemetry: Vec<PendingReq>,
-    /// Binary requests the local node sent that await their RESPONSE, keyed by peer (see [`PendingReq`])
+    /// Outbound binary requests awaiting their RESPONSE, keyed by peer and reflected tag (see [`PendingReq`])
     pub pending_binary: Vec<PendingReq>,
     /// Path-discovery probes the local node sent that await their PATH return, keyed by peer and the reflected
     /// request tag (see [`PendingDiscovery`]).
@@ -1337,50 +1353,77 @@ impl State {
     }
 
     // Record an outbound request awaiting a RESPONSE: one pending entry per peer (a re-send
-    // replaces the token). A full table evicts its oldest entry to admit the new request.
-    fn track_pending_req(table: &mut Vec<PendingReq>, peer: [u8; 32], token: Option<u64>) {
+    // replaces the tag and token). A full table evicts its oldest entry to admit the new request.
+    fn track_pending_req(table: &mut Vec<PendingReq>, peer: [u8; 32], tag: u32, token: Option<u64>) {
         if let Some(e) = table.iter_mut().find(|e| e.peer == peer) {
+            e.tag = tag;
             e.token = token;
             return;
         }
         if table.len() >= MAX_PENDING_REQS {
             table.remove(0); // evict the oldest pending request
         }
-        table.push(PendingReq { peer, token });
+        table.push(PendingReq { peer, tag, token });
     }
 
-    // Resolve (remove) the pending request to `peer`, returning its correlation token
-    fn take_pending_req(table: &mut Vec<PendingReq>, peer: &[u8; 32]) -> Option<Option<u64>> {
-        let i = table.iter().position(|e| &e.peer == peer)?;
+    // Resolve (remove) the pending request to `peer`, returning its correlation token.
+    // With `tag`, only a request with that tag matches.
+    fn take_pending_req(table: &mut Vec<PendingReq>, peer: &[u8; 32], tag: Option<u32>) -> Option<Option<u64>> {
+        let i = table
+            .iter()
+            .position(|e| &e.peer == peer && tag.is_none_or(|tag| e.tag == tag))?;
         Some(table.remove(i).token)
     }
 
-    /// Record a login the local node sent to `peer` so its RESPONSE is parsed as a login reply and correlated
-    /// back to `token`. One pending login per peer, and a full table evicts its oldest entry.
+    /// Record a login sent to `peer` so its RESPONSE is parsed as a login reply and correlated back to `token`.
+    /// Stores one entry per peer at the newest position.
+    /// A full table evicts its oldest answered entry, or its oldest entry when every login awaits its first reply.
     pub fn track_pending_login(&mut self, peer: [u8; 32], token: Option<u64>) {
-        Self::track_pending_req(&mut self.pending_logins, peer, token);
+        self.pending_logins.retain(|e| e.peer != peer);
+        if self.pending_logins.len() >= MAX_PENDING_REQS {
+            let evict = self.pending_logins.iter().position(|e| e.answered).unwrap_or(0);
+            self.pending_logins.remove(evict);
+        }
+        self.pending_logins.push(PendingLogin {
+            peer,
+            answered: false,
+            token,
+        });
     }
 
-    /// Resolve the pending login to `peer` (its reply arrived, or the caller logged out), returning
-    /// the correlation token if one was pending.
+    /// Remove the login entry for `peer` on logout, returning the correlation token if one was stored
     pub fn take_pending_login(&mut self, peer: &[u8; 32]) -> Option<Option<u64>> {
-        Self::take_pending_req(&mut self.pending_logins, peer)
+        let i = self.pending_logins.iter().position(|e| &e.peer == peer)?;
+        Some(self.pending_logins.remove(i).token)
     }
 
+    /// Return the correlation token for a login to `peer` on receipt of a RESPONSE, and mark the login as replied.
+    /// An unreplied login matches any RESPONSE, while a replied login matches only when `is_login_reply` is true.
+    pub fn claim_login_reply(&mut self, peer: &[u8; 32], is_login_reply: bool) -> Option<Option<u64>> {
+        let e = self.pending_logins.iter_mut().find(|e| &e.peer == peer)?;
+        if e.answered && !is_login_reply {
+            return None;
+        }
+        e.answered = true;
+        Some(e.token)
+    }
+
+    /// Whether a login to `peer` is awaiting its first reply
     #[must_use]
     pub fn has_pending_login(&self, peer: &[u8; 32]) -> bool {
-        self.pending_logins.iter().any(|e| &e.peer == peer)
+        self.pending_logins.iter().any(|e| &e.peer == peer && !e.answered)
     }
 
-    /// Record a status request the local node sent to `peer`, like [`track_pending_login`](Self::track_pending_login)
-    pub fn track_pending_status(&mut self, peer: [u8; 32], token: Option<u64>) {
-        Self::track_pending_req(&mut self.pending_statuses, peer, token);
+    /// Record a status request with `tag` sent to `peer` so its RESPONSE is correlated back to `token`.
+    /// Stores one pending request per peer, evicting the oldest entry when the table is full.
+    pub fn track_pending_status(&mut self, peer: [u8; 32], tag: u32, token: Option<u64>) {
+        Self::track_pending_req(&mut self.pending_statuses, peer, tag, token);
     }
 
-    /// Resolve the pending status request to `peer`, returning the correlation token if one was
-    /// pending.
-    pub fn take_pending_status(&mut self, peer: &[u8; 32]) -> Option<Option<u64>> {
-        Self::take_pending_req(&mut self.pending_statuses, peer)
+    /// Resolve the pending status request to `peer`, returning the correlation token if one was pending.
+    /// With `tag`, only a request with that tag is resolved.
+    pub fn take_pending_status(&mut self, peer: &[u8; 32], tag: Option<u32>) -> Option<Option<u64>> {
+        Self::take_pending_req(&mut self.pending_statuses, peer, tag)
     }
 
     #[must_use]
@@ -1388,37 +1431,39 @@ impl State {
         self.pending_statuses.iter().any(|e| &e.peer == peer)
     }
 
-    /// Record a telemetry request the local node sent to `peer`, like
-    /// [`track_pending_login`](Self::track_pending_login).
-    pub fn track_pending_telemetry(&mut self, peer: [u8; 32], token: Option<u64>) {
-        Self::track_pending_req(&mut self.pending_telemetry, peer, token);
+    /// Record a telemetry request with `tag` sent to `peer`, like [`track_pending_status`](Self::track_pending_status)
+    pub fn track_pending_telemetry(&mut self, peer: [u8; 32], tag: u32, token: Option<u64>) {
+        Self::track_pending_req(&mut self.pending_telemetry, peer, tag, token);
     }
 
-    /// Resolve the pending telemetry request to `peer`, returning the correlation token if one was
+    /// Resolve the pending telemetry request with `tag` to `peer`, returning the correlation token if one was
     /// pending.
-    pub fn take_pending_telemetry(&mut self, peer: &[u8; 32]) -> Option<Option<u64>> {
-        Self::take_pending_req(&mut self.pending_telemetry, peer)
+    pub fn take_pending_telemetry(&mut self, peer: &[u8; 32], tag: u32) -> Option<Option<u64>> {
+        Self::take_pending_req(&mut self.pending_telemetry, peer, Some(tag))
     }
 
+    /// Whether a telemetry request with `tag` to `peer` is pending
     #[must_use]
-    pub fn has_pending_telemetry(&self, peer: &[u8; 32]) -> bool {
-        self.pending_telemetry.iter().any(|e| &e.peer == peer)
+    pub fn has_pending_telemetry(&self, peer: &[u8; 32], tag: u32) -> bool {
+        self.pending_telemetry.iter().any(|e| &e.peer == peer && e.tag == tag)
     }
 
-    /// Record a binary request the local node sent to `peer`, like [`track_pending_login`](Self::track_pending_login)
-    pub fn track_pending_binary(&mut self, peer: [u8; 32], token: Option<u64>) {
-        Self::track_pending_req(&mut self.pending_binary, peer, token);
+    /// Record a binary request with `tag` sent to `peer`, like [`track_pending_status`](Self::track_pending_status)
+    pub fn track_pending_binary(&mut self, peer: [u8; 32], tag: u32, token: Option<u64>) {
+        Self::track_pending_req(&mut self.pending_binary, peer, tag, token);
     }
 
-    /// Resolve the pending binary request to `peer`, returning the correlation token if one was
+    /// Resolve the pending binary request with `tag` to `peer`, returning the correlation token if one was
     /// pending.
-    pub fn take_pending_binary(&mut self, peer: &[u8; 32]) -> Option<Option<u64>> {
-        Self::take_pending_req(&mut self.pending_binary, peer)
+    pub fn take_pending_binary(&mut self, peer: &[u8; 32], tag: u32) -> Option<Option<u64>> {
+        Self::take_pending_req(&mut self.pending_binary, peer, Some(tag))
     }
 
-    #[must_use]
-    pub fn has_pending_binary(&self, peer: &[u8; 32]) -> bool {
-        self.pending_binary.iter().any(|e| &e.peer == peer)
+    /// Drop the pending status, telemetry and binary requests to `peer`
+    pub fn drop_pending_reqs(&mut self, peer: &[u8; 32]) {
+        for table in [&mut self.pending_statuses, &mut self.pending_telemetry, &mut self.pending_binary] {
+            table.retain(|e| &e.peer != peer);
+        }
     }
 
     /// Record a path-discovery probe the local node sent to `peer`, keyed by the request `tag` its reply

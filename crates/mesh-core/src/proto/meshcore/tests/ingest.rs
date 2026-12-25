@@ -5,14 +5,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::proto::meshcore::advert::Role;
-use crate::proto::meshcore::header::{Frame, Path, PayloadType};
+use crate::proto::meshcore::header::{Frame, Path, PayloadType, RouteType};
 use crate::proto::meshcore::identity::Identity;
 use crate::proto::meshcore::path;
 use crate::proto::meshcore::{Command, Config, Event, MeshCoreProto, SendFailReason, State};
 use crate::proto::traits::MeshProtocol;
 use crate::types::Action;
 
-use super::{deliver, ident, reply_bytes};
+use super::{deliver, delivered, ident, learn_each_other, reply_bytes};
 
 /// Alice and Bob, where Bob has ingested Alice's advert, so Bob resolves her 1-byte DM source hash
 /// and holds the shared secret.
@@ -138,15 +138,84 @@ fn path_frame_caches_path() {
     )));
 }
 
-// A request correlates its reply by peer.
-// Event::Sent includes the token (real timeout, request tag
-// in the CRC slot), and the reply returns it verbatim, consumed on first match.
-// A second reply,
-// matching no pending request, surfaces whole and untokened.
+// `SendPathReturn` sends one DIRECT PATH frame over the contact's `out_path`, which the peer stores as its route.
+// A contact without an `out_path` and an unknown key fail without sending a frame, so the command never floods.
+#[test]
+fn path_return_command_goes_direct_over_the_out_path_or_fails_without_a_frame() {
+    let stranger = [0x55; 32];
+    let two_hops = Path::new(2, vec![0x11, 0x22, 0x33, 0x44]).unwrap();
+    let zero_hops = Path::empty(2).unwrap();
+    // Label, whether the peer is a contact, its `out_path`, and the failure reason or `None` for a sent frame
+    type Case = (&'static str, bool, Option<Path>, Option<SendFailReason>);
+    let cases: [Case; 4] = [
+        ("two-hop out_path", true, Some(two_hops), None),
+        ("zero-hop out_path", true, Some(zero_hops), None),
+        ("no out_path", true, None, Some(SendFailReason::NoPath)),
+        ("unknown key", false, None, Some(SendFailReason::NoContact)),
+    ];
+    for (label, known, out_path, failure) in cases {
+        let (mut a, mut a_st, mut b, mut b_st, alice, bob) = pair();
+        a.set_cold_contacts(false);
+        b.set_cold_contacts(false);
+        learn_each_other(&mut b, &mut b_st, &mut a, &mut a_st);
+        if let Some(out_path) = &out_path {
+            a_st.set_out_path(&bob.public_key(), out_path.clone(), 25);
+        }
+        // Hash size and hop count differ from both `out_path` values, so the outer path cannot pass as the body
+        let return_path = Path::new(1, vec![0xA1, 0xA2, 0xA3]).unwrap();
+        let cmd = Command::SendPathReturn {
+            to: if known { bob.public_key() } else { stranger },
+            path: return_path.clone(),
+            token: Some(77),
+        };
+        let mut out = Vec::new();
+        a.build(cmd, &mut a_st, 30, &mut out).unwrap();
+
+        let frames: Vec<Frame> = out
+            .iter()
+            .filter_map(|action| match action {
+                Action::Reply(frame) | Action::Rebroadcast(frame) => Some(Frame::parse(&frame.bytes).unwrap()),
+                Action::Deliver(_) => None,
+            })
+            .collect();
+        assert!(frames.iter().all(|frame| !frame.route.is_flood()), "{label}: a frame was flooded");
+        let events = delivered(&out);
+        assert_eq!(events.len(), 1, "{label}: {events:?}");
+        if let Some(reason) = failure {
+            assert!(frames.is_empty(), "{label}: a frame was sent");
+            assert!(
+                matches!(events[0], Event::SendFailed { token: Some(77), reason: got } if *got == reason),
+                "{label}: {events:?}"
+            );
+            continue;
+        }
+        assert!(
+            matches!(events[0], Event::Sent { is_flood: false, token: Some(77), crc: None, .. }),
+            "{label}: {events:?}"
+        );
+        let Ok([mut frame]) = <[Frame; 1]>::try_from(frames) else {
+            panic!("{label}: the command did not send exactly one frame");
+        };
+        assert_eq!(frame.route, RouteType::Direct, "{label}");
+        assert_eq!(frame.payload_kind(), Some(PayloadType::Path), "{label}");
+        assert_eq!(Some(&frame.path), out_path.as_ref(), "{label}");
+
+        // Bob receives the frame after the relays removed their hops from the outer path
+        frame.path = Path::empty(frame.path.hash_size()).unwrap();
+        let mut got = Vec::new();
+        b.ingest_first(frame, None, &mut b_st, 40, &mut got);
+        assert_eq!(b_st.contact(&alice.public_key()).unwrap().out_path, Some(return_path), "{label}");
+    }
+}
+
+// A request correlates its reply by peer and reflected tag.
+// Event::Sent includes the token (real timeout, request tag in the CRC slot), and the reply that reflects the tag
+// returns the token, consumed on first match.
+// A second reply, matching no pending request, surfaces whole and untokened.
 #[test]
 fn request_token_echoed() {
-    // (carrier, the request, its token, the reply's records, the tag it reflects)
-    type Case = (&'static str, fn([u8; 32]) -> Command, u64, Vec<u8>, u32);
+    // (carrier, the request, its token, the reply's records)
+    type Case = (&'static str, fn([u8; 32]) -> Command, u64, Vec<u8>);
     let cases: [Case; 2] = [
         (
             // a voltage record, then a record of unknown type (0x7F) that decoding stops at
@@ -154,7 +223,6 @@ fn request_token_echoed() {
             |to| Command::RequestTelemetry { to, token: Some(9) },
             9,
             vec![0x01, 0x74, 0x01, 0x72, 0x02, 0x7F, 0xAA],
-            1,
         ),
         (
             // a non-telemetry body: temperature-first, no voltage signature
@@ -167,10 +235,9 @@ fn request_token_echoed() {
             },
             11,
             vec![0x01, 0x67, 0x00, 0x00],
-            7,
         ),
     ];
-    for (label, request, token, records, tag) in cases {
+    for (label, request, token, records) in cases {
         let binary = label == "binary";
         let (a, a_st, mut b, mut b_st, alice, bob) = pair();
 
@@ -178,7 +245,7 @@ fn request_token_echoed() {
         let mut out = Vec::new();
         b.build(request(alice.public_key()), &mut b_st, 30, &mut out).unwrap();
         let _ = reply_bytes(&out); // the REQ frame went out
-        match deliver(&out) {
+        let tag = match deliver(&out) {
             Some(Event::Sent {
                 token: got,
                 est_timeout_ms,
@@ -187,10 +254,10 @@ fn request_token_echoed() {
             }) => {
                 assert_eq!(*got, Some(token), "{label}");
                 assert!(*est_timeout_ms > 0, "{label}: a real timeout, not zero");
-                assert!(crc.is_some(), "{label}: the CRC slot holds the tag");
+                u32::from_le_bytes(crc.expect("the CRC slot contains the tag"))
             }
             other => panic!("{label}: expected Event::Sent, got {other:?}"),
-        }
+        };
 
         // Alice replies, then replies again once nothing is pending
         let shared = a.shared_with(&a_st, &bob.public_key()).unwrap();
@@ -265,53 +332,104 @@ fn request_token_echoed() {
     }
 }
 
-// With a telemetry and a binary request both pending to one peer, a reply in telemetry format
-// resolves the telemetry one first (the firmware's check order).
+// With a status, a telemetry and a binary request pending to one peer, a reply resolves the request whose tag it
+// reflects, in any order of arrival and whatever its body.
+// A login reply whose server clock equals one of those tags resolves the pending login and leaves the request pending.
 #[test]
-fn telemetry_before_binary() {
-    let (a, a_st, mut b, mut b_st, alice, bob) = pair();
+fn reply_resolves_request_by_tag() {
+    // The order in which the replies to the status (0), telemetry (1), and binary (2) requests arrive, and the
+    // request whose tag is the server clock of a login reply arriving first.
+    let cases: [([usize; 3], Option<usize>); 4] = [
+        ([2, 1, 0], None),
+        ([1, 2, 0], None),
+        ([0, 2, 1], Some(0)),
+        ([2, 1, 0], Some(2)),
+    ];
+    for (order, login_clock) in cases {
+        let (a, a_st, mut b, mut b_st, alice, bob) = pair();
+        let to = alice.public_key();
+        let requests = [
+            Command::SendStatusReq { to, token: Some(0) },
+            Command::RequestTelemetry { to, token: Some(1) },
+            Command::SendBinaryReq {
+                to,
+                req_type: 0x30,
+                data: vec![],
+                token: Some(2),
+            },
+        ];
+        let tags = requests.map(|request| {
+            let mut out = Vec::new();
+            b.build(request, &mut b_st, 30, &mut out).unwrap();
+            match deliver(&out) {
+                Some(Event::Sent { crc: Some(crc), .. }) => u32::from_le_bytes(*crc),
+                other => panic!("expected Event::Sent with a tag, got {other:?}"),
+            }
+        });
 
-    b.build(
-        Command::RequestTelemetry {
-            to: alice.public_key(),
-            token: Some(1),
-        },
-        &mut b_st,
-        30,
-        &mut Vec::new(),
-    )
-    .unwrap();
-    b.build(
-        Command::SendBinaryReq {
-            to: alice.public_key(),
-            req_type: 0x30,
-            data: vec![],
-            token: Some(2),
-        },
-        &mut b_st,
-        31,
-        &mut Vec::new(),
-    )
-    .unwrap();
+        if login_clock.is_some() {
+            let login = Command::SendLogin {
+                to,
+                password: b"pw".to_vec(),
+                token: Some(3),
+            };
+            b.build(login, &mut b_st, 30, &mut Vec::new()).unwrap();
+        }
 
-    let mut inner = 5u32.to_le_bytes().to_vec();
-    inner.extend_from_slice(&[0x01, 0x74, 0x01, 0x72]); // voltage-first: telemetry format
-    let shared = a.shared_with(&a_st, &bob.public_key()).unwrap();
-    let dm = a
-        .build_dm(&a_st, &bob.public_key(), PayloadType::Response, &shared, &inner, false)
-        .unwrap();
-    let mut out = Vec::new();
-    b.ingest_first(
-        Frame::parse(&dm.serialize().unwrap()).unwrap(),
-        None,
-        &mut b_st,
-        40,
-        &mut out,
-    );
-    assert!(
-        matches!(deliver(&out), Some(Event::Telemetry { token: Some(1), .. })),
-        "the telemetry request resolves first"
-    );
+        let shared = a.shared_with(&a_st, &bob.public_key()).unwrap();
+        // The actions of Bob for a RESPONSE from Alice with the body `inner`
+        let mut respond = |inner: &[u8]| {
+            let dm = a
+                .build_dm(&a_st, &bob.public_key(), PayloadType::Response, &shared, inner, false)
+                .unwrap();
+            let mut out = Vec::new();
+            b.ingest_first(
+                Frame::parse(&dm.serialize().unwrap()).unwrap(),
+                None,
+                &mut b_st,
+                40,
+                &mut out,
+            );
+            out
+        };
+        if let Some(index) = login_clock {
+            let mut inner = tags[index].to_le_bytes().to_vec();
+            // Login OK, no keep-alive, admin role code, admin permissions, blob, firmware level
+            inner.extend_from_slice(&[0, 0, 1, 3, 9, 9, 9, 9, 2]);
+            let out = respond(&inner);
+            assert!(
+                matches!(
+                    deliver(&out),
+                    Some(Event::LoginResult {
+                        success: true,
+                        is_admin: true,
+                        token: Some(3),
+                        ..
+                    })
+                ),
+                "{order:?}: login reply with the clock of request {index} gave {:?}",
+                deliver(&out)
+            );
+        }
+        for index in order {
+            let mut inner = tags[index].to_le_bytes().to_vec();
+            // Voltage-first, so every body parses as telemetry, padded past the length of a login reply
+            inner.extend_from_slice(&[0x01, 0x74, 0x01, 0x72]);
+            inner.extend_from_slice(&[0x55; 28]);
+            let out = respond(&inner);
+            let got = match deliver(&out) {
+                Some(Event::StatusResponse { tag, token, .. }) => (0, *tag, *token),
+                Some(Event::Telemetry {
+                    reflected_timestamp,
+                    token,
+                    ..
+                }) => (1, *reflected_timestamp, *token),
+                Some(Event::BinaryResponse { tag, token, .. }) => (2, *tag, *token),
+                other => panic!("{order:?}: unexpected reply event {other:?}"),
+            };
+            assert_eq!(got, (index, tags[index], Some(index as u64)), "{order:?}");
+        }
+    }
 }
 
 // Every peer-addressed command has the same NoContact guard, so to a stranger it delivers

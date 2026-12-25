@@ -15,6 +15,8 @@
 //! The `{device}` level of a topic and the `origin_id` of a message are the same uppercase hex public key.
 //!
 //! [`survey`] schedules the queries that collect the region scopes of each neighbour.
+//! [`poll`] defines the signed `telemetry`, `pollkey`, and `fwinfo` messages of a repeater poller and decodes poll
+//! replies.
 
 // Entry storage of `survey` is a `Vec` passed in at construction and never grown
 extern crate alloc;
@@ -24,6 +26,7 @@ pub mod message;
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
 pub mod policy;
+pub mod poll;
 pub mod settings;
 pub mod survey;
 pub mod time;
@@ -37,7 +40,7 @@ pub use message::PacingStats;
 pub use message::{
     Neighbor, NeighborStatus, Neighbors, Packet, Position, Stats, Status, write_neighbors, write_packet, write_status,
 };
-pub use policy::{PublishPolicy, TxPublish};
+pub use policy::{PublishPolicy, TxPublish, is_marked_name};
 pub use settings::Settings;
 pub use survey::{Entry, SCOPES_MAX, Survey, Tick, join_scopes};
 pub use time::Timestamp;
