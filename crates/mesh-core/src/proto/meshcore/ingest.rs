@@ -403,13 +403,20 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     }
 
     /// Dispatch a decrypted `RESPONSE` body from `from` (arriving bare or as a `PATH` extra) against pending requests
-    /// in priority order: anonymous queries (matched by peer and reflected tag), pending login to `from` (delivered as
-    /// [`Event::LoginResult`]), pending status request, and pending binary or telemetry request.
+    /// in priority order: anonymous queries and status, telemetry and binary requests (matched by peer and reflected
+    /// tag), the login to `from` (delivered as [`Event::LoginResult`]), and a pending status request matched by peer.
     /// Any unmatched response (such as an unsolicited sensor push) is delivered as an untokened
     /// [`Event::BinaryResponse`].
     pub(super) fn handle_contact_response(from: &[u8; 32], raw: &[u8], st: &mut State, out: &mut Vec<Action<Event>>) {
+        // A login reply leads with the server's clock, which can equal the tag of a pending request.
+        // A status body is longer than a login reply, so a login reply never resolves a status request by tag.
+        // An anonymous or binary body can have the login reply layout, so only a login awaiting its first reply
+        // precedes those requests.
+        let login_reply = login::is_granted_reply(raw);
+        let login_first = login_reply && st.has_pending_login(from);
         // Anonymous replies reflect the request tag in the leading 4 bytes and match peer and tag
         if raw.len() >= 8
+            && !login_first
             && let Some(kind) = st.take_pending(from, u32::from_le_bytes(raw[..4].try_into().unwrap()))
         {
             let event = match kind {
@@ -443,8 +450,52 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             out.push(Action::Deliver(event));
             return;
         }
-        if st.has_pending_login(from) {
-            let token = st.take_pending_login(from).flatten();
+        // Status, telemetry and binary replies reflect the request tag in the leading 4 bytes and match peer and tag
+        let tag = Reader::new(raw).u32_le().ok();
+        if let Some(tag) = tag {
+            if raw.len() > 4
+                && !login_reply
+                && let Some(token) = st.take_pending_status(from, Some(tag))
+            {
+                out.push(Action::Deliver(Event::StatusResponse {
+                    from: *from,
+                    tag,
+                    data: raw[4..].to_vec(),
+                    token,
+                }));
+                return;
+            }
+            if st.has_pending_telemetry(from, tag)
+                && let Ok(t) = response::parse(raw)
+            {
+                let token = st.take_pending_telemetry(from, tag).flatten();
+                out.push(Action::Deliver(Event::Telemetry {
+                    from: *from,
+                    reflected_timestamp: t.reflected_timestamp,
+                    readings: alloc::boxed::Box::new(t.readings),
+                    // The raw record bytes verbatim (with the cipher's zero-pad tail), since decoding
+                    // stops at an unknown record type and would truncate a forwarded body.
+                    lpp: alloc::boxed::Box::new(raw[4..].to_vec()),
+                    token,
+                }));
+                return;
+            }
+            if raw.len() > 4
+                && !login_first
+                && let Some(token) = st.take_pending_binary(from, tag)
+            {
+                out.push(Action::Deliver(Event::BinaryResponse {
+                    from: *from,
+                    tag,
+                    data: raw[4..].to_vec(),
+                    token,
+                }));
+                return;
+            }
+        }
+        // A login reply leads with the server's clock, so it matches the login to `from` by sender.
+        // The login entry is retained after its first reply because a server replies to each of two logins.
+        if let Some(token) = st.claim_login_reply(from, login_reply) {
             // Treat a malformed login reply body as a failed login
             let reply = login::parse_reply(raw).unwrap_or(login::LoginReply {
                 success: false,
@@ -468,46 +519,24 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }));
             return;
         }
-        if raw.len() > 4 && st.has_pending_status(from) {
-            let token = st.take_pending_status(from).flatten();
+        let Some(tag) = tag else {
+            return;
+        };
+        // An upstream repeater before v1.6.0 prefixes a status reply with its clock, so a reply with another tag that
+        // is not a login reply matches the pending status request by sender.
+        if raw.len() > 4
+            && !login_reply
+            && let Some(token) = st.take_pending_status(from, None)
+        {
             out.push(Action::Deliver(Event::StatusResponse {
                 from: *from,
+                tag,
                 data: raw[4..].to_vec(),
-                token,
-            }));
-            return;
-        }
-        // Correlation is peer-keyed rather than tag-keyed, so a simultaneous telemetry and binary
-        // request to the same peer resolves the telemetry one first (the firmware's check order).
-        if raw.len() > 4 && st.has_pending_binary(from) && !st.has_pending_telemetry(from) {
-            let token = st.take_pending_binary(from).flatten();
-            out.push(Action::Deliver(Event::BinaryResponse {
-                from: *from,
-                tag: u32::from_le_bytes(raw[..4].try_into().unwrap()),
-                data: raw[4..].to_vec(),
-                token,
-            }));
-            return;
-        }
-        if st.has_pending_telemetry(from)
-            && let Ok(t) = response::parse(raw)
-        {
-            let token = st.take_pending_telemetry(from).flatten();
-            out.push(Action::Deliver(Event::Telemetry {
-                from: *from,
-                reflected_timestamp: t.reflected_timestamp,
-                readings: alloc::boxed::Box::new(t.readings),
-                // The raw record bytes verbatim (with the cipher's zero-pad tail), since decoding
-                // stops at an unknown record type and would truncate a forwarded body.
-                lpp: alloc::boxed::Box::new(raw[4..].to_vec()),
                 token,
             }));
             return;
         }
         // Unsolicited response: deliver the full body and tag as an untokened BinaryResponse
-        let Ok(tag) = Reader::new(raw).u32_le() else {
-            return;
-        };
         out.push(Action::Deliver(Event::BinaryResponse {
             from: *from,
             tag,

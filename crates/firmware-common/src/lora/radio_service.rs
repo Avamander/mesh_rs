@@ -83,7 +83,7 @@ pub enum Reason {
     Check,
     /// The bootloader does not accept the image, detail is the bootloader version
     Rejected,
-    /// The chip reports another part than the image is for
+    /// The chip reports a different part than the image expects
     WrongChip,
     /// A radio command failed
     Radio,

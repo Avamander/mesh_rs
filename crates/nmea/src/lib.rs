@@ -117,7 +117,7 @@ pub struct SvInView {
     pub cno_dbhz: Option<u8>,
 }
 
-/// Satellites in view for this talker's system, one GSV sentence's worth.
+/// Satellites in view for this talker's system from one GSV sentence.
 /// A full sky for a system takes every sentence of its cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Gsv {

@@ -309,6 +309,20 @@ pub struct LoginReply {
     pub fw_ver: u8,
 }
 
+/// Whether `raw` is the body of a successful login reply followed by less than one cipher block of zero padding.
+/// The body is [`REPLY_LEN`] bytes with a role code of 0 to 2, a nonzero blob and a nonzero firmware level.
+/// An empty binary reply is all zero after its tag, and a status block is longer.
+#[must_use]
+pub fn is_granted_reply(raw: &[u8]) -> bool {
+    raw.len() < REPLY_LEN + 16
+        && raw.get(REPLY_LEN..).is_some_and(|pad| pad.iter().all(|&b| b == 0))
+        && raw[4] == RESP_SERVER_LOGIN_OK
+        && raw[6] <= 2
+        && raw[12] != 0
+        // A server of this implementation sends a zero blob once per boot, with `FIRMWARE_VER_LEVEL`
+        && (raw[8..12] != [0; 4] || raw[12] == FIRMWARE_VER_LEVEL)
+}
+
 /// Parse a decrypted login RESPONSE body (still zero-padded).
 /// An unknown resp code parses as `success: false`, and the legacy bare "OK" as a granted login with no metadata.
 ///

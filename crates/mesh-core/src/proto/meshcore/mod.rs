@@ -214,7 +214,7 @@ pub struct MeshCoreProto<F: PacketFilter = NoFilter> {
     /// Node preferences, embedded whole.
     /// `channels` is drained into [`State`] at construction and left empty here.
     cfg: Config,
-    /// When set, a DM to the local node's hash that no resident contact can decrypt emits
+    /// True when a DM to the local node's hash that no resident contact can decrypt emits
     /// [`Event::ContactFault`], so a flash-backed driver can fetch the sender and re-feed the frame
     /// instead of dropping it.
     cold_contacts: bool,
@@ -223,7 +223,7 @@ pub struct MeshCoreProto<F: PacketFilter = NoFilter> {
     in_contact_resume: bool,
     /// Contacts held in the driver's store (`0` without a store)
     stored_contacts: usize,
-    /// When set, the frames of own text and data sends are recorded in [`State::own_tx`] for their transmit outcome
+    /// True when the frames of tracked own sends are recorded in [`State::own_tx`] for their transmit outcome
     tx_outcomes: bool,
     /// Relay filter
     filter: F,

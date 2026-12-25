@@ -16,7 +16,7 @@ const MAGIC: [u8; 4] = *b"MCID";
 const VERSION_SEED: u8 = 1;
 /// The record holds the 64-byte expanded key itself, which no seed produces
 const VERSION_EXPANDED: u8 = 2;
-/// A record's length on flash: magic(4) | version(1) | key | sha256 head(4), padded to the 4-byte
+/// Record length in bytes on flash: magic(4) | version(1) | key | sha256 head(4), padded to the 4-byte
 /// write granularity.
 const fn record_len(key_len: usize) -> usize {
     (5 + key_len + 4).next_multiple_of(4)

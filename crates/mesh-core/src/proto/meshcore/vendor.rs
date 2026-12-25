@@ -43,7 +43,7 @@ pub const SUB_HIST_END: u8 = 0x0B;
 pub const SUB_FILE_LIST: u8 = 0x0C;
 /// Start writing a file to the card
 pub const SUB_FILE_PUT: u8 = 0x0D;
-/// One run of a written file's bytes
+/// One chunk of bytes for a written file
 pub const SUB_FILE_DATA: u8 = 0x0E;
 /// Abandon the file being written
 pub const SUB_FILE_STOP: u8 = 0x0F;

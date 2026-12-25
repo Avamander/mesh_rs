@@ -3,7 +3,7 @@
 use super::*;
 
 // The node folds a fresh tag ahead of the caller's body and reports it in `Sent`, the id the peer's RESPONSE reflects.
-// The receiver decodes the tag leading the plaintext, also with an empty caller body.
+// The receiver decodes the tag leading the plaintext, even with an empty caller body.
 #[test]
 fn anon_req_tag_prefix() {
     let me = ident(1, Role::Chat);
@@ -474,6 +474,51 @@ fn reply_path_and_grant() {
         let reply = Frame::parse(&reply_bytes(&out)).unwrap();
         assert_eq!(open_login_reply(&client, &server_id, &reply)[7], replied, "{label}");
         assert_eq!(st.acl_perms(&client.public_key()), acl, "{label}");
+    }
+}
+
+// A repeater replies to a flooded login with a flooded PATH return and clears the client's cached `out_path`.
+// It replies to a DIRECT login with a RESPONSE, sent DIRECT over the cached `out_path` or flooded when none is cached.
+#[test]
+fn login_reply_route() {
+    let client_id = ident(1, Role::Chat);
+    let server_id = ident(2, Role::Repeater);
+    let (mut server, mut st) = resident_node(server_id.clone(), login_cfg(Some(b"guest"), None));
+    server.set_unix_time(5000);
+    let (mut client, mut cst) = resident_node(client_id.clone(), Config::default());
+    client.set_unix_time(5000);
+    learn_each_other(&mut client, &mut cst, &mut server, &mut st);
+
+    let stored = || Some(Path::new(1, vec![0x11, 0x22]).unwrap());
+    // Case tuple: label, login route, `out_path` before login, reply payload type, whether the reply is flooded,
+    // reply outer path, and `out_path` after login.
+    type Case = (&'static str, RouteType, Option<Path>, PayloadType, bool, &'static [u8], Option<Path>);
+    let cases: [Case; 3] = [
+        ("flooded", RouteType::Flood, stored(), PayloadType::Path, true, &[], None),
+        (
+            "DIRECT with an out_path",
+            RouteType::Direct,
+            stored(),
+            PayloadType::Response,
+            false,
+            &[0x11, 0x22],
+            stored(),
+        ),
+        ("DIRECT without an out_path", RouteType::Direct, None, PayloadType::Response, true, &[], None),
+    ];
+    for (ts, (label, route, before, want_kind, want_flood, want_path, after)) in (5000..).zip(cases) {
+        let key = client_id.public_key();
+        st.contacts.iter_mut().find(|c| c.public_key == key).unwrap().out_path = before;
+        let req = login_request(&client_id, &server_id, b"guest", ts, route, Path::empty(1).unwrap());
+        let mut out = Vec::new();
+        server.ingest_first(req, None, &mut st, 0, &mut out);
+
+        let reply = Frame::parse(&reply_bytes(&out)).unwrap();
+        assert_eq!(reply.payload_kind(), Some(want_kind), "{label}");
+        assert_eq!(reply.route.is_flood(), want_flood, "{label}");
+        assert_eq!(reply.route.is_direct(), !want_flood, "{label}");
+        assert_eq!(reply.path.hops(), want_path, "{label}");
+        assert_eq!(st.contact(&key).unwrap().out_path, after, "{label}");
     }
 }
 
@@ -996,6 +1041,90 @@ fn send_login_result_routes() {
     }
 }
 
+// The reply to a second login that arrives after the reply to the first is a login result with the token of the
+// second login, with and without a status request sent in between, and the status reply resolves that request.
+// An empty binary reply after both login replies is not a login result.
+#[test]
+fn second_login_reply_is_login_result() {
+    for status_pending in [false, true] {
+        let client_id = ident(21, Role::Chat);
+        let server_id = ident(22, Role::Repeater);
+        let to = server_id.public_key();
+        let client_key = client_id.public_key();
+        let (mut client, mut cst) = MeshCoreProto::new(client_id, Config::default());
+        let (mut server, mut sst) = MeshCoreProto::new(server_id, login_cfg(Some(b"guest"), Some(b"admin123")));
+        client.set_unix_time(5000);
+        server.set_unix_time(5000);
+        learn_each_other(&mut server, &mut sst, &mut client, &mut cst);
+        learn_each_other(&mut client, &mut cst, &mut server, &mut sst);
+
+        // Send `cmd` from the client to the server and return the server's reply frame
+        let mut exchange = |cmd: Command, client: &mut MeshCoreProto, cst: &mut State| {
+            let mut out = Vec::new();
+            client.build(cmd, cst, 0, &mut out).unwrap();
+            let mut sout = Vec::new();
+            server.ingest_first(Frame::parse(&reply_bytes(&out)).unwrap(), None, &mut sst, 0, &mut sout);
+            Frame::parse(&reply_bytes(&sout)).unwrap()
+        };
+        let login = |password: &[u8], token| Command::SendLogin {
+            to,
+            password: password.to_vec(),
+            token: Some(token),
+        };
+        let guest_reply = exchange(login(b"guest", 1), &mut client, &mut cst);
+        let admin_reply = exchange(login(b"admin123", 2), &mut client, &mut cst);
+
+        let ingest = |reply: Frame, client: &mut MeshCoreProto, cst: &mut State| {
+            let mut out = Vec::new();
+            client.ingest_first(reply, None, cst, 0, &mut out);
+            out
+        };
+        let login_result = |out: &[Action<Event>]| {
+            out.iter().find_map(|a| match a {
+                Action::Deliver(Event::LoginResult {
+                    success: true,
+                    is_admin,
+                    token,
+                    ..
+                }) => Some((*is_admin, *token)),
+                _ => None,
+            })
+        };
+        let out = ingest(guest_reply, &mut client, &mut cst);
+        assert_eq!(login_result(&out), Some((false, Some(2))), "status pending {status_pending}");
+
+        let status_reply = status_pending
+            .then(|| exchange(Command::SendStatusReq { to, token: Some(3) }, &mut client, &mut cst));
+        let out = ingest(admin_reply, &mut client, &mut cst);
+        assert_eq!(login_result(&out), Some((true, Some(2))), "status pending {status_pending}");
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::Deliver(Event::StatusResponse { .. }))),
+            "a login reply is not a status reply"
+        );
+        if let Some(status_reply) = status_reply {
+            let out = ingest(status_reply, &mut client, &mut cst);
+            assert!(out.iter().any(|a| matches!(
+                a,
+                Action::Deliver(Event::StatusResponse { token: Some(3), .. })
+            )));
+        }
+
+        // An empty binary reply is all zero after its tag once the cipher pads it to 16 bytes
+        let shared = server.shared_with(&sst, &client_key).unwrap();
+        let empty = server
+            .build_dm(&sst, &client_key, PayloadType::Response, &shared, &[7, 0, 0, 0], false)
+            .unwrap();
+        let out = ingest(Frame::parse(&empty.serialize().unwrap()).unwrap(), &mut client, &mut cst);
+        assert_eq!(login_result(&out), None, "status pending {status_pending}");
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Deliver(Event::BinaryResponse { token: None, .. }))),
+            "an empty binary reply after an answered login is a binary response"
+        );
+    }
+}
+
 // A login to a room-server contact inserts the sync-since resume cursor between the timestamp and
 // the password: 0 for a fresh contact, then the newest pushed post's timestamp, forward-only, so a
 // re-pushed post is re-ACKed without replaying the room on the next login.
@@ -1184,6 +1313,7 @@ fn status_reply_token() {
         .find_map(|a| match a {
             Action::Deliver(Event::StatusResponse {
                 from,
+                tag: 8000,
                 data,
                 token: Some(11),
             }) if *from == server_id.public_key() => Some(data.clone()),
