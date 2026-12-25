@@ -38,7 +38,11 @@ pub enum Input<'a, P: MeshProtocol> {
     },
     /// The frame with content tag `tag` did not key up.
     /// Only a host driver whose transports report failures sends it.
-    TxFailed { tag: TxTag, reason: TxFailure, now: Instant },
+    TxFailed {
+        tag: TxTag,
+        reason: TxFailure,
+        now: Instant,
+    },
 }
 
 impl<P: MeshProtocol> Input<'_, P> {
@@ -235,6 +239,11 @@ impl<P: MeshProtocol> NodeEngine<P> {
         self.proto.set_reboot_served(served);
     }
 
+    /// See [`MeshProtocol::set_power_off_served`]: whether the host powers the node off on `poweroff`
+    pub fn set_power_off_served(&mut self, served: Option<fn() -> bool>) {
+        self.proto.set_power_off_served(served);
+    }
+
     /// See [`MeshProtocol::set_ota_dfu`]: whether the board can reboot into BLE DFU
     pub fn set_ota_dfu(&mut self, check: Option<crate::DfuCheck>) {
         self.proto.set_ota_dfu(check);
@@ -322,10 +331,12 @@ impl<P: MeshProtocol> NodeEngine<P> {
                         dispatch: self.dedup.seen(key, SeenRole::Dispatch, now),
                         forward: self.dedup.seen(key, SeenRole::Forward, now),
                     };
-                    if already.dispatch && already.forward {
-                        // Fully seen, nothing left to dispatch or relay
+                    // A copy of a packet seen in either role counts as a duplicate
+                    if already.dispatch || already.forward {
                         self.proto.note_duplicate(&pkt, state, &mut actions);
-                    } else {
+                    }
+                    // A fully seen packet has nothing left to dispatch or relay
+                    if !(already.dispatch && already.forward) {
                         let did =
                             self.proto
                                 .ingest(pkt, meta.as_ref(), state, now, &mut actions, RxDedup { key, already });

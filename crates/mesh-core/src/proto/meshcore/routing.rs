@@ -13,7 +13,7 @@
 use alloc::vec::Vec;
 
 use super::header::{Frame, Path, PayloadType, RouteType};
-use super::transport::calc_transport_code;
+use super::transport::{transport_code_input, transport_code_of};
 
 /// Loop-detection strictness for FLOOD: drop a packet whose path contains the local node's hash >= the
 /// threshold.
@@ -267,9 +267,9 @@ fn flood_append(policy: &ForwardPolicy<'_>, pkt: Frame, our_pubkey: &[u8; 32]) -
     if pkt.payload_type == (PayloadType::Advert as u8) && pkt.path.hop_count() >= policy.flood_max_advert {
         return None;
     }
-    // Do not retransmit once the path reaches MAX_HOP_COUNT or MAX_PATH_SIZE. Divergence:
-    // upstream checks only the 64-byte buffer, which would allow a 64th 1-byte hop to overflow
-    // the 6-bit hop count.
+    // Do not retransmit once the path reaches MAX_HOP_COUNT or MAX_PATH_SIZE.
+    // Divergence from stock before fb0aab44, which checks only the 64-byte buffer, so a 64th 1-byte hop overflows the
+    // 6-bit hop count.
     let mut fwd = pkt;
     fwd.path.append_self(our_pubkey).ok()?;
     Some(fwd)
@@ -297,11 +297,14 @@ fn transport_code_allowed(policy: &ForwardPolicy<'_>, pkt: &Frame) -> bool {
     if code0 == 0 {
         return pkt.path.hop_count() < policy.flood_max_unscoped;
     }
-    policy.any_scope
-        || policy
-            .transport_keys
-            .iter()
-            .any(|key| calc_transport_code(key, pkt.payload_type, &pkt.payload) == code0)
+    if policy.any_scope {
+        return true;
+    }
+    let input = transport_code_input(pkt.payload_type, &pkt.payload);
+    policy
+        .transport_keys
+        .iter()
+        .any(|key| transport_code_of(key, &input) == code0)
 }
 
 #[cfg(test)]

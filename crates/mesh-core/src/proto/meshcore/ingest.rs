@@ -217,11 +217,12 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             FloodScope::Pinned(key) => Some(key),
             _ => None,
         };
+        let input = transport::transport_code_input(pkt.payload_type, &pkt.payload);
         let region = self
             .cfg
             .regions
             .iter()
-            .position(|r| transport::calc_transport_code(&r.key, pkt.payload_type, &pkt.payload) == code);
+            .position(|r| transport::transport_code_of(&r.key, &input) == code);
         if let Some(i) = region {
             transport::RxScope::Known {
                 region: u8::try_from(i).ok(),
@@ -231,7 +232,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             .iter()
             .flatten()
             .filter_map(pinned)
-            .any(|key| transport::calc_transport_code(&key, pkt.payload_type, &pkt.payload) == code)
+            .any(|key| transport::transport_code_of(&key, &input) == code)
         {
             transport::RxScope::Known { region: None }
         } else {
@@ -252,10 +253,11 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// unscoped.
     pub(super) fn matching_region(&self, pkt: &Frame) -> Option<&transport::Region> {
         let code = Self::flood_scope_code(pkt)?;
+        let input = transport::transport_code_input(pkt.payload_type, &pkt.payload);
         self.cfg
             .regions
             .iter()
-            .find(|r| transport::calc_transport_code(&r.key, pkt.payload_type, &pkt.payload) == code)
+            .find(|r| transport::transport_code_of(&r.key, &input) == code)
     }
 
     /// Verify and record an ADVERT payload (received or imported), emitting contact and advert
@@ -311,12 +313,6 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // is still relayed).
         let replay = existing.is_some_and(|i| adv.timestamp <= st.contacts[i].last_advert_ts);
         if !replay {
-            // The DM secret depends only on the two pubkeys, so skip the scalar mult when cached
-            let shared = if existing.and_then(|i| st.contacts[i].shared_secret).is_none() {
-                crypto::shared_secret(&self.identity.scalar(), &adv.public_key).ok()
-            } else {
-                None
-            };
             // `is_new` distinguishes a first-time contact (full-record push) from a refresh of a
             // known one, captured before upsert, which would make every contact "known".
             let is_new = existing.is_none();
@@ -348,7 +344,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 } else {
                     WhenFull::Reject
                 };
-                let stored = st.upsert_advert(existing, &adv, shared, now, self.unix_time, when_full);
+                // The DM secret is derived at the first DM to or from the contact
+                let stored = st.upsert_advert(existing, &adv, None, now, self.unix_time, when_full);
                 if let AdvertStore::Overwrote { evicted } = &stored {
                     out.push(Action::Deliver(self.lost_slot(evicted)));
                 }
@@ -775,12 +772,31 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         }
         // A flood-routed PATH triggers a reciprocal, extra-less PATH return sent DIRECT via the
         // learned route, so the peer obtains a return path without a further exchange.
+        // Matching upstream, only the chat role sends this reciprocal PATH.
         if pkt.route.is_flood()
+            && self.identity.role == Role::Chat
             && let Some(f) = self.build_path_return(st, &from, &pkt.path, 0, &[], learned)
         {
             out.push(Action::Reply(f));
         }
         true
+    }
+
+    /// Queue a PATH return to `peer`, sent DIRECT over the stored `out_path` after [`RETURN_PATH_RETRY_MS`].
+    /// Called when `peer` floods a RESPONSE or ACK despite a stored outbound route on this node.
+    /// Upstream's chat node sends the PATH again in that case, since `peer` may not have received the reciprocal PATH.
+    fn retry_path_return(&mut self, pkt: &Frame, peer: &[u8; 32], st: &State, out: &mut Vec<Action<Event>>) {
+        if self.identity.role != Role::Chat || !pkt.route.is_flood() {
+            return;
+        }
+        let Some(via) = st.contact(peer).and_then(|c| c.out_path.clone()) else {
+            return;
+        };
+        if let Some(f) = self.build_path_return(st, peer, &pkt.path, 0, &[], Some(via)) {
+            out.push(Action::Reply(f.with_pacing(TxPacing::Hold {
+                ms: RETURN_PATH_RETRY_MS,
+            })));
+        }
     }
 
     /// Locally process `pkt` by payload kind, pushing Deliver/Reply actions.
@@ -827,6 +843,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     DmOpen::Opened(from, raw) => {
                         for_us = true; // a RESPONSE that decrypts is addressed to the local node
                         Self::handle_contact_response(&from, &raw, st, out);
+                        self.retry_path_return(pkt, &from, st, out);
                     }
                     unopened => {
                         // An anonymous query's reply can come from a peer not in the contact
@@ -858,8 +875,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                             if self.identity.role == Role::Room {
                                 st.record_client_activity(&from, now);
                             }
-                            let reply = if self.identity.role == Role::Room
-                                && raw.get(4) == Some(&REQ_TYPE_KEEP_ALIVE)
+                            let reply = if self.identity.role == Role::Room && raw.get(4) == Some(&REQ_TYPE_KEEP_ALIVE)
                             {
                                 self.room_keep_alive(pkt, &from, &raw, st, now)
                             } else {
@@ -926,11 +942,16 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 // Match the ACK against pending room pushes or pending text sends.
                 // A matched ACK is marked `for_us` so a repeater does not relay an ACK addressed to itself.
                 if let Ok(crc) = ack::parse_payload(&pkt.payload) {
+                    // Recipient of the pending send, read before the match removes the entry
+                    let peer = st.pending_acks.iter().find(|e| e.crcs.contains(&crc)).map(|e| e.to);
                     if st.resolve_push_ack(&crc) {
                         for_us = true;
                     } else if let Some(outcome) = st.resolve_ack(&crc) {
                         for_us = matches!(outcome, state::AckOutcome::First { .. });
                         out.push(Action::Deliver(Self::ack_event(outcome)));
+                        if let Some(peer) = peer.filter(|_| for_us) {
+                            self.retry_path_return(pkt, &peer, st, out);
+                        }
                     }
                 }
             }

@@ -77,12 +77,12 @@ fn path_hop_byte_limits() {
 
         // Relaying: the last free hop goes out with our hash, a full path is not retransmitted.
         // Upstream Mesh::routeRecvPacket relays only while
-        // (n + 1) * hash_size <= MAX_PATH_SIZE.
+        // (n + 1) * hash_size <= MAX_PATH_SIZE, and since fb0aab44 only while n < 63.
         let last_free = flood(Path::new(hash_size, hops_of(max_hops - 1)).unwrap());
         let relayed = forward(&repeater, last_free, &me).expect("the last free hop is relayed");
         assert_eq!(relayed.path.hop_count(), max_hops);
         assert!(relayed.serialize().is_ok(), "{hash_size}-byte hashes");
-        // Divergence: upstream's byte check admits a 64th 1-byte hop, overflowing the 6-bit count
+        // Divergence from stock before fb0aab44, whose byte check admits a 64th 1-byte hop, overflowing the 6-bit count
         assert!(
             forward(&repeater, flood(full), &me).is_none(),
             "{hash_size}-byte hashes: a full path is not relayed"
