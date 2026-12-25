@@ -15,11 +15,11 @@ pub const PROFILE_LEN: usize = 80;
 
 /// Battery profile of the MeshPocket V2 cell
 pub const PROFILE: [u8; PROFILE_LEN] = [
-    0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAE, 0xC4, 0xBF, 0xC6, 0xB3, 0xAB, 0xC7, 0x9F,
-    0x8F, 0xD9, 0xC5, 0xA3, 0x92, 0x78, 0x65, 0x57, 0x4E, 0x4B, 0x46, 0x7E, 0x4F, 0xE0, 0x3A, 0xE7,
-    0xC1, 0xC9, 0xCD, 0xD3, 0xD5, 0xD6, 0xD8, 0xD9, 0xCF, 0xD1, 0xBF, 0xB2, 0xAC, 0xB1, 0xAF, 0xC2,
-    0xAA, 0xC7, 0xCE, 0xCE, 0xE6, 0xFF, 0xFF, 0x49, 0x20, 0x00, 0xAB, 0x10, 0x00, 0xB0, 0x44, 0x00,
-    0x00, 0x00, 0x64, 0x28, 0xD3, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xA6,
+    0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAE, 0xC4, 0xBF, 0xC6, 0xB3, 0xAB, 0xC7, 0x9F, 0x8F, 0xD9, 0xC5,
+    0xA3, 0x92, 0x78, 0x65, 0x57, 0x4E, 0x4B, 0x46, 0x7E, 0x4F, 0xE0, 0x3A, 0xE7, 0xC1, 0xC9, 0xCD, 0xD3, 0xD5, 0xD6,
+    0xD8, 0xD9, 0xCF, 0xD1, 0xBF, 0xB2, 0xAC, 0xB1, 0xAF, 0xC2, 0xAA, 0xC7, 0xCE, 0xCE, 0xE6, 0xFF, 0xFF, 0x49, 0x20,
+    0x00, 0xAB, 0x10, 0x00, 0xB0, 0x44, 0x00, 0x00, 0x00, 0x64, 0x28, 0xD3, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xA6,
 ];
 
 mod reg {
@@ -77,8 +77,8 @@ pub struct GaugeReading {
     pub soc_percent: u8,
     /// Temperature in 0.1 °C units
     pub temperature_dc: i16,
-    /// Registers 0x10..=0x5F equal [`PROFILE`]
-    pub profile_matches: bool,
+    /// True when `UPDATE_FLG` is set, indicating a profile is loaded (cleared by a gauge power-on reset)
+    pub profile_loaded: bool,
     /// `MODE_CONFIG` is active, so the measurements are current.
     /// In sleep mode they are the last ones taken.
     pub active: bool,
@@ -148,21 +148,20 @@ impl<I2C: I2c, D: DelayNs> Cw2217<I2C, D> {
         self.restart_into(mode::ACTIVE).await
     }
 
-    /// Read the mode, state of charge, cell voltage and temperature, and compare the profile registers with
-    /// [`PROFILE`].
+    /// Read the mode, state of charge, cell voltage, temperature and `UPDATE_FLG`
     pub async fn read(&mut self) -> Result<GaugeReading, Error<I2C::Error>> {
         let active = self.read_u8(reg::MODE_CONFIG).await? == mode::ACTIVE;
         let soc = self.read_u16(reg::SOC).await?;
         let vcell = self.read_u16(reg::VCELL).await?;
         let temp = self.read_u8(reg::TEMP).await?;
-        let profile_matches = self.profile_matches().await?;
+        let profile_loaded = self.read_u8(reg::SOC_ALERT).await? & UPDATE_FLG != 0;
         Ok(GaugeReading {
             // VCELL is in units of 312.5 µV
             voltage_mv: ((u32::from(vcell) * 5) >> 4) as u16,
             soc_percent: ((soc >> 8) as u8).min(100),
             // TEMP is in units of 0.5 °C from -40 °C
             temperature_dc: i16::from(temp) * 5 - 400,
-            profile_matches,
+            profile_loaded,
             active,
         })
     }
@@ -217,9 +216,6 @@ impl<I2C: I2c, D: DelayNs> Cw2217<I2C, D> {
     }
 
     async fn write_u8(&mut self, register: u8, value: u8) -> Result<(), Error<I2C::Error>> {
-        self.i2c
-            .write(ADDR, &[register, value])
-            .await
-            .map_err(Error::I2c)
+        self.i2c.write(ADDR, &[register, value]).await.map_err(Error::I2c)
     }
 }

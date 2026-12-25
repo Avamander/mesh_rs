@@ -164,7 +164,7 @@ fn patch_script(script: &mut Script, reported_version: u8) {
 }
 
 fn cold_start(spi: &mut Script) {
-    patch_script(spi, 0x13);
+    patch_script(spi, 0x16);
     spi.command(&[1, 0x11]);
     spi.command(&[1, 0x20, 6, 0, 2, 0x71, 0]);
     spi.command(&[1, 0x12, 5, 0x22]);
