@@ -49,10 +49,9 @@ pub enum ConfigKey {
     AdvertLocation,
     #[n(17)]
     AdvertLocPolicy,
-    #[n(18)]
-    Timezone,
+    // Byte 18 is reserved, so the next key specifies an explicit discriminant
     #[n(19)]
-    Lbt,
+    Lbt = 19,
     #[n(20)]
     LocalAdvertInterval,
     #[n(21)]
@@ -133,7 +132,6 @@ impl ConfigKey {
         ConfigKey::TxPower,
         ConfigKey::AdvertLocation,
         ConfigKey::AdvertLocPolicy,
-        ConfigKey::Timezone,
         ConfigKey::Lbt,
         ConfigKey::LocalAdvertInterval,
         ConfigKey::SelfAdvertInterval,
@@ -278,9 +276,6 @@ pub enum ConfigValue {
     /// The policy's own wire byte, which already round-trips an unknown value verbatim
     #[n(17)]
     AdvertLocPolicy(#[n(0)] u8),
-    /// Legacy fixed offset from UTC in seconds, read only when no rule record exists
-    #[n(18)]
-    Timezone(#[n(0)] i32),
     #[n(19)]
     Lbt {
         #[n(0)]
@@ -473,7 +468,6 @@ impl ConfigValue {
             NodeSetting::DevicePin(pin) => ConfigValue::DevicePin(DevicePin::to_wire(*pin)),
             NodeSetting::AdvertLocation(at) => ConfigValue::AdvertLocation(at.map(|(lat, lon)| LatLon { lat, lon })),
             NodeSetting::AdvertLocPolicy(policy) => ConfigValue::AdvertLocPolicy(policy.as_u8()),
-            NodeSetting::Timezone(secs) => ConfigValue::Timezone(*secs),
             NodeSetting::TimezoneRule { rule, source } => ConfigValue::TimezoneRule {
                 rule: rule_text(rule)?,
                 source: source.as_u8(),
@@ -577,7 +571,6 @@ impl ConfigValue {
             ConfigValue::DevicePin(pin) => NodeSetting::DevicePin(DevicePin::from_wire(*pin).ok().flatten()),
             ConfigValue::AdvertLocation(at) => NodeSetting::AdvertLocation(at.map(|at| (at.lat, at.lon))),
             ConfigValue::AdvertLocPolicy(byte) => NodeSetting::AdvertLocPolicy(AdvertLocPolicy::from_u8(*byte)),
-            ConfigValue::Timezone(secs) => NodeSetting::Timezone(*secs),
             // `to_setting` falls back to UTC, and `to_setting_checked` drops unparseable rules
             ConfigValue::TimezoneRule { rule, source } => match TzRule::parse(rule) {
                 Ok(rule) => NodeSetting::TimezoneRule {
@@ -647,8 +640,7 @@ impl ConfigValue {
         {
             return None;
         }
-        // A rule this build cannot parse is skipped, so a legacy offset record or the default
-        // applies in its place.
+        // Skip a rule that this build cannot parse, so the default applies
         if let ConfigValue::TimezoneRule { rule, .. } = self
             && TzRule::parse(rule).is_err()
         {
@@ -695,7 +687,6 @@ impl ConfigValue {
             ConfigValue::DevicePin(_) => ConfigKey::DevicePin,
             ConfigValue::AdvertLocation(_) => ConfigKey::AdvertLocation,
             ConfigValue::AdvertLocPolicy(_) => ConfigKey::AdvertLocPolicy,
-            ConfigValue::Timezone(_) => ConfigKey::Timezone,
             ConfigValue::Lbt { .. } => ConfigKey::Lbt,
             ConfigValue::LocalAdvertInterval(_) => ConfigKey::LocalAdvertInterval,
             ConfigValue::SelfAdvertInterval(_) => ConfigKey::SelfAdvertInterval,
@@ -755,29 +746,19 @@ impl Default for TzState {
 const _: () = assert!(core::mem::size_of::<TzState>() <= 56);
 
 /// Builds [`TzState`] from stored settings.
-/// A [`NodeSetting::TimezoneRule`] record takes precedence over a legacy [`NodeSetting::Timezone`] offset.
-/// Without a rule record, the legacy offset becomes a manual fixed rule.
-/// `follow_network` defaults to `true`.
+/// A field without a stored setting has its value from [`TzState::DEFAULT`].
 #[must_use]
 pub fn timezone_state(settings: &[NodeSetting]) -> TzState {
     let mut state = TzState::DEFAULT;
-    let mut legacy = None;
-    let mut ruled = false;
     for setting in settings {
         match setting {
             NodeSetting::TimezoneRule { rule, source } => {
                 state.rule = *rule;
                 state.source = *source;
-                ruled = true;
             }
-            NodeSetting::Timezone(secs) => legacy = Some(*secs),
             NodeSetting::TimezoneFollowNetwork(on) => state.follow_network = *on,
             _ => {}
         }
-    }
-    if let (false, Some(secs)) = (ruled, legacy) {
-        state.rule = TzRule::fixed(secs);
-        state.source = TzSource::Manual;
     }
     state
 }

@@ -268,8 +268,6 @@ fn persistable_settings_round_trip() {
         NodeSetting::AdvertLocation(Some((59_437_000, 24_745_000))),
         NodeSetting::AdvertLocation(None),
         NodeSetting::AdvertLocPolicy(AdvertLocPolicy::Share),
-        // A signed, sub-hour offset (UTC-3:30), so the round-trip checks the sign and the minutes
-        NodeSetting::Timezone(-3 * 3600 - 30 * 60),
         // Southern-hemisphere rule with a non-default transition time, testing both the rule
         // string and the `TzSource` byte.
         NodeSetting::TimezoneRule {
@@ -318,12 +316,10 @@ fn persistable_settings_round_trip() {
     );
 }
 
-/// The rule takes precedence in any record order, and a standalone legacy offset migrates to a
-/// manual fixed rule.
+/// The stored rule and network preference apply independently, each with its default when absent
 #[test]
-fn tz_rule_overrides_offset() {
+fn tz_state_from_settings() {
     let eet = TzRule::parse(b"EET-2EEST,M3.5.0/3,M10.5.0/4").expect("a valid rule");
-    let legacy = NodeSetting::Timezone(5 * 3600 + 45 * 60);
     let ruled = NodeSetting::TimezoneRule {
         rule: eet,
         source: TzSource::Network,
@@ -332,15 +328,14 @@ fn tz_rule_overrides_offset() {
     for (settings, want) in [
         (vec![], TzState::DEFAULT),
         (
-            vec![legacy.clone()],
+            vec![off.clone()],
             TzState {
-                rule: TzRule::fixed(5 * 3600 + 45 * 60),
-                source: TzSource::Manual,
-                follow_network: true,
+                follow_network: false,
+                ..TzState::DEFAULT
             },
         ),
         (
-            vec![legacy.clone(), ruled.clone(), off],
+            vec![ruled.clone(), off],
             TzState {
                 rule: eet,
                 source: TzSource::Network,
@@ -348,7 +343,7 @@ fn tz_rule_overrides_offset() {
             },
         ),
         (
-            vec![ruled, legacy],
+            vec![ruled],
             TzState {
                 rule: eet,
                 source: TzSource::Network,
@@ -515,7 +510,6 @@ fn key_byte_matches_cbor() {
         (ConfigKey::TxPower, 15),
         (ConfigKey::AdvertLocation, 16),
         (ConfigKey::AdvertLocPolicy, 17),
-        (ConfigKey::Timezone, 18),
         (ConfigKey::Lbt, 19),
         (ConfigKey::LocalAdvertInterval, 20),
         (ConfigKey::SelfAdvertInterval, 21),
@@ -531,19 +525,15 @@ fn key_byte_matches_cbor() {
     }
 }
 
-/// `ConfigKey::ALL` lists every key with no gap except byte 13 (`RegionKeys`), which is retired.
+/// `ConfigKey::ALL` lists every key with no gap except bytes 13 (`RegionKeys`) and 18, which are reserved.
 /// A board iterates `ALL` to load its config at boot, so a key missing from it is not restored after a reboot.
 #[test]
 fn key_all_dense() {
-    const RESERVED_BYTE: u8 = 13;
-    // The relay filter's two settings are single-value records on these bytes
-    const FILTER_BYTES: [u8; 2] = [32, 33];
+    // 32 and 33 are the relay filter's two single-value records
+    const SKIPPED_BYTES: [u8; 4] = [13, 18, 32, 33];
     let mut expected = 0u8;
     for key in ConfigKey::ALL {
-        if expected == RESERVED_BYTE {
-            expected += 1;
-        }
-        while FILTER_BYTES.contains(&expected) {
+        while SKIPPED_BYTES.contains(&expected) {
             expected += 1;
         }
         assert_eq!(
@@ -993,29 +983,7 @@ fn channel_fold_upserts() {
     }
 }
 
-/// A tombstone is a record like any other: it round-trips, folds over the slot it replaces, and
-/// has no group key, preserving slot deletions written by older builds.
-#[test]
-fn tombstone_replaces_slot() {
-    let mut buf = [0u8; 256];
-    let tombstone = ChannelRecord::deleted(1);
-    assert!(tombstone.is_deleted());
-    assert!(tombstone.group().is_none(), "a tombstone has no key");
-    assert_eq!(round_trip(&tombstone, &mut buf), tombstone);
-
-    let mut kept = Vec::new();
-    records::fold_channel(&mut kept, channel_keyed(1, 16), MAX_CHANNELS);
-    records::fold_channel(&mut kept, ChannelRecord::deleted(1), MAX_CHANNELS);
-    assert_eq!(kept.len(), 1, "the tombstone replaces the slot's record");
-    assert!(kept[0].is_deleted());
-
-    // The slot can be provisioned again over its own tombstone
-    records::fold_channel(&mut kept, channel_keyed(1, 16), MAX_CHANNELS);
-    assert!(!kept[0].is_deleted(), "a re-add overwrites the tombstone");
-}
-
-/// An unmarked store from an older build receives the default channels it lacks.
-/// A deleted default is not written again, and the removal of its tombstone is returned.
+/// An unmarked store receives the default channels it lacks.
 /// A scope patch on a default slot receives the default name and keeps its scope.
 /// A marked store with no channels receives none, and a blank store receives every default.
 #[test]
@@ -1024,22 +992,21 @@ fn channel_seed_defaults() {
     let mut patch = defaults[0].clone();
     patch.name.clear();
     patch.scope_kind = Some(records::CHANNEL_SCOPE_UNSCOPED);
-    let mut channels = alloc::vec![patch, ChannelRecord::deleted(1), channel_keyed(3, 16)];
+    let mut channels = alloc::vec![channel_keyed(3, 16), patch];
 
     let seed = records::seed_channels(&mut channels, false, &defaults);
     let mut named_patch = defaults[0].clone();
     named_patch.scope_kind = Some(records::CHANNEL_SCOPE_UNSCOPED);
     assert_eq!(
         seed.writes,
-        [named_patch.clone()],
-        "the patch is named and keeps its scope, and the tombstoned default is not written"
+        [named_patch.clone(), defaults[1].clone()],
+        "the patch is named and keeps its scope, and the missing default is written"
     );
     assert!(seed.mark);
-    assert_eq!(seed.removals, [1], "the tombstone is dropped from flash");
     assert_eq!(
         channels,
-        [named_patch, channel_keyed(3, 16)],
-        "the table holds no tombstone and no revived default, in slot order"
+        [named_patch, defaults[1].clone(), channel_keyed(3, 16)],
+        "the table is in slot order"
     );
 
     let mut emptied = Vec::new();
@@ -1053,7 +1020,7 @@ fn channel_seed_defaults() {
     let seed = records::seed_channels(&mut blank, false, &defaults);
     assert_eq!(blank, defaults);
     assert_eq!(seed.writes, defaults, "a blank store writes every default");
-    assert!(seed.mark && seed.removals.is_empty());
+    assert!(seed.mark);
 }
 
 fn contact_info(pk: [u8; 32], name: &[u8]) -> ContactInfo {

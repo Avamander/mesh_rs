@@ -220,15 +220,11 @@ pub struct ChannelSeed {
     pub writes: Vec<ChannelRecord>,
     /// Whether the store needs its [`ChannelsSeededRecord`], queued only once every write is taken
     pub mark: bool,
-    /// Tombstoned slots to drop, queued only behind the marker so a cut-short boot cannot revive a
-    /// deleted default.
-    pub removals: Vec<u8>,
 }
 
-/// Applies the defaults to the restored channel table, removes tombstones and sorts it by slot index.
-/// When `seeded` is false, a default slot with no record and no tombstone receives the full default record.
+/// Applies the defaults to the restored channel table and sorts it by slot index.
+/// When `seeded` is false, a default slot with no record receives the full default record.
 /// A nameless scope patch on a default slot then also receives the default name.
-/// Tombstones are removed for either value of `seeded`.
 pub fn seed_channels(channels: &mut Vec<ChannelRecord>, seeded: bool, defaults: &[ChannelRecord]) -> ChannelSeed {
     let mut seed = ChannelSeed {
         mark: !seeded,
@@ -241,7 +237,7 @@ pub fn seed_channels(channels: &mut Vec<ChannelRecord>, seeded: bool, defaults: 
                     seed.writes.push(default.clone());
                     channels.push(default.clone());
                 }
-                Some(record) if !record.is_deleted() && record.name.is_empty() => {
+                Some(record) if record.name.is_empty() => {
                     record.name.clone_from(&default.name);
                     seed.writes.push(record.clone());
                 }
@@ -249,12 +245,6 @@ pub fn seed_channels(channels: &mut Vec<ChannelRecord>, seeded: bool, defaults: 
             }
         }
     }
-    channels.retain(|c| {
-        if c.is_deleted() {
-            seed.removals.push(c.index);
-        }
-        !c.is_deleted()
-    });
     crate::sort::by_key_asc(channels, |c| c.index);
     seed
 }

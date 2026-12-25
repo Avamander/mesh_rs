@@ -107,7 +107,6 @@ fn sample_config_values() -> Vec<ConfigValue> {
             lat: -59_437_000,
             lon: 24_745_000,
         })),
-        ConfigValue::Timezone(i32::MIN),
         ConfigValue::Lbt {
             mode: 1,
             rssi_threshold: -115,

@@ -25,7 +25,7 @@ pub enum QosCmd {
     Status,
     /// `qos on|off|monitor`
     SetMode(QosMode),
-    /// `qos <adm|sched|pacing|fair> on|off`, also accepted as `qos set <flag> on|off`
+    /// `qos <adm|sched|pacing|fair> on|off`
     SetFlag { bit: u8, name: &'static str, on: bool },
     /// `qos table` or `qos show`
     Table,
@@ -87,7 +87,6 @@ pub fn parse(rest: &str) -> QosCmd {
         "table" | "show" => expect_end(toks, QosCmd::Table, "usage: qos table"),
         "reset" => expect_end(toks, QosCmd::Reset, "usage: qos reset"),
         "heavy" => expect_end(toks, QosCmd::Heavy, "usage: qos heavy"),
-        "set" => toks.next().and_then(flag).map_or(QosCmd::Rejected(FLAG_USAGE), |flag| parse_flag(flag, toks)),
         "class" => parse_class(toks),
         "stats" => parse_stats(toks),
         _ => flag(cmd).map_or(QosCmd::Rejected(USAGE), |flag| parse_flag(flag, toks)),
