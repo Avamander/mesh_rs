@@ -246,10 +246,6 @@ pub enum NodeSetting {
     /// Whether originated self-adverts include the location (`SET_OTHER_PARAMS`), independent of
     /// the coordinates.
     AdvertLocPolicy(AdvertLocPolicy),
-    /// Legacy fixed UTC offset in seconds, migrated at boot to a fixed
-    /// [`TzRule`](crate::tz::TzRule) when no [`TimezoneRule`](NodeSetting::TimezoneRule) record is
-    /// present. Owned by the board and ignored by the protocol engine.
-    Timezone(i32),
     /// Local timezone rule and its configuration source, owned by the board and ignored by the
     /// protocol engine.
     TimezoneRule {
@@ -686,7 +682,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             NodeSetting::SensedLocation(loc) => self.cfg.sensed_location = loc,
             NodeSetting::AdvertLocPolicy(policy) => self.cfg.advert_loc_policy = policy,
             // Timezone is owned by the board, persisted on the way through and restored at boot
-            NodeSetting::Timezone(_) | NodeSetting::TimezoneRule { .. } | NodeSetting::TimezoneFollowNetwork(_) => {}
+            NodeSetting::TimezoneRule { .. } | NodeSetting::TimezoneFollowNetwork(_) => {}
             NodeSetting::LocalAdvertInterval(interval) => self.cfg.local_advert_interval = interval,
             NodeSetting::SelfAdvertInterval(interval) => self.cfg.self_advert_interval = interval,
             NodeSetting::ClockTower(on) => self.cfg.clock_tower = on,

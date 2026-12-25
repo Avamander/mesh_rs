@@ -306,22 +306,17 @@ async fn read_ext<F: NorFlash + MultiwriteNorFlash, X: BootExt>(stores: &mut Sto
     ext.offered();
 }
 
-/// Queues a channel seed in order: records, marker, tombstone removals.
-/// A boot cut short before the marker is written has removed no tombstone, so the next boot runs the same pass again.
+/// Queues the records of a channel seed, then the marker.
+/// The marker is queued only when every record was accepted, so the next boot otherwise runs the same pass again.
 fn queue_channel_seed(seed: records::ChannelSeed) {
     let took = seed
         .writes
         .into_iter()
         .all(|record| crate::flash_store::try_persist(StorageWrite::Channel(record)));
-    let marked = took
-        && (!seed.mark
-            || crate::flash_store::try_persist(StorageWrite::ChannelsSeeded(records::ChannelsSeededRecord {
-                version: records::RECORD_VERSION,
-            })));
-    if marked {
-        for idx in seed.removals {
-            crate::flash_store::persist(StorageWrite::ChannelRemove(idx));
-        }
+    if took && seed.mark {
+        crate::flash_store::persist(StorageWrite::ChannelsSeeded(records::ChannelsSeededRecord {
+            version: records::RECORD_VERSION,
+        }));
     }
 }
 
