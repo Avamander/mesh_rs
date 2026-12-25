@@ -7,10 +7,11 @@ use super::super::dl::SI_RNTI;
 use super::super::nr::{self, NrMib, SsbReceiver};
 use super::super::nr_dl::{Dci10, NrSlot, SLOT_SYMBOLS, SibBlock, coreset_zero, search_space_zero};
 use super::super::nr_rrc::{NrSearchSpace, NrSib1, parse_nr_sib1, parse_nr_system_information};
+use super::super::resample::windowed_sinc;
 use super::super::{Cplx, rotate, unpack};
 use super::{
-    Acquirer, CAPTURE_WORDS, Capture, Micros, Observer, Outcome, PART_WINDOWS, Progress, Stage, System, TIME_WINDOWS,
-    TimeBlock, capture,
+    Acquirer, CAPTURE_WORDS, Capture, CrystalError, Micros, Observer, Outcome, PART_WINDOWS, Progress, Stage, System,
+    TIME_WINDOWS, TimeBlock, capture,
 };
 use crate::platform::bulk::bulk_vec;
 
@@ -33,8 +34,12 @@ const DECIMATION: usize = 8;
 const SYMBOL: usize = 133;
 /// Low-pass taps of the PSS decimator
 const TAPS: usize = 31;
-/// Carrier offsets searched around the crystal error in a timed capture
-const CFO_STEPS_HZ: [f32; 3] = [-4_000.0, 0.0, 4_000.0];
+/// Maximum distance in Hz between a carrier and the nearest searched offset in a PSS search
+const CFO_REACH_HZ: f32 = 4_000.0;
+/// Relative carrier offsets searched around the sweep's strongest PSS frequency in a timed capture
+const CFO_STEPS_HZ: [f32; 3] = [-CFO_REACH_HZ, 0.0, CFO_REACH_HZ];
+/// Maximum number of carrier offsets in a PSS search, covering 28 kHz on each side (10 ppm at 2800 MHz)
+const SWEEP_OFFSETS: usize = 7;
 /// Minimum PSS correlation metric for detection (noise measures 0.07 to 0.1)
 pub const PSS_MIN: f32 = 0.25;
 /// PSS position in the timed capture of the SSB, which leaves the 4 SSB symbols inside it
@@ -94,11 +99,12 @@ pub enum SiUnsupported {
 /// Acquisition diagnostics
 #[derive(Clone, Copy, Debug)]
 pub enum Event<'a> {
-    /// PSS search at `khz` around carrier offset `cfo_hz`
+    /// PSS search at `khz` over `offsets` carrier offsets around `cfo_hz` (`None` when crystal error is unknown)
     Sweep {
         khz: u32,
         gain: u8,
-        cfo_hz: f32,
+        cfo_hz: Option<f32>,
+        offsets: usize,
     },
     CaptureFailed {
         attempt: u32,
@@ -203,18 +209,7 @@ impl Default for PssSearch {
 impl PssSearch {
     #[must_use]
     pub fn new() -> Self {
-        let fc = 0.98e6 / 16.0e6;
-        let taps = (0..TAPS)
-            .map(|n| {
-                let x = n as f32 - (TAPS - 1) as f32 / 2.0;
-                let sinc = if x == 0.0 {
-                    2.0 * fc
-                } else {
-                    libm::sinf(2.0 * core::f32::consts::PI * fc * x) / (core::f32::consts::PI * x)
-                };
-                sinc * (0.54 - 0.46 * libm::cosf(2.0 * core::f32::consts::PI * n as f32 / (TAPS - 1) as f32))
-            })
-            .collect();
+        let taps = windowed_sinc(TAPS, 0.98e6 / 16.0e6);
         let len = CAPTURE_WORDS / DECIMATION;
         Self {
             taps,
@@ -260,7 +255,12 @@ impl PssSearch {
             self.rotated.clear();
             self.rotated.extend_from_slice(&self.y);
             rotate(&mut self.rotated, w, 0);
-            for (nid2, symbol) in self.symbols.iter().enumerate().filter(|(nid2, _)| allowed >> nid2 & 1 == 1) {
+            for (nid2, symbol) in self
+                .symbols
+                .iter()
+                .enumerate()
+                .filter(|(nid2, _)| allowed >> nid2 & 1 == 1)
+            {
                 for (p, window) in self.rotated.windows(SYMBOL).enumerate() {
                     let mut acc = Cplx::default();
                     for (a, b) in window.iter().zip(symbol) {
@@ -269,13 +269,31 @@ impl PssSearch {
                     let power = self.energy[p + SYMBOL] - self.energy[p];
                     let metric = acc.norm_sqr() / (template_energy * power.max(1e-9));
                     if metric > best.metric {
-                        best = PssHit { metric, nid2, at: p, cfo_hz: cfo };
+                        best = PssHit {
+                            metric,
+                            nid2,
+                            at: p,
+                            cfo_hz: cfo,
+                        };
                     }
                 }
             }
         }
         best
     }
+}
+
+/// Return offsets spaced by twice [`CFO_REACH_HZ`] covering `sigma_hz` on each side of the expected carrier frequency.
+/// Caps the list at the [`SWEEP_OFFSETS`] offsets nearest the expected frequency.
+fn sweep_offsets(sigma_hz: f32) -> heapless::Vec<f32, SWEEP_OFFSETS> {
+    let spacing = 2.0 * CFO_REACH_HZ;
+    let wanted = libm::ceilf((sigma_hz - CFO_REACH_HZ) / spacing).max(0.0) as usize;
+    let each_side = wanted.min(SWEEP_OFFSETS / 2);
+    let mut offsets = heapless::Vec::new();
+    for index in 0..=2 * each_side {
+        let _ = offsets.push((index as f32 - each_side as f32) * spacing);
+    }
+    offsets
 }
 
 /// Start of the useful part of `symbol` in a 15 kHz half frame, in microseconds
@@ -319,7 +337,9 @@ impl SiSearch {
         if space.coreset != 0 || space.candidates[2] == 0 && space.candidates[3] == 0 {
             return None;
         }
-        let symbol = (0..SLOT_SYMBOLS).find(|l| space.symbols >> (13 - l) & 1 == 1).unwrap_or(0);
+        let symbol = (0..SLOT_SYMBOLS)
+            .find(|l| space.symbols >> (13 - l) & 1 == 1)
+            .unwrap_or(0);
         Some(Self {
             period: usize::from(space.period).max(1),
             offset: usize::from(space.offset),
@@ -352,7 +372,12 @@ impl SiWindow {
     pub fn new(index: usize, window_slots: u16, period: u16) -> Self {
         let x = index * usize::from(window_slots);
         let period = u32::from(period).max(1);
-        Self { frame: (x / 10) as u32 % period, slot: x % 10, slots: usize::from(window_slots), period }
+        Self {
+            frame: (x / 10) as u32 % period,
+            slot: x % 10,
+            slots: usize::from(window_slots),
+            period,
+        }
     }
 
     /// Frames from the first frame of the window to the first frame boundary at or after its end
@@ -516,7 +541,11 @@ impl Cell {
             return (strongest.0, strongest.1, None);
         };
         // Refine the slot start on the PDCCH DMRS of the decoded DCI
-        let refined = if receive(grid, at) { at + libm::roundf(grid.pdcch_timing(symbol, rbs)) as i32 } else { at };
+        let refined = if receive(grid, at) {
+            at + libm::roundf(grid.pdcch_timing(symbol, rbs)) as i32
+        } else {
+            at
+        };
         grid.receive(&words, refined as f32, slot, cfo, SLOT_SYMBOLS);
         (strongest.0, refined, Some(dci))
     }
@@ -541,10 +570,15 @@ impl Cell {
 }
 
 impl Acquirer {
-    /// Tune to `khz` and capture through the 20 ms SSB period for the strongest PSS of the
-    /// `N_ID^(2)` set in `allowed`.
-    /// Returns the carrier offset searched, the PSS and the start of its capture, `None` when no
-    /// PSS reaches [`PSS_MIN`].
+    /// Return the best available crystal error for a PSS search, preferring the valid estimate, then the LTE
+    /// measurement, and finally the stale estimate.
+    fn search_crystal(&self) -> Option<CrystalError> {
+        self.crystal.or(self.lte_crystal).or(self.stale_crystal)
+    }
+
+    /// Tune to `khz` and capture across the 20 ms SSB period for the strongest PSS matching `allowed`.
+    /// Searches the frequency uncertainty of [`Self::search_crystal`] around the expected carrier offset.
+    /// Returns the carrier offset, strongest PSS hit, and capture start time, or `None` if no PSS reaches [`PSS_MIN`].
     pub fn nr_sweep(
         &mut self,
         rx: &mut impl Capture,
@@ -553,13 +587,25 @@ impl Acquirer {
         gain: u8,
         allowed: u8,
     ) -> Option<(f32, PssHit, Micros)> {
-        obs.progress(Progress::Searching { system: System::Nr, khz });
+        obs.progress(Progress::Searching {
+            system: System::Nr,
+            khz,
+        });
         if !rx.tune(khz, 0) {
             return None;
         }
         rx.set_gain(gain);
-        let base_cfo = self.crystal.map_or(0.0, |crystal| crystal.cfo_hz(khz));
-        obs.nr(&Event::Sweep { khz, gain, cfo_hz: base_cfo });
+        let expected = self.search_crystal();
+        let cfo_hz = expected.map(|crystal| crystal.cfo_hz(khz));
+        // Without a crystal error estimate, search only at the nominal LO frequency
+        let offsets = sweep_offsets(expected.map_or(0.0, |crystal| crystal.cfo_sigma_hz(khz)));
+        let base_cfo = cfo_hz.unwrap_or(0.0);
+        obs.nr(&Event::Sweep {
+            khz,
+            gain,
+            cfo_hz,
+            offsets: offsets.len(),
+        });
         let search = self.nr_search.get_or_insert_with(PssSearch::new);
         let mut strongest: Option<(PssHit, Micros)> = None;
         let mut at = rx.now() + 1_000;
@@ -580,7 +626,7 @@ impl Acquirer {
             }
             if capture(rx, at, &mut self.words, &mut self.capture_words) {
                 step = (self.words.len() as u64 / 16).saturating_sub(SWEEP_OVERLAP_US);
-                let hit = search.correlate(&self.words, base_cfo, &[0.0], allowed);
+                let hit = search.correlate(&self.words, base_cfo, &offsets, allowed);
                 if strongest.is_none_or(|(best, _)| hit.metric > best.metric) {
                     strongest = Some((hit, at));
                 }
@@ -594,7 +640,7 @@ impl Acquirer {
             return None;
         };
         obs.nr(&Event::Strongest(&hit));
-        Some((base_cfo, hit, found_at))
+        Some((hit.cfo_hz, hit, found_at))
     }
 
     /// Capture `delay_us` after a later PSS of the sweep's strongest SSB, returning the strongest
@@ -618,7 +664,10 @@ impl Acquirer {
             return None;
         }
         let search = self.nr_search.get_or_insert_with(PssSearch::new);
-        Some((search.correlate(&self.words, base_cfo, &CFO_STEPS_HZ, 1 << hit.nid2), timed))
+        Some((
+            search.correlate(&self.words, base_cfo, &CFO_STEPS_HZ, 1 << hit.nid2),
+            timed,
+        ))
     }
 
     /// Decode the MIB of the strongest SSB at `khz` among the `N_ID^(2)` set in `allowed` and derive
@@ -634,10 +683,14 @@ impl Acquirer {
         gain: u8,
         allowed: u8,
     ) -> Result<Cell, Outcome> {
-        let failed = Outcome::Decode { system: System::Nr, stage: Stage::Mib };
+        let failed = Outcome::Decode {
+            system: System::Nr,
+            stage: Stage::Mib,
+        };
         let (base_cfo, hit, found_at) = self.nr_sweep(rx, obs, khz, gain, allowed).ok_or(Outcome::NoCell)?;
-        let (again, timed) =
-            self.nr_timed_capture(rx, obs, base_cfo, hit, found_at, -(PSS_LEAD_US as i64)).ok_or(failed)?;
+        let (again, timed) = self
+            .nr_timed_capture(rx, obs, base_cfo, hit, found_at, -(PSS_LEAD_US as i64))
+            .ok_or(failed)?;
         let nid2 = again.nid2 as u16;
         let approx = again.sample() as i32;
         let mut ssb = SsbReceiver::new();
@@ -667,10 +720,17 @@ impl Acquirer {
             ssb.receive(&src, best.1 as f32, cfo, 4);
         }
         let Some(mib) = ssb.mib(cell.pci) else {
-            obs.nr(&Event::PbchCrcFailed { pci: cell.pci, sss_ratio: cell.sss_ratio });
+            obs.nr(&Event::PbchCrcFailed {
+                pci: cell.pci,
+                sss_ratio: cell.sss_ratio,
+            });
             return Err(failed);
         };
-        obs.nr(&Event::Mib { pci: cell.pci, cfo_hz: cfo, mib: &mib });
+        obs.nr(&Event::Mib {
+            pci: cell.pci,
+            cfo_hz: cfo,
+            mib: &mib,
+        });
         let pss_symbol = [2, 8, 16, 22][usize::from(mib.ssb_index) % 4];
         let pss_at = timed + (best.1.max(0) / 16) as u64;
         let frame = pss_at
@@ -689,12 +749,7 @@ impl Acquirer {
     /// After a capture with the DCI, the slot of that DCI is captured from its first symbol outside
     /// that capture and from its start in turn.
     /// A capture without the DCI is tried under each redundancy version.
-    pub fn nr_sib1_block(
-        &mut self,
-        rx: &mut impl Capture,
-        obs: &mut dyn Observer,
-        cell: &mut Cell,
-    ) -> Option<Vec<u8>> {
+    pub fn nr_sib1_block(&mut self, rx: &mut impl Capture, obs: &mut dyn Observer, cell: &mut Cell) -> Option<Vec<u8>> {
         let mut frames = u32::from(cell.sfn(0) % 2 != cell.parity);
         // Slot of the last SIB1 DCI from the frame start, and its PDSCH with the captures summed
         let mut kept: Option<(usize, SibBlock)> = None;
@@ -723,7 +778,10 @@ impl Acquirer {
                 frames += 2;
             }
             if !capture(rx, at, &mut self.words, &mut self.capture_words) {
-                obs.nr(&Event::SlotCaptureFailed { sfn: cell.sfn(frames), slot });
+                obs.nr(&Event::SlotCaptureFailed {
+                    sfn: cell.sfn(frames),
+                    slot,
+                });
                 continue;
             }
             if let (Some(first), Some((_, block))) = (later.take(), kept.as_mut()) {
@@ -791,11 +849,17 @@ impl Acquirer {
                 Ok(cell) => cell,
                 Err(outcome) => return Err(failure.unwrap_or(outcome)),
             };
-            obs.progress(Progress::ReadingSib1 { system: System::Nr, pci: cell.pci });
+            obs.progress(Progress::ReadingSib1 {
+                system: System::Nr,
+                pci: cell.pci,
+            });
             if let Some(block) = self.nr_sib1_block(rx, obs, &mut cell) {
                 return Ok((cell, block));
             }
-            failure = Some(Outcome::Decode { system: System::Nr, stage: Stage::Sib1 });
+            failure = Some(Outcome::Decode {
+                system: System::Nr,
+                stage: Stage::Sib1,
+            });
             allowed &= !(1 << (cell.pci % 3));
         }
         Err(failure.unwrap_or(Outcome::NoCell))
@@ -829,7 +893,10 @@ impl Acquirer {
         index: usize,
         windows: u32,
     ) -> Result<(Vec<u8>, Micros), Outcome> {
-        let failed = Outcome::Decode { system: System::Nr, stage: Stage::Si };
+        let failed = Outcome::Decode {
+            system: System::Nr,
+            stage: Stage::Si,
+        };
         let si = sib1.si.get(index).ok_or(failed)?;
         // Monitoring slots of the SI search space, or the Type0 occasions of search space 0 (38.213 10.1)
         let search = match (sib1.other_si_read, sib1.other_si) {
@@ -844,11 +911,17 @@ impl Acquirer {
                 };
                 search
             }
-            (true, None) => {
-                SiSearch { period: 20, offset: cell.n0 + 10 * usize::from(cell.parity), duration: 2, symbol: cell.symbol }
-            }
+            (true, None) => SiSearch {
+                period: 20,
+                offset: cell.n0 + 10 * usize::from(cell.parity),
+                duration: 2,
+                symbol: cell.symbol,
+            },
         };
-        let allocations = sib1.allocations.get(..usize::from(sib1.allocation_count)).unwrap_or(&[]);
+        let allocations = sib1
+            .allocations
+            .get(..usize::from(sib1.allocation_count))
+            .unwrap_or(&[]);
         obs.nr(&Event::SiSearch {
             index,
             period: si.period,
@@ -876,7 +949,10 @@ impl Acquirer {
             // A second-half capture without a DMRS symbol of the block cannot be equalized, so it is not scheduled
             let found_before = found.filter(|found| {
                 partial
-                    && cell.grid.sib_block(&found.dci, pos3, allocations).is_some_and(|block| block.dmrs_in(!0 << held))
+                    && cell
+                        .grid
+                        .sib_block(&found.dci, pos3, allocations)
+                        .is_some_and(|block| block.dmrs_in(!0 << held))
             });
             let alone = parts % 2 == 1;
             let rotation = found_before.map_or(pass, |found| found.rotation);
@@ -908,7 +984,12 @@ impl Acquirer {
                 };
                 let at = cell.slot_start(frames + frame, slot).saturating_add_signed(lead);
                 if capture(rx, at, &mut words, &mut self.capture_words) {
-                    captures.push(SlotCapture { frame, slot, first, words });
+                    captures.push(SlotCapture {
+                        frame,
+                        slot,
+                        first,
+                        words,
+                    });
                 } else {
                     obs.nr(&Event::SlotCaptureFailed { sfn, slot: slot as u32 });
                 }
@@ -916,7 +997,13 @@ impl Acquirer {
             let mut dcis = 0;
             // PDSCH of the message with the captures of this window summed
             let mut block: Option<SibBlock> = None;
-            for SlotCapture { frame, slot, first, words } in &captures {
+            for SlotCapture {
+                frame,
+                slot,
+                first,
+                words,
+            } in &captures
+            {
                 let (frame, sfn, slot) = (*frame, cell.sfn(frames + frame), *slot as u32);
                 let message = if let Some(first) = *first {
                     if block.is_none() {
@@ -951,7 +1038,12 @@ impl Acquirer {
                     if partial {
                         block = added;
                         if message.is_none() {
-                            found = Some(FoundSi { dci, rotation, frame, slot: slot as usize });
+                            found = Some(FoundSi {
+                                dci,
+                                rotation,
+                                frame,
+                                slot: slot as usize,
+                            });
                         }
                     }
                     if message.is_some() && !dci.other_si {
@@ -963,16 +1055,27 @@ impl Acquirer {
                     obs.nr(&Event::PdschCrcFailed { sfn: Some(sfn), slot });
                     continue;
                 };
-                obs.nr(&Event::SiMessage { sfn, slot, message: &message });
+                obs.nr(&Event::SiMessage {
+                    sfn,
+                    slot,
+                    message: &message,
+                });
                 self.words.clear();
                 self.words.extend_from_slice(words);
                 return Ok((message, cell.slot_start(frames + window.frames(), 0)));
             }
-            obs.nr(&Event::Window { sfn: cell.sfn(frames), dcis, captures: captures.len() });
+            obs.nr(&Event::Window {
+                sfn: cell.sfn(frames),
+                dcis,
+                captures: captures.len(),
+            });
             if partial && found.is_some() {
                 parts += 1;
                 if parts >= PART_WINDOWS {
-                    return Err(Outcome::NeedsFullCapture { system: System::Nr, pci: cell.pci });
+                    return Err(Outcome::NeedsFullCapture {
+                        system: System::Nr,
+                        pci: cell.pci,
+                    });
                 }
             }
         }
@@ -987,7 +1090,10 @@ impl Acquirer {
             Err(outcome) => return outcome,
         };
         let Some(sib1) = parse_nr_sib1(&block) else {
-            return Outcome::Decode { system: System::Nr, stage: Stage::Sib1 };
+            return Outcome::Decode {
+                system: System::Nr,
+                stage: Stage::Sib1,
+            };
         };
         let Some(index) = sib1.sib9() else {
             return Outcome::NoTimeBlock;
@@ -996,14 +1102,25 @@ impl Acquirer {
             return Outcome::OnRequestOnly;
         }
         let pci = cell.pci;
-        obs.progress(Progress::WaitingForTime { system: System::Nr, pci });
-        let failed = Outcome::Decode { system: System::Nr, stage: Stage::Si };
+        obs.progress(Progress::WaitingForTime {
+            system: System::Nr,
+            pci,
+        });
+        let failed = Outcome::Decode {
+            system: System::Nr,
+            stage: Stage::Si,
+        };
         let (message, boundary) = match self.nr_si_message(rx, obs, &mut cell, &sib1, index, TIME_WINDOWS) {
             Ok(decoded) => decoded,
             Err(outcome) => return outcome,
         };
         match parse_nr_system_information(&message).and_then(|info| info.sib9) {
-            Some(Some(time)) => Outcome::Time(TimeBlock { system: System::Nr, pci, time, boundary }),
+            Some(Some(time)) => Outcome::Time(TimeBlock {
+                system: System::Nr,
+                pci,
+                time,
+                boundary,
+            }),
             Some(None) => Outcome::NoTimeBlock,
             None => failed,
         }
