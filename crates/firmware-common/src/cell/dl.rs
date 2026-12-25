@@ -11,8 +11,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::f32::consts::{FRAC_1_SQRT_2, PI};
 
-use super::fec::{CRC16, Viterbi, bits_value, conv_buffer_map, conv_dematch, crc};
+use super::fec::{CONV_PERMUTATION, CRC16, Viterbi, bits_value, conv_buffer_map, conv_dematch, crc};
 use super::gold::Gold;
+use super::pbch::alamouti;
+use super::polar::ceil_log2;
+use super::resample::polyphase_branches;
 use super::turbo::{CodeBlock, TurboDecoder, TurboInput, turbo_dematch};
 use super::{Cplx, Fft, Samples, rotate, unpack};
 use crate::platform::bulk::bulk_vec;
@@ -110,7 +113,15 @@ impl Dci {
     #[must_use]
     pub fn same_assignment(&self, other: &Self) -> bool {
         let fields = |dci: &Self| {
-            (dci.format, dci.distributed, dci.gap2, dci.first_vrb, dci.vrbs, dci.mcs, dci.tbs_prbs)
+            (
+                dci.format,
+                dci.distributed,
+                dci.gap2,
+                dci.first_vrb,
+                dci.vrbs,
+                dci.mcs,
+                dci.tbs_prbs,
+            )
         };
         fields(self) == fields(other)
     }
@@ -118,8 +129,8 @@ impl Dci {
 
 /// Transport block sizes of format 1C for `I_TBS` 0 to 31 (36.213 Table 7.1.7.2.3-1)
 const TBS_1C: [u16; 32] = [
-    40, 56, 72, 120, 136, 144, 176, 208, 224, 256, 280, 296, 328, 336, 392, 488, 552, 600, 632, 696, 776, 840,
-    904, 1000, 1064, 1128, 1224, 1288, 1384, 1480, 1608, 1736,
+    40, 56, 72, 120, 136, 144, 176, 208, 224, 256, 280, 296, 328, 336, 392, 488, 552, 600, 632, 696, 776, 840, 904,
+    1000, 1064, 1128, 1224, 1288, 1384, 1480, 1608, 1736,
 ];
 
 /// `N_gap,1` and `N_gap,2` for `n_rb` resource blocks (36.211 Table 6.2.3.2-1)
@@ -195,11 +206,18 @@ fn assignment_prbs(dci: &Dci, n_rb: usize) -> Option<[[bool; MAX_RB]; 2]> {
                 cell += 1;
             }
         }
-        let even = (0..column).map(|c| (0..rows).filter(|&r| !is_null(r, c)).count()).sum::<usize>() + row;
+        let even = (0..column)
+            .map(|c| (0..rows).filter(|&r| !is_null(r, c)).count())
+            .sum::<usize>()
+            + row;
         let odd = (even + tilde / 2) % tilde;
         for (slot, interleaved) in [(0, even), (1, odd)] {
             let index = base + interleaved;
-            let prb = if index < tilde / 2 { index } else { index + gap - tilde / 2 };
+            let prb = if index < tilde / 2 {
+                index
+            } else {
+                index + gap - tilde / 2
+            };
             *prbs[slot].get_mut(prb)? = true;
         }
     }
@@ -208,13 +226,13 @@ fn assignment_prbs(dci: &Dci, n_rb: usize) -> Option<[[bool; MAX_RB]; 2]> {
 
 /// Transport block sizes for `I_TBS` 0 to 26 at 2 resource blocks (36.213 Table 7.1.7.2.1-1)
 const TBS_2PRB: [u16; 27] = [
-    32, 56, 72, 104, 120, 144, 176, 224, 256, 296, 328, 376, 440, 488, 552, 600, 632, 696, 776, 840, 904, 1000,
-    1064, 1128, 1192, 1256, 1480,
+    32, 56, 72, 104, 120, 144, 176, 224, 256, 296, 328, 376, 440, 488, 552, 600, 632, 696, 776, 840, 904, 1000, 1064,
+    1128, 1192, 1256, 1480,
 ];
 /// Transport block sizes for `I_TBS` 0 to 26 at 3 resource blocks
 const TBS_3PRB: [u16; 27] = [
-    56, 88, 144, 176, 208, 224, 256, 328, 392, 456, 504, 584, 680, 744, 840, 904, 968, 1064, 1160, 1288, 1384,
-    1480, 1608, 1736, 1800, 1864, 2216,
+    56, 88, 144, 176, 208, 224, 256, 328, 392, 456, 504, 584, 680, 744, 840, 904, 968, 1064, 1160, 1288, 1384, 1480,
+    1608, 1736, 1800, 1864, 2216,
 ];
 
 /// Polyphase resampler from 16 MS/s to [`WIDE_RATE_HZ`]
@@ -226,27 +244,7 @@ pub(crate) struct WideResampler {
 impl WideResampler {
     pub(crate) fn new() -> Self {
         let rate = (16_000_000 * UP) as f32;
-        let fc = CUTOFF_HZ / rate;
-        let mid = (TAPS - 1) as f32 / 2.0;
-        let mut prototype = Vec::with_capacity(TAPS);
-        for n in 0..TAPS {
-            let x = n as f32 - mid;
-            let sinc = if x == 0.0 {
-                2.0 * fc
-            } else {
-                libm::sinf(2.0 * PI * fc * x) / (PI * x)
-            };
-            let window = 0.54 - 0.46 * libm::cosf(2.0 * PI * n as f32 / (TAPS - 1) as f32);
-            prototype.push(sinc * window);
-        }
-        let sum: f32 = prototype.iter().sum();
-        let gain = UP as f32 / sum;
-        let mut branches = Vec::with_capacity(TAPS);
-        for phase in 0..UP {
-            for j in 0..BRANCH {
-                branches.push(prototype.get(phase + UP * j).copied().unwrap_or(0.0) * gain);
-            }
-        }
+        let branches = polyphase_branches(UP, BRANCH, CUTOFF_HZ / rate);
         Self { branches }
     }
 
@@ -405,7 +403,11 @@ impl Downlink {
             return 0;
         }
         let centre = (low + high) / 2;
-        let toward = if centre < 0 { VISIBLE as isize / 2 } else { -(VISIBLE as isize) / 2 };
+        let toward = if centre < 0 {
+            VISIBLE as isize / 2
+        } else {
+            -(VISIBLE as isize) / 2
+        };
         (centre + toward) as i16
     }
 
@@ -696,7 +698,7 @@ impl Downlink {
         let mut reg_of = vec![0usize; quads];
         let shift = usize::from(self.cell.pci) % quads.max(1);
         let mut n = 0;
-        for &column in &CONV_COLUMNS {
+        for &column in &CONV_PERMUTATION {
             for row in 0..rows {
                 let index = row * 32 + column;
                 if index >= dummies {
@@ -732,7 +734,10 @@ impl Downlink {
             .iter()
             .find(|(prb, _)| *prb == self.cell.prb)
             .map(|(_, bits)| *bits)?;
-        let formats = [(DciFormat::Format1a, bits_1a), (DciFormat::Format1c, format_1c_bits(n_rb)?)];
+        let formats = [
+            (DciFormat::Format1a, bits_1a),
+            (DciFormat::Format1c, format_1c_bits(n_rb)?),
+        ];
         for (format, bits_len) in formats {
             let k = bits_len + 16;
             let map = conv_buffer_map(k);
@@ -800,14 +805,7 @@ impl Downlink {
     /// With `combine`, soft bits accumulate across retransmissions of the same size until a decode
     /// succeeds or [`Downlink::clear_combined`] is called.
     /// Transmissions received in part add their demodulated symbols under their redundancy versions.
-    pub fn decode_pdsch(
-        &mut self,
-        cfi: u8,
-        dci: &Dci,
-        rnti: u16,
-        combine: bool,
-        out: &mut Vec<u8>,
-    ) -> Option<usize> {
+    pub fn decode_pdsch(&mut self, cfi: u8, dci: &Dci, rnti: u16, combine: bool, out: &mut Vec<u8>) -> Option<usize> {
         let prbs = assignment_prbs(dci, usize::from(self.cell.prb))?;
         let block = CodeBlock::new(dci.tbs()?)?;
         let mut combined = match self.combined.take() {
@@ -854,17 +852,6 @@ impl Downlink {
     pub fn clear_combined(&mut self) {
         self.combined = None;
     }
-}
-
-/// Inter-column permutation of the sub-block interleaver applied to PDCCH quadruplets
-const CONV_COLUMNS: [usize; 32] = [
-    1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31, 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22,
-    14, 30,
-];
-
-/// Space-frequency block code pair (`x0`, `x1`) from `r0`, `r1` through `ha`, `hb`, weighted by channel power
-fn alamouti(r0: Cplx, r1: Cplx, ha: Cplx, hb: Cplx) -> [Cplx; 2] {
-    [ha.conj() * r0 + hb * r1.conj(), ha.conj() * r1 - hb * r0.conj()]
 }
 
 /// DCI format 1A fields for a CRC scrambled by SI-, P- or RA-RNTI (36.212 5.3.3.1.3)
@@ -949,11 +936,6 @@ fn parse_1c(bits: &[u8], n_rb: usize, cce: usize, level: usize) -> Option<Dci> {
         cce: cce as u8,
         level: level as u8,
     })
-}
-
-/// Smallest `b` with `2^b` at least `n`
-fn ceil_log2(n: usize) -> usize {
-    n.next_power_of_two().trailing_zeros() as usize
 }
 
 /// First resource block and length of resource indication value `riv` (36.213 7.1.6.3)

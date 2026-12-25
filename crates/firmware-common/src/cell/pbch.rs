@@ -67,12 +67,16 @@ pub struct Pbch {
 
 /// FFT bin of central subcarrier `k`, counted from the lowest, which skips the DC subcarrier
 fn bin(k: usize) -> usize {
-    if k < WIDTH / 2 { N + k - WIDTH / 2 } else { k - WIDTH / 2 + 1 }
+    if k < WIDTH / 2 {
+        N + k - WIDTH / 2
+    } else {
+        k - WIDTH / 2 + 1
+    }
 }
 
 /// Space-frequency block code pair (`x0`, `x1`) from `r0`, `r1` through `ha`, `hb` (36.211 6.3.4.3),
 /// weighted by channel power.
-fn alamouti(r0: Cplx, r1: Cplx, ha: Cplx, hb: Cplx) -> [Cplx; 2] {
+pub(super) fn alamouti(r0: Cplx, r1: Cplx, ha: Cplx, hb: Cplx) -> [Cplx; 2] {
     [ha.conj() * r0 + hb * r1.conj(), ha.conj() * r1 - hb * r0.conj()]
 }
 
@@ -180,8 +184,11 @@ impl Pbch {
         let first = (0.0f32, Self::estimate(&grid[0], pci, 1, 0, [0, 3]));
         let second = if let Some(row) = self.demodulate(x, slot1 + 4 * SYMBOL, cfo) {
             (4.0f32, Self::estimate(&row, pci, 1, 4, [3, 0]))
-        } else if let Some(row) =
-            cell.pss.at.checked_sub(SLOT0_CRS_TO_PSS).and_then(|at| self.demodulate(x, at, cfo))
+        } else if let Some(row) = cell
+            .pss
+            .at
+            .checked_sub(SLOT0_CRS_TO_PSS)
+            .and_then(|at| self.demodulate(x, at, cfo))
         {
             (-3.0f32, Self::estimate(&row, pci, 0, 4, [3, 0]))
         } else {

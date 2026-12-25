@@ -71,17 +71,27 @@ pub enum SubframeResult {
     OutsideCapture,
     NoDci,
     /// The allocation lies outside the received band, and the next capture uses LO offset `next`
-    OutsideBand { next: i16 },
+    OutsideBand {
+        next: i16,
+    },
     CrcFailed,
-    Decoded { bytes: usize, iterations: usize },
+    Decoded {
+        bytes: usize,
+        iterations: usize,
+    },
 }
 
 /// Purpose of a captured subframe
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
-    Sib1 { attempt: u32 },
+    Sib1 {
+        attempt: u32,
+    },
     /// SI message at zero-based `position` of SIB1's list
-    Si { position: u32, attempt: u32 },
+    Si {
+        position: u32,
+        attempt: u32,
+    },
 }
 
 /// Part of a subframe held by a capture
@@ -154,7 +164,9 @@ fn mib_lead_us(words: usize) -> u64 {
 /// Carrier offset at `khz` from the crystal error, `None` when the error is unknown or its uncertainty
 /// exceeds [`OFFSET_REACH_HZ`].
 fn expected_cfo_hz(crystal: Option<CrystalError>, khz: u32) -> Option<f32> {
-    crystal.filter(|crystal| crystal.cfo_sigma_hz(khz) <= OFFSET_REACH_HZ).map(|crystal| crystal.cfo_hz(khz))
+    crystal
+        .filter(|crystal| crystal.cfo_sigma_hz(khz) <= OFFSET_REACH_HZ)
+        .map(|crystal| crystal.cfo_hz(khz))
 }
 
 /// Advance through the PSS period per search capture of `words` words
@@ -195,7 +207,12 @@ impl SiWindow {
     #[must_use]
     pub fn new(position: u32, window_ms: u32, period: u32) -> Self {
         let x = position * window_ms;
-        Self { frame: x / 10 % period, subframe: x % 10, window_ms, period }
+        Self {
+            frame: x / 10 % period,
+            subframe: x % 10,
+            window_ms,
+            period,
+        }
     }
 
     /// `SFN mod period` and subframe of subframe `index` of the window.
@@ -305,7 +322,11 @@ impl Camp {
                 phich_ng6: synced.mib.phich_ng6,
                 phich_extended: synced.mib.phich_extended,
             }),
-            lo: LoOffset { applied: 0, wanted: 0, scheduled: None },
+            lo: LoOffset {
+                applied: 0,
+                wanted: 0,
+                scheduled: None,
+            },
         }
     }
 
@@ -317,7 +338,10 @@ impl Camp {
         let target = (i64::from(self.khz) + 15 * i64::from(self.lo.wanted)) as u32;
         if rx.tune(target, 0) {
             self.lo.applied = self.lo.wanted;
-            obs.lte(&Event::LoOffset { subcarriers: self.lo.applied, khz: target });
+            obs.lte(&Event::LoOffset {
+                subcarriers: self.lo.applied,
+                khz: target,
+            });
         }
     }
 
@@ -336,7 +360,15 @@ impl Camp {
         let slot = if second { SLOT_US } else { 0 };
         let at = self.tracker.subframe(frames, subframe) + slot - SUBFRAME_LEAD_US;
         let captured = capture(rx, at, words, held);
-        Taken { wanted, at, sfn: (self.tracker.sfn + frames) % 1024, subframe, rv, second, captured }
+        Taken {
+            wanted,
+            at,
+            sfn: (self.tracker.sfn + frames) % 1024,
+            subframe,
+            rv,
+            second,
+            captured,
+        }
     }
 }
 
@@ -368,7 +400,10 @@ impl Acquirer {
         khz: u32,
         gain: u8,
     ) -> Result<Synced, Outcome> {
-        obs.progress(Progress::Searching { system: System::Lte, khz });
+        obs.progress(Progress::Searching {
+            system: System::Lte,
+            khz,
+        });
         if !rx.tune(khz, 0) {
             return Err(Outcome::NoCell);
         }
@@ -410,11 +445,17 @@ impl Acquirer {
                 cell.pci = pci;
                 mib
             });
-            obs.lte(&Event::Detected { attempt, detected: found, cell: &cell, mib: mib.as_ref() });
+            obs.lte(&Event::Detected {
+                attempt,
+                detected: found,
+                cell: &cell,
+                mib: mib.as_ref(),
+            });
             if let Some(mib) = mib {
+                self.lte_crystal = Some(CrystalError::from_lte_carrier(cell.pss.cfo_hz, khz));
                 let pss_us = Resampler::input_time(cell.pss.at as f32) / CAPTURE_SAMPLES_PER_US;
-                let frame_start = (at + libm::roundf(pss_us) as u64)
-                    .saturating_sub(libm::roundf(PSS_FROM_SUBFRAME_US) as u64);
+                let frame_start =
+                    (at + libm::roundf(pss_us) as u64).saturating_sub(libm::roundf(PSS_FROM_SUBFRAME_US) as u64);
                 return Ok(Synced { cell, mib, frame_start });
             }
             // Next subframe 0 PSS after processing, placed `lead` into the capture
@@ -427,7 +468,14 @@ impl Acquirer {
             }
             at = target - lead;
         }
-        Err(if detected { Outcome::Decode { system: System::Lte, stage: Stage::Mib } } else { Outcome::NoCell })
+        Err(if detected {
+            Outcome::Decode {
+                system: System::Lte,
+                stage: Stage::Mib,
+            }
+        } else {
+            Outcome::NoCell
+        })
     }
 
     /// Capture `subframe` offset by `frames` from `camp.tracker`, align it on its PSS or cyclic
@@ -435,7 +483,10 @@ impl Acquirer {
     /// With `second` the capture starts at slot 1 and is decoded with the assignment of the last DCI.
     /// Sets the wanted LO offset to the offset that receives the allocation of the decoded DCI.
     /// Returns the turbo decoder iterations.
-    #[allow(clippy::too_many_arguments, reason = "one capture needs the cell, its position and the output")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one capture needs the cell, its position and the output"
+    )]
     pub fn lte_subframe(
         &mut self,
         rx: &mut impl Capture,
@@ -448,7 +499,15 @@ impl Acquirer {
         second: bool,
         block: &mut Vec<u8>,
     ) -> Option<usize> {
-        let taken = camp.take(rx, wanted, (frames, subframe), rv, second, &mut self.words, &mut self.capture_words);
+        let taken = camp.take(
+            rx,
+            wanted,
+            (frames, subframe),
+            rv,
+            second,
+            &mut self.words,
+            &mut self.capture_words,
+        );
         self.lte_decode(obs, camp, &taken, block)
     }
 
@@ -569,7 +628,10 @@ impl Acquirer {
         }
         // Parts of a subframe are summed with the parts of other transmissions of the transport block
         match dl.decode_pdsch(cfi, &dci, SI_RNTI, sib1 || part != Part::Whole, block) {
-            Some(iterations) => SubframeResult::Decoded { bytes: block.len(), iterations },
+            Some(iterations) => SubframeResult::Decoded {
+                bytes: block.len(),
+                iterations,
+            },
             None if lo.wanted != lo.applied => SubframeResult::OutsideBand { next: lo.wanted },
             None => SubframeResult::CrcFailed,
         }
@@ -588,12 +650,18 @@ impl Acquirer {
         block: &mut Vec<u8>,
     ) -> Result<Camp, Outcome> {
         let synced = self.lte_sync(rx, obs, khz, gain)?;
-        obs.progress(Progress::ReadingSib1 { system: System::Lte, pci: synced.cell.pci });
+        obs.progress(Progress::ReadingSib1 {
+            system: System::Lte,
+            pci: synced.cell.pci,
+        });
         let mut camp = Camp::new(&synced, khz);
         if self.lte_sib1_block(rx, obs, &mut camp, block) {
             return Ok(camp);
         }
-        Err(Outcome::Decode { system: System::Lte, stage: Stage::Sib1 })
+        Err(Outcome::Decode {
+            system: System::Lte,
+            stage: Stage::Sib1,
+        })
     }
 
     /// Decode SIB1 of `camp` from subframe 5 of even frames into `block`, soft combined over its
@@ -614,7 +682,10 @@ impl Acquirer {
             let frames = camp.tracker.next(rx.now(), 5, |sfn| sfn % 2 == 0);
             let rv = redundancy_version((camp.tracker.sfn + frames) % 1024 / 2);
             let wanted = Wanted::Sib1 { attempt };
-            if self.lte_subframe(rx, obs, camp, wanted, frames, 5, rv, second, block).is_some() {
+            if self
+                .lte_subframe(rx, obs, camp, wanted, frames, 5, rv, second, block)
+                .is_some()
+            {
                 obs.lte(&Event::Sib1(block));
                 return true;
             }
@@ -647,7 +718,10 @@ impl Acquirer {
         attempts: u32,
         block: &mut Vec<u8>,
     ) -> Result<Micros, Outcome> {
-        let failed = Outcome::Decode { system: System::Lte, stage: Stage::Si };
+        let failed = Outcome::Decode {
+            system: System::Lte,
+            stage: Stage::Si,
+        };
         let period = u32::from(*sib1.si_periods.get(position as usize).ok_or(failed)?);
         let window = SiWindow::new(position, u32::from(sib1.window_ms), period);
         // Each SI message has its own DCI, received from the carrier first
@@ -669,7 +743,10 @@ impl Acquirer {
             let wanted = Wanted::Si { position, attempt };
             let boundary = |camp: &Camp, index: u32| camp.tracker.subframe(window.frames_to_boundary(index), 0);
             if !self.partial() {
-                if self.lte_subframe(rx, obs, camp, wanted, frames, subframe, rv, false, block).is_some() {
+                if self
+                    .lte_subframe(rx, obs, camp, wanted, frames, subframe, rv, false, block)
+                    .is_some()
+                {
                     return Ok(boundary(camp, index));
                 }
                 continue;
@@ -677,21 +754,39 @@ impl Acquirer {
             // The content of a time block changes with the window, so no soft bits pass between windows
             camp.dl.clear_combined();
             if found.is_some() && parts % 2 == 1 {
-                if self.lte_subframe(rx, obs, camp, wanted, frames, subframe, rv, true, block).is_some() {
+                if self
+                    .lte_subframe(rx, obs, camp, wanted, frames, subframe, rv, true, block)
+                    .is_some()
+                {
                     return Ok(boundary(camp, index));
                 }
             } else {
-                let first = camp.take(rx, wanted, (frames, subframe), rv, false, &mut self.words, &mut self.capture_words);
+                let first = camp.take(
+                    rx,
+                    wanted,
+                    (frames, subframe),
+                    rv,
+                    false,
+                    &mut self.words,
+                    &mut self.capture_words,
+                );
                 let repeated = index + REPETITION_SUBFRAMES;
                 let later = window.occasion(repeated).and_then(|(_, subframe)| {
                     if later_words.capacity() < CAPTURE_WORDS {
                         later_words = bulk_vec(CAPTURE_WORDS);
                     }
                     let rv = redundancy_version(repeated);
-                    (later_words.capacity() >= CAPTURE_WORDS)
-                        .then(|| {
-                            camp.take(rx, wanted, (frames + 1, subframe), rv, true, &mut later_words, &mut self.capture_words)
-                        })
+                    (later_words.capacity() >= CAPTURE_WORDS).then(|| {
+                        camp.take(
+                            rx,
+                            wanted,
+                            (frames + 1, subframe),
+                            rv,
+                            true,
+                            &mut later_words,
+                            &mut self.capture_words,
+                        )
+                    })
                 });
                 if self.lte_decode(obs, camp, &first, block).is_some() {
                     return Ok(boundary(camp, index));
@@ -708,7 +803,10 @@ impl Acquirer {
                 found = Some(index);
                 parts += 1;
                 if parts >= PART_WINDOWS {
-                    return Err(Outcome::NeedsFullCapture { system: System::Lte, pci: camp.dl.cell().pci });
+                    return Err(Outcome::NeedsFullCapture {
+                        system: System::Lte,
+                        pci: camp.dl.cell().pci,
+                    });
                 }
             }
         }
@@ -724,20 +822,34 @@ impl Acquirer {
         };
         let pci = camp.dl.cell().pci;
         let Some(sib1) = parse_sib1(&block).filter(|sib1| !sib1.tdd) else {
-            return Outcome::Decode { system: System::Lte, stage: Stage::Sib1 };
+            return Outcome::Decode {
+                system: System::Lte,
+                stage: Stage::Sib1,
+            };
         };
         let Some((position, _)) = sib1.sib16 else {
             return Outcome::NoTimeBlock;
         };
-        obs.progress(Progress::WaitingForTime { system: System::Lte, pci });
-        let failed = Outcome::Decode { system: System::Lte, stage: Stage::Si };
+        obs.progress(Progress::WaitingForTime {
+            system: System::Lte,
+            pci,
+        });
+        let failed = Outcome::Decode {
+            system: System::Lte,
+            stage: Stage::Si,
+        };
         let boundary =
             match self.lte_si_message(rx, obs, &mut camp, &sib1, u32::from(position), TIME_WINDOWS, &mut block) {
                 Ok(boundary) => boundary,
                 Err(outcome) => return outcome,
             };
         match parse_system_information(&block) {
-            Some(SystemInfo::Time(time)) => Outcome::Time(TimeBlock { system: System::Lte, pci, time, boundary }),
+            Some(SystemInfo::Time(time)) => Outcome::Time(TimeBlock {
+                system: System::Lte,
+                pci,
+                time,
+                boundary,
+            }),
             Some(SystemInfo::NoTime) => Outcome::NoTimeBlock,
             None => failed,
         }

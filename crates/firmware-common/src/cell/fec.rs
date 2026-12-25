@@ -9,8 +9,6 @@ use alloc::vec::Vec;
 pub const CRC16: u32 = 0x1021;
 /// `gCRC24A(D)`
 pub const CRC24A: u32 = 0x86_4cfb;
-/// `gCRC24B(D)`
-pub const CRC24B: u32 = 0x80_0063;
 /// `gCRC24C(D)` (38.212 5.1)
 pub const CRC24C: u32 = 0xB2_B117;
 
@@ -134,10 +132,10 @@ impl Viterbi {
     }
 }
 
-/// Inter-column permutation of the convolutional sub-block interleaver
-const CONV_PERMUTATION: [usize; 32] = [
-    1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31, 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6,
-    22, 14, 30,
+/// Inter-column permutation of the convolutional sub-block interleaver, also applied to PDCCH quadruplets
+pub(super) const CONV_PERMUTATION: [usize; 32] = [
+    1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31, 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14,
+    30,
 ];
 
 /// Position of each circular buffer bit in the interleaved encoder output `d(0)(k), d(1)(k),

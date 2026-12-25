@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 
 use esp_hal::peripherals::{APB_CTRL, LPWR, SENSITIVE};
 use esp_hal::time::{Duration, Instant};
+use firmware_common::power::{Awake, CpuHold, hold_awake, hold_cpu_speed};
 
 unsafe extern "C" {
     static _stack_start: u8;
@@ -461,8 +462,12 @@ fn phy_users(change: impl FnOnce(&mut PhyUsers)) -> PhyUsers {
     })
 }
 
-/// Exclusive use of the PHY for captures, with the BLE and Wi-Fi controllers stopped until it drops
-pub struct PhyLease(());
+/// Exclusive use of the PHY for captures, with the BLE and Wi-Fi controllers stopped until the lease drops.
+/// Prevents light sleep and pins the CPU to full speed for the lease because capture timing assumes full CPU speed.
+pub struct PhyLease {
+    _awake: Awake,
+    _cpu: CpuHold,
+}
 
 impl PhyLease {
     /// Ask the BLE task and the Wi-Fi link task to stop their controllers, and wait until both have
@@ -473,7 +478,10 @@ impl PhyLease {
         loop {
             let users = phy_users(|_| {});
             if !users.ble_up && (!users.wifi_present || users.wifi_parked) {
-                return Self(());
+                return Self {
+                    _awake: hold_awake(),
+                    _cpu: hold_cpu_speed(),
+                };
             }
             USERS_STOPPED.wait().await;
         }

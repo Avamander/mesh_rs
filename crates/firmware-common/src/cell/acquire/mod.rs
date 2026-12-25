@@ -111,9 +111,15 @@ pub enum Outcome {
     OnRequestOnly,
     NoCell,
     /// A cell was detected and `stage` did not decode
-    Decode { system: System, stage: Stage },
+    Decode {
+        system: System,
+        stage: Stage,
+    },
     /// The SI message of the time block did not decode from captures shorter than [`WHOLE_WORDS`]
-    NeedsFullCapture { system: System, pci: u16 },
+    NeedsFullCapture {
+        system: System,
+        pci: u16,
+    },
 }
 
 impl Outcome {
@@ -133,12 +139,24 @@ impl Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
     /// Scanning band `band` of `system` for cells
-    Scanning { system: System, band: u8 },
+    Scanning {
+        system: System,
+        band: u8,
+    },
     /// Searching for a cell at `khz`
-    Searching { system: System, khz: u32 },
-    ReadingSib1 { system: System, pci: u16 },
+    Searching {
+        system: System,
+        khz: u32,
+    },
+    ReadingSib1 {
+        system: System,
+        pci: u16,
+    },
     /// Capturing the SI windows of the time block
-    WaitingForTime { system: System, pci: u16 },
+    WaitingForTime {
+        system: System,
+        pci: u16,
+    },
 }
 
 /// Receiver of acquisition progress and per-capture diagnostics
@@ -157,7 +175,18 @@ pub struct CrystalError {
     pub sigma_ppb: u32,
 }
 
+/// Maximum carrier frequency error of an LTE base station in ppb (Home BS limit, 3GPP TS 36.104 6.5.1)
+const LTE_CARRIER_SIGMA_PPB: u32 = 250;
+
 impl CrystalError {
+    /// Compute crystal error from an LTE carrier offset `cfo_hz` at `khz` from the LO (inverse of [`Self::cfo_hz`])
+    fn from_lte_carrier(cfo_hz: f32, khz: u32) -> Self {
+        Self {
+            ppb: libm::roundf(-cfo_hz * 1e6 / khz as f32) as i32,
+            sigma_ppb: LTE_CARRIER_SIGMA_PPB,
+        }
+    }
+
     /// Carrier offset at `khz` caused by the crystal error.
     /// A fast crystal puts the LO above the carrier, so the carrier lands below it by the same fraction.
     fn cfo_hz(self, khz: u32) -> f32 {
@@ -181,8 +210,12 @@ pub struct Acquirer {
     pbch: Pbch,
     /// NR PSS search tables, built by the first NR search
     nr_search: Option<nr::PssSearch>,
-    /// Crystal error, `None` when it is unknown
+    /// Crystal error from a current estimate, or `None` when unavailable
     pub crystal: Option<CrystalError>,
+    /// Crystal error from an aged estimate or one learned at another temperature, or `None` when unavailable
+    pub stale_crystal: Option<CrystalError>,
+    /// Crystal error measured on the last LTE carrier with a decoded MIB, or `None` before any MIB decodes
+    lte_crystal: Option<CrystalError>,
     /// Word count of the last successful capture, which a failed capture leaves in place
     capture_words: usize,
 }
@@ -203,6 +236,8 @@ impl Acquirer {
             pbch: Pbch::new(),
             nr_search: None,
             crystal: None,
+            stale_crystal: None,
+            lte_crystal: None,
             capture_words: 0,
         })
     }

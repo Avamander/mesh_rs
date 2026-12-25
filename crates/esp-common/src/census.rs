@@ -10,7 +10,7 @@
 #[cfg(feature = "esp32p4")]
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use embassy_time::{Duration, Instant};
+use embassy_time::{Duration, Instant, Timer};
 use firmware_common::power::{Beat, Cadence};
 
 unsafe extern "C" {
@@ -216,56 +216,57 @@ pub(crate) unsafe fn repaint_stack(base: usize, words: usize) {
 /// Sample and publish heap and stack usage on [`SAMPLE`] cadence and log a summary every minute
 #[embassy_executor::task]
 pub async fn heartbeat(publish_heap: fn(u32, u32), publish_external: fn(u32, u32), publish_stack: fn(usize, usize)) {
-    heartbeat_run(publish_heap, publish_external, publish_stack).await
-}
-
-/// Run the periodic memory summary log loop for headless boards without UI telemetry sinks
-#[embassy_executor::task]
-pub async fn heartbeat_silent() {
-    fn discard_pair(_used: u32, _total: u32) {}
-    fn discard_stack(_peak: usize, _total: usize) {}
-    heartbeat_run(discard_pair, discard_pair, discard_stack).await
-}
-
-/// Shared sampling and logging loop for [`heartbeat`] and [`heartbeat_silent`]
-async fn heartbeat_run(publish_heap: fn(u32, u32), publish_external: fn(u32, u32), publish_stack: fn(usize, usize)) {
     let mut beat = Beat::new(SAMPLE);
     // Log immediately on the first iteration
     let mut log_at = Instant::now();
     loop {
-        let (used, total) = heap_stats();
-        publish_heap(used as u32, total as u32);
+        let heap = heap_stats();
+        publish_heap(heap.0 as u32, heap.1 as u32);
         let (external_used, external_total) = external_heap_stats();
         publish_external(external_used as u32, external_total as u32);
-        let (peak, stack_total) = stack_peak();
-        publish_stack(peak, stack_total);
+        let stack = stack_peak();
+        publish_stack(stack.0, stack.1);
 
         if Instant::now() >= log_at {
             log_at = Instant::now() + LOG_INTERVAL;
-            defmt::info!(
-                "heartbeat: up {=u64}s, heap used {=usize} free {=usize}",
-                Instant::now().as_secs(),
-                used,
-                total - used,
-            );
-            let stats = esp_alloc::HEAP.stats();
-            for (i, region) in stats.region_stats.iter().enumerate() {
-                if let Some(r) = region {
-                    defmt::info!(
-                        "  heap region {=usize}: used {=usize} free {=usize} of {=usize}",
-                        i,
-                        r.used,
-                        r.free,
-                        r.size,
-                    );
-                }
-            }
-            defmt::info!("  main stack peak {=usize} of {=usize}", peak, stack_total);
-            #[cfg(feature = "firmware-debug")]
-            log_blocks();
+            log_summary(heap, stack);
         }
         beat.next().await;
     }
+}
+
+/// Log a memory summary every minute, for headless boards without UI telemetry sinks
+#[embassy_executor::task]
+pub async fn heartbeat_silent() {
+    loop {
+        log_summary(heap_stats(), stack_peak());
+        Timer::after(LOG_INTERVAL).await;
+    }
+}
+
+/// Log uptime with the `(used, total)` heap bytes, each heap region, and the `(peak, total)` stack bytes
+fn log_summary((used, total): (usize, usize), (peak, stack_total): (usize, usize)) {
+    defmt::info!(
+        "heartbeat: up {=u64}s, heap used {=usize} free {=usize}",
+        Instant::now().as_secs(),
+        used,
+        total - used,
+    );
+    let stats = esp_alloc::HEAP.stats();
+    for (i, region) in stats.region_stats.iter().enumerate() {
+        if let Some(r) = region {
+            defmt::info!(
+                "  heap region {=usize}: used {=usize} free {=usize} of {=usize}",
+                i,
+                r.used,
+                r.free,
+                r.size,
+            );
+        }
+    }
+    defmt::info!("  main stack peak {=usize} of {=usize}", peak, stack_total);
+    #[cfg(feature = "firmware-debug")]
+    log_blocks();
 }
 
 /// Log PSRAM boxed claim totals and the largest tracked heap allocations

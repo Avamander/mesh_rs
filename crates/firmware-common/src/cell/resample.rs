@@ -28,6 +28,37 @@ pub struct Resampler {
     branches: Vec<f32>,
 }
 
+/// Hamming-windowed sinc of `taps` taps with cutoff `fc` as a fraction of the sample rate
+pub(super) fn windowed_sinc(taps: usize, fc: f32) -> Vec<f32> {
+    let mid = (taps - 1) as f32 / 2.0;
+    (0..taps)
+        .map(|n| {
+            let x = n as f32 - mid;
+            let sinc = if x == 0.0 {
+                2.0 * fc
+            } else {
+                libm::sinf(2.0 * PI * fc * x) / (PI * x)
+            };
+            sinc * (0.54 - 0.46 * libm::cosf(2.0 * PI * n as f32 / (taps - 1) as f32))
+        })
+        .collect()
+}
+
+/// Compute polyphase resampler branches where entry `[phase * branch + j]` is prototype tap `phase + up * j`.
+/// The prototype is a [`windowed_sinc`] with cutoff `fc` and a passband gain of `up`.
+pub(super) fn polyphase_branches(up: usize, branch: usize, fc: f32) -> Vec<f32> {
+    let prototype = windowed_sinc(up * branch, fc);
+    let sum: f32 = prototype.iter().sum();
+    let gain = up as f32 / sum;
+    let mut branches = Vec::with_capacity(up * branch);
+    for phase in 0..up {
+        for j in 0..branch {
+            branches.push(prototype.get(phase + up * j).copied().unwrap_or(0.0) * gain);
+        }
+    }
+    branches
+}
+
 impl Default for Resampler {
     fn default() -> Self {
         Self::new()
@@ -39,28 +70,7 @@ impl Resampler {
     #[must_use]
     pub fn new() -> Self {
         let rate = (CAPTURE_RATE_HZ as usize * UP) as f32;
-        let fc = CUTOFF_HZ / rate;
-        let mid = (TAPS - 1) as f32 / 2.0;
-        let prototype: Vec<f32> = (0..TAPS)
-            .map(|n| {
-                let x = n as f32 - mid;
-                let sinc = if x == 0.0 {
-                    2.0 * fc
-                } else {
-                    libm::sinf(2.0 * PI * fc * x) / (PI * x)
-                };
-                let window = 0.54 - 0.46 * libm::cosf(2.0 * PI * n as f32 / (TAPS - 1) as f32);
-                sinc * window
-            })
-            .collect();
-        let sum: f32 = prototype.iter().sum();
-        let gain = UP as f32 / sum;
-        let mut branches = Vec::with_capacity(TAPS);
-        for phase in 0..UP {
-            for j in 0..BRANCH {
-                branches.push(prototype.get(phase + UP * j).copied().unwrap_or(0.0) * gain);
-            }
-        }
+        let branches = polyphase_branches(UP, BRANCH, CUTOFF_HZ / rate);
         Self { branches }
     }
 
