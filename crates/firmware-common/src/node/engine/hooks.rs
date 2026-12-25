@@ -24,7 +24,9 @@ pub trait EngineHooks {
     ) {
     }
 
-    /// An app command, offered with the state it will step before the engine takes it
+    /// Observe an app command together with the pre-step state before the engine processes the command.
+    /// A text message addressed to the 6-byte key prefix of a flash-only contact is passed again as
+    /// [`Command::SendText`] with the full key once the contact is loaded from flash.
     fn on_command(&mut self, _state: &State, _cmd: &Command) {}
 
     /// A delivered event, received frames included as `RawRxLog`, passed with the state its step

@@ -76,6 +76,9 @@ pub trait MeshProtocol: Sized {
     /// Install the host reboot-support check consulted by the `reboot` CLI command
     fn set_reboot_served(&mut self, _served: Option<fn() -> bool>) {}
 
+    /// Install the board power-off check consulted by the `poweroff` CLI command
+    fn set_power_off_served(&mut self, _served: Option<fn() -> bool>) {}
+
     /// Install the board check consulted by the `start ota` and `ota coded` CLI commands
     fn set_ota_dfu(&mut self, _check: Option<crate::DfuCheck>) {}
 

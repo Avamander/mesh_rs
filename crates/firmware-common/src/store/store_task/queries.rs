@@ -52,9 +52,8 @@ where
     }
 }
 
-/// Reads the stored contact(s) a cold-contact fault is waiting on.
-/// A known key is one map fetch,
-/// while the RX path's single hash byte is scanned for, since any number of contacts can match it.
+/// Read stored contacts to resolve a cold-contact fault.
+/// Full keys use a single map lookup, whereas a DM hash byte or 6-byte companion prefix scans the partition.
 pub(super) async fn read_contacts<F, E>(
     session: Result<Health<F>, E>,
     stores: &mut Result<Stores, ()>,
@@ -74,7 +73,12 @@ where
         crate::flash_store::ContactReadRequest::Prefix(prefix) => {
             read_contact_by_key(stores, &mut session, *prefix).await
         }
-        crate::flash_store::ContactReadRequest::Hash(hash) => read_contacts_by_hash(stores, &mut session, *hash).await,
+        crate::flash_store::ContactReadRequest::Hash(hash) => {
+            read_contacts_starting(stores, &mut session, &[*hash], CONTACT_FAULT_CANDIDATES).await
+        }
+        crate::flash_store::ContactReadRequest::ShortPrefix(prefix) => {
+            read_contacts_starting(stores, &mut session, prefix, 1).await
+        }
     };
     accumulate(health, session.snapshot());
     crate::flash_store::ContactReadReply { req: *req, records }
@@ -103,24 +107,24 @@ async fn read_contact_by_key<F: NorFlash + MultiwriteNorFlash>(
     }
 }
 
-/// Scans for every stored contact whose public key starts with `hash`
-async fn read_contacts_by_hash<F: NorFlash + MultiwriteNorFlash>(
+/// Scans for the stored contacts whose public key starts with `start`, returning at most `cap` distinct contacts
+async fn read_contacts_starting<F: NorFlash + MultiwriteNorFlash>(
     stores: &mut Stores,
     session: &mut F,
-    hash: u8,
+    start: &[u8],
+    cap: usize,
 ) -> Vec<ContactRecord> {
-    // A 1-byte hash can match many records, so cap the result vector to bound heap allocation
-    let cap = CONTACT_FAULT_CANDIDATES;
+    // A short prefix can match many records, so cap the result vector to bound heap allocation
     let mut found = Vec::with_capacity(cap);
     let mut past_cap = false;
     let result = stores
         .contacts_for_each(session, |key, bytes| {
-            // Match the key's first pubkey byte before decoding, so only a real hash hit is parsed
+            // Match the key's pubkey bytes before decoding, so only a real prefix hit is parsed
             // and the channel records sharing the partition are skipped.
             let Some(prefix) = contact_prefix(key) else {
                 return;
             };
-            if prefix[0] != hash {
+            if !prefix.starts_with(start) {
                 return;
             }
             match records::from_slice::<ContactRecord>(bytes) {
@@ -131,13 +135,14 @@ async fn read_contacts_by_hash<F: NorFlash + MultiwriteNorFlash>(
         })
         .await;
     if result.is_err() {
-        defmt::warn!("storage: contact-by-hash read failed");
+        defmt::warn!("storage: contact read by key prefix failed");
     }
     if past_cap {
         defmt::warn!(
-            "storage: more than {=usize} stored contacts share a key prefix, so a message from one \
-             of them may not decrypt",
-            cap
+            "storage: more than {=usize} stored contacts share a {=usize}-byte key prefix, so a message from or to \
+             one of them may not be delivered",
+            cap,
+            start.len()
         );
     }
     found

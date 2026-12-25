@@ -5,7 +5,7 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-use super::config::AdvertLocPolicy;
+use super::config::{AdvertLocPolicy, TelemetryModes};
 use super::*;
 
 /// Read-only projection of a known contact for app-facing snapshots (no secret material).
@@ -34,6 +34,8 @@ pub struct ContactSnapshot {
     /// Local wall-clock time of the last frame from or message to this peer (the LRU axis), or
     /// `None` if there was neither.
     pub last_active: Option<core::num::NonZeroU32>,
+    /// Timestamp of the newest post received from this room, or `0` for non-room roles
+    pub sync_since: u32,
     /// Whether the ECDH shared secret for this peer is cached
     pub has_shared_secret: bool,
     /// Whether the peer's raw advert is retained (used by Share and Export).
@@ -53,6 +55,7 @@ impl From<&ContactInfo> for ContactSnapshot {
             out_path: c.out_path.clone(),
             gps: c.gps,
             last_active: c.last_active,
+            sync_since: c.sync_since,
             has_shared_secret: c.shared_secret.is_some(),
             has_advert: c.advert_payload.is_some(),
         }
@@ -115,6 +118,8 @@ pub struct SelfInfoSnapshot {
     pub advert_location: Option<(i32, i32)>,
     /// Whether originated adverts include `advert_location`, reported back verbatim
     pub advert_loc_policy: AdvertLocPolicy,
+    /// Telemetry classes that a chat node serves to requesters
+    pub telemetry_modes: TelemetryModes,
     /// Periodic zero-hop advert interval in ms (`None` = off), reported back for the on-device UI
     pub local_advert_interval: Option<crate::types::Instant>,
     /// Periodic flood advert interval in ms (`None` = off)
@@ -150,6 +155,7 @@ impl Clone for SelfInfoSnapshot {
             regions: self.regions.clone(),
             advert_location: self.advert_location,
             advert_loc_policy: self.advert_loc_policy,
+            telemetry_modes: self.telemetry_modes,
             local_advert_interval: self.local_advert_interval,
             self_advert_interval: self.self_advert_interval,
             clock_tower: self.clock_tower,
@@ -336,8 +342,9 @@ pub enum Event {
     /// like [`ClockSet`](Self::ClockSet)), emitted immediately before [`Reboot`](Self::Reboot).
     /// Internal signal.
     ClockReset,
-    /// The admin CLI requested a power-off (`poweroff`). The host persists state and powers down.
-    /// Internal signal.
+    /// The admin CLI requested a power-off (`poweroff`), emitted only when
+    /// [`Config::power_off_served`](super::Config::power_off_served) returned `true`.
+    /// The host persists state and powers down. Internal signal.
     PowerOff,
     /// The admin CLI requested a reboot (`reboot`), emitted only when
     /// [`Config::reboot_served`](super::Config::reboot_served) returned `true`. Internal signal.
@@ -662,7 +669,7 @@ pub enum Event {
     /// [`Command::ResumeContact`].
     ContactFault(ContactFault),
     /// Command targeting a contact absent from the resident table when cold contacts are enabled.
-    /// The driver fetches the contact by public key and resumes via [`Command::ResumeContactKey`].
+    /// The driver fetches the contact by its [`ContactKeyTarget`] and resumes via [`Command::ResumeContactKey`].
     ContactKeyFault(ContactKeyFault),
     /// Contact enumeration fault after exhausting the resident table when additional contacts reside in flash.
     /// The driver pages stored contacts and resumes via [`Command::ResumeContacts`].
@@ -698,14 +705,54 @@ pub struct ContactsFault {
     pub token: Option<u64>,
 }
 
+/// Contact targeted by a suspended command
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactKeyTarget {
+    /// Full public key
+    Key([u8; 32]),
+    /// First 6 bytes of the public key, the companion wire address of a contact
+    Prefix([u8; 6]),
+}
+
 /// Suspended state of a command that faulted on a contact absent from the in-RAM table.
 /// Emitted via [`Event::ContactKeyFault`] and resumed via [`Command::ResumeContactKey`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactKeyFault {
-    /// Target contact public key
-    pub public_key: [u8; 32],
+    pub target: ContactKeyTarget,
     /// Suspended command to re-run once the record is fetched
     pub cmd: Arc<Command>,
+}
+
+impl ContactKeyFault {
+    /// Replace a suspended [`Command::SendTextToPrefix`] with a [`Command::SendText`] to the public key of `record`,
+    /// which is the contact read for this fault.
+    /// Returns whether the command was replaced.
+    pub fn resolve_prefix(&mut self, record: &ContactSnapshot) -> bool {
+        let Some(cmd) = Arc::get_mut(&mut self.cmd) else {
+            return false;
+        };
+        let Command::SendTextToPrefix {
+            text,
+            token,
+            txt_type,
+            attempt,
+            timestamp,
+            ..
+        } = cmd
+        else {
+            return false;
+        };
+        *cmd = Command::SendText {
+            to: record.public_key,
+            text: core::mem::take(text),
+            token: *token,
+            txt_type: *txt_type,
+            attempt: *attempt,
+            timestamp: *timestamp,
+        };
+        self.target = ContactKeyTarget::Key(record.public_key);
+        true
+    }
 }
 
 /// Suspended state of a verified advert whose sender is absent from the in-RAM table.
@@ -824,6 +871,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 .collect(),
             advert_location: self.cfg.advert_location,
             advert_loc_policy: self.cfg.advert_loc_policy,
+            telemetry_modes: self.cfg.telemetry_modes,
             local_advert_interval: self.cfg.local_advert_interval,
             self_advert_interval: self.cfg.self_advert_interval,
             clock_tower: self.cfg.clock_tower,
