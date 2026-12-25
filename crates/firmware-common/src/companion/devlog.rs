@@ -1,13 +1,56 @@
-//! Serial `defmt` logger multiplexed onto the companion serial link (used by nRF boards).
+//! Serial `defmt` logger multiplexed onto the companion serial link.
 //!
-//! defmt's logger runs in a critical section and cannot touch the async USB endpoint, so a frame
-//! is encoded into a byte ring here and [`crate::link::pump`] drains it to the wire between
-//! companion frames.
-//! Each frame starts with the same marker as esp-println frames, `0xFF 0x00`, followed by the rzCOBS bytes.
-//! The daemon and the browser therefore decode nRF and ESP logs with one path.
+//! defmt's logger runs in a critical section and cannot wait for the port, so a log is encoded into a byte ring here
+//! and [`crate::link::pump`] sends the ring as `SUB_DEFMT` frames between its other frames.
+//! Each log starts with the marker `0xFF 0x00`, followed by the rzCOBS bytes, and can continue in the next frame.
 //!
-//! Without the `defmt-serial` feature this is two stubs, so the pump's drain arm compiles on every board.
-//! Only an nRF board that enables the feature includes the logger and the ring.
+//! Without the `defmt-serial` feature nothing is queued, so the pump compiles on every board.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use mesh_core::proto::meshcore::companion::MAX_FRAME_SIZE;
+use mesh_core::proto::meshcore::companion::framing::{HEADER_LEN, SYNC_FROM_NODE, header};
+use mesh_core::proto::meshcore::vendor::{DEFMT_HEAD_LEN, defmt_head};
+
+/// Length in bytes of a full log frame on the wire
+pub const FRAME_LEN: usize = HEADER_LEN + MAX_FRAME_SIZE;
+
+static CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// Claim the logs for a link, true for the first caller only.
+/// [`wait`] wakes one task, so a board with several links sends its logs over one of them.
+#[must_use]
+pub fn claim() -> bool {
+    !CLAIMED.swap(true, Ordering::Relaxed)
+}
+
+/// Move waiting log bytes into a `SUB_DEFMT` frame in `out`, returning its length, or 0 when none are waiting
+#[must_use]
+pub fn next_frame(out: &mut [u8; FRAME_LEN]) -> usize {
+    const BODY: usize = HEADER_LEN + DEFMT_HEAD_LEN;
+    let waiting = drain(&mut out[BODY..]);
+    if waiting == 0 {
+        return 0;
+    }
+    let end = BODY + waiting;
+    let head = defmt_head(&out[BODY..end]);
+    out[HEADER_LEN..BODY].copy_from_slice(&head);
+    let sync = header(SYNC_FROM_NODE, &out[HEADER_LEN..end]);
+    out[..HEADER_LEN].copy_from_slice(&sync);
+    end
+}
+
+/// Send every waiting log through `write`, for a panic handler, after which the link task does not run.
+/// `write` blocks, and returns false when the port does not accept more bytes.
+pub fn flush_blocking(mut write: impl FnMut(&[u8]) -> bool) {
+    let mut frame = [0u8; FRAME_LEN];
+    loop {
+        let len = next_frame(&mut frame);
+        if len == 0 || !write(&frame[..len]) {
+            return;
+        }
+    }
+}
 
 #[cfg(not(feature = "defmt-serial"))]
 mod inert {
@@ -21,10 +64,15 @@ mod inert {
     pub fn drain(_out: &mut [u8]) -> usize {
         0
     }
+
+    /// No logger, so no open log
+    pub fn discard_open() {}
 }
 
 #[cfg(not(feature = "defmt-serial"))]
-pub use inert::{drain, wait};
+use inert::drain;
+#[cfg(not(feature = "defmt-serial"))]
+pub use inert::{discard_open, wait};
 
 #[cfg(feature = "defmt-serial")]
 mod serial {
@@ -128,7 +176,6 @@ mod serial {
     }
 
     /// Move waiting bytes into `out`, returning how many.
-    /// The pump writes them to the wire verbatim.
     /// Once the ring has emptied, the count of dropped frames is logged as a warning.
     #[must_use]
     pub fn drain(out: &mut [u8]) -> usize {
@@ -142,6 +189,21 @@ mod serial {
             defmt::warn!("log: {=u32} lines dropped while the console was behind", dropped);
         }
         n
+    }
+
+    /// Discard the log that a panic interrupted and release the logger, for a panic handler.
+    /// A panic while a value is formatted leaves the logger taken, and the next log would then panic as well.
+    /// The critical section of the discarded log is not released, since the handler ends in a reset.
+    pub fn discard_open() {
+        critical_section::with(|cs| {
+            if TAKEN.swap(false, Ordering::Relaxed) {
+                let mut ring = BUF.borrow(cs).borrow_mut();
+                ring.tail = ring.frame_start;
+                ring.overflowed = false;
+                // The encoder clears its run state only at the end of a frame
+                *ENCODER.borrow(cs).borrow_mut() = Encoder::new();
+            }
+        });
     }
 
     /// Resolves when a frame has been queued since the last drain
@@ -167,7 +229,7 @@ mod serial {
             TAKEN.store(true, Ordering::Relaxed);
             critical_section::with(|cs| *RESTORE.borrow(cs).borrow_mut() = Some(restore));
             critical_section::with(|cs| BUF.borrow(cs).borrow_mut().begin_frame());
-            // esp-println marks each frame with this before the rzCOBS bytes
+            // The hosts find the start of a log by this marker
             push(&[0xff, 0x00]);
             critical_section::with(|cs| ENCODER.borrow(cs).borrow_mut().start_frame(push));
         }
@@ -195,4 +257,6 @@ mod serial {
 }
 
 #[cfg(feature = "defmt-serial")]
-pub use serial::{drain, wait};
+use serial::drain;
+#[cfg(feature = "defmt-serial")]
+pub use serial::{discard_open, wait};

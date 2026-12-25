@@ -1,26 +1,102 @@
 //! USB Serial/JTAG transport for the companion link.
 //!
-//! Both halves go through the peripheral rather than `esp_println`, so a frame cannot interleave with the logging
-//! backend's writes on the same FIFO.
+//! The link task is the only writer of the port, so a log is never sent inside a frame.
+//! The panic handler writes to the port directly, with interrupts masked.
 
 use embassy_executor::Spawner;
 use embedded_io_async::{Read, Write};
 use esp_hal::Async;
 use esp_hal::peripherals::USB_DEVICE;
+use esp_hal::time::{Duration, Instant};
 use esp_hal::usb::usb_serial_jtag::{UsbSerialJtag, UsbSerialJtagRx, UsbSerialJtagTx};
+use firmware_common::devlog::FRAME_LEN;
 use firmware_common::link::{Companion, LinkCompanionSender, LinkIo, LinkReplyReceiver};
+
+/// Transmit FIFO size in bytes, sent as one USB packet
+const PACKET_LEN: usize = 64;
+
+/// Longest wait for a host to read a log frame
+const LOG_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_millis(250);
+
+/// Longest wait of the panic handler for a host to read the transmit FIFO
+const PANIC_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Whether the transmit FIFO accepts bytes, which it does not while no host reads a full packet
+fn fifo_free() -> bool {
+    USB_DEVICE::regs()
+        .ep1_conf()
+        .read()
+        .serial_in_ep_data_free()
+        .bit_is_set()
+}
+
+/// Write `bytes` from the panic handler, returning false when no host reads them
+pub(crate) fn write_blocking(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&byte| {
+        if !fifo_free() && !flush_blocking() {
+            return false;
+        }
+        // SAFETY: the field takes any byte value
+        #[allow(unsafe_code)]
+        USB_DEVICE::regs().ep1().write(|w| unsafe { w.rdwr_byte().bits(byte) });
+        true
+    })
+}
+
+/// Send the FIFO as a packet and wait until a host has read it, returning false after a timeout
+pub(crate) fn flush_blocking() -> bool {
+    USB_DEVICE::regs().ep1_conf().modify(|_, w| w.wr_done().set_bit());
+    let start = Instant::now();
+    while !fifo_free() {
+        if start.elapsed() > PANIC_TIMEOUT {
+            return false;
+        }
+    }
+    true
+}
 
 pub struct Link {
     /// Active RX and TX drivers.
     /// Drop both during sleep-listening to release their wake locks, then rebuild them from the
     /// peripheral when resuming.
     halves: Option<(UsbSerialJtagRx<'static, Async>, UsbSerialJtagTx<'static, Async>)>,
+    /// Whether this link claimed the logs
+    logs: bool,
+    /// Log frame last started
+    log: [u8; FRAME_LEN],
+    /// Bytes of `log` not yet in the FIFO, as start and end offsets
+    unsent: core::ops::Range<usize>,
 }
 
 impl Link {
     #[must_use]
     pub fn new(rx: UsbSerialJtagRx<'static, Async>, tx: UsbSerialJtagTx<'static, Async>) -> Link {
-        Link { halves: Some((rx, tx)) }
+        Link {
+            halves: Some((rx, tx)),
+            logs: firmware_common::devlog::claim(),
+            log: [0; FRAME_LEN],
+            unsent: 0..0,
+        }
+    }
+
+    /// Send the rest of the last log frame and wait until the FIFO is free.
+    /// A cancelled call continues at the next packet, since the driver fills the FIFO before its first wait.
+    async fn finish_log(&mut self) -> Result<(), ()> {
+        let (_, tx) = self.halves.as_mut().ok_or(())?;
+        if fifo_free() && self.unsent.is_empty() {
+            return Ok(());
+        }
+        while !self.unsent.is_empty() {
+            // The driver does not check for space, so wait until a host has read the previous packet
+            if !fifo_free() {
+                tx.flush().await.map_err(|_| ())?;
+            }
+            let start = self.unsent.start;
+            let end = self.unsent.end.min(start + PACKET_LEN);
+            self.unsent.start = end;
+            tx.write_all(&self.log[start..end]).await.map_err(|_| ())?;
+        }
+        tx.flush().await.map_err(|_| ())
     }
 }
 
@@ -33,10 +109,42 @@ impl LinkIo for Link {
         }
     }
 
+    /// An unfinished log frame is completed first, so a host does not read `bytes` as the rest of it
     async fn write_all(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        self.finish_log().await?;
         let (_, tx) = self.halves.as_mut().ok_or(())?;
         tx.write_all(bytes).await.map_err(|_| ())?;
         tx.flush().await.map_err(|_| ())
+    }
+
+    fn sends_logs(&self) -> bool {
+        self.logs
+    }
+
+    /// A full FIFO means that no program on a host reads the port
+    async fn log_ready(&mut self) -> bool {
+        self.halves.is_some()
+            && fifo_free()
+            && matches!(
+                embassy_time::with_timeout(LOG_TIMEOUT, self.finish_log()).await,
+                Ok(Ok(()))
+            )
+    }
+
+    /// Write `frame` within [`LOG_TIMEOUT`], returning `Err(())` on timeout or if a prior frame has unsent packets.
+    /// Callers must check [`log_ready`](Self::log_ready) first so any prior partial frame finishes before queuing
+    /// another.
+    /// The timeout bounds the wait so the link task can enter light sleep when no host is attached.
+    /// Packets remaining after a timeout are sent before the next write.
+    async fn write_log(&mut self, frame: &[u8]) -> Result<(), ()> {
+        if !self.unsent.is_empty() {
+            return Err(());
+        }
+        self.log[..frame.len()].copy_from_slice(frame);
+        self.unsent = 0..frame.len();
+        embassy_time::with_timeout(LOG_TIMEOUT, self.finish_log())
+            .await
+            .map_err(|_| ())?
     }
 
     /// Allow the console to pause only when no USB host is attached.
@@ -48,6 +156,7 @@ impl LinkIo for Link {
     /// Drop the halves, releasing the wake locks the `UsbSerialJtagRx` and `UsbSerialJtagTx` hold
     fn suspend(&mut self) {
         self.halves = None;
+        self.unsent = 0..0;
     }
 
     #[allow(unsafe_code)]

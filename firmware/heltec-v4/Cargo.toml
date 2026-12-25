@@ -45,7 +45,7 @@ required-features = ["room"]
 
 [dependencies]
 mesh-core = { path = "../../crates/mesh-core", default-features = false, features = ["meshcore"] }
-firmware-common = { path = "../../crates/firmware-common", features = ["hardware-cad"] }
+firmware-common = { path = "../../crates/firmware-common", features = ["defmt-serial", "hardware-cad"] }
 esp-common = { path = "../../crates/esp-common", features = ["esp32s3", "panic-stash", "headless-node"] }
 
 esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "esp32s3", "unstable"] }
@@ -68,12 +68,6 @@ esp-alloc = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d53
 esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = [
     "defmt",
     "esp32s3",
-] }
-esp-println = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", default-features = false, features = [
-    "critical-section",
-    "defmt-espflash",
-    "esp32s3",
-    "jtag-serial",
 ] }
 
 critical-section = "1.2.0"
