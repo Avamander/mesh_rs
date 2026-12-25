@@ -1041,8 +1041,6 @@ fn encodes_device_info() {
 #[test]
 fn decodes_device_admin_commands() {
     let opcode_only: &[(u8, CompanionCommand)] = &[
-        (CMD_REBOOT, CompanionCommand::Reboot),
-        (CMD_FACTORY_RESET, CompanionCommand::FactoryReset),
         (CMD_EXPORT_PRIVATE_KEY, CompanionCommand::ExportPrivateKey),
         (CMD_SIGN_START, CompanionCommand::SignStart),
         (CMD_SIGN_FINISH, CompanionCommand::SignFinish),
@@ -1051,8 +1049,21 @@ fn decodes_device_admin_commands() {
     ];
     for (opcode, expect) in opcode_only {
         assert_eq!(decode_command(&[*opcode]).unwrap(), *expect);
-        // payload bytes (a name, radio values, a "reboot" magic) don't change the decode
+        // Payload bytes do not change the decode
         assert_eq!(decode_command(&[*opcode, 0xAA, 0xBB]).unwrap(), *expect);
+    }
+
+    for (frame, expect) in [
+        (encode_reboot(), CompanionCommand::Reboot),
+        (encode_factory_reset(), CompanionCommand::FactoryReset),
+    ] {
+        assert_eq!(decode_command(&frame).unwrap(), expect);
+        // The opcode without its complete magic payload does not run the command
+        assert_eq!(decode_command(&frame[..1]).unwrap(), CompanionCommand::Other(frame[0]));
+        assert_eq!(
+            decode_command(&frame[..frame.len() - 1]).unwrap(),
+            CompanionCommand::Other(frame[0])
+        );
     }
 
     assert_eq!(

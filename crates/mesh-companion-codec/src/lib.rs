@@ -27,10 +27,9 @@ use mesh_core::proto::meshcore::reader::Reader;
 use mesh_core::types::ProtoError;
 
 pub use mesh_core::proto::meshcore::companion::{
-    CHANNEL_NAME_SIZE, CMD_RUN_CLI_COMMAND, CONTACT_FLAG_FAVOURITE, CONTACT_FLAG_REMOTE_CLI,
-    CONTACT_FLAG_TIME_TOWER, ERR_CODE_UNSUPPORTED_CMD, MAX_FRAME_SIZE, NODE_NAME_MAX,
-    REQ_TYPE_GET_ACCESS_LIST, REQ_TYPE_GET_AVG_MIN_MAX, REQ_TYPE_GET_TELEMETRY_DATA,
-    RESP_CODE_CLI_REPLY, RESP_CODE_ERR,
+    CHANNEL_NAME_SIZE, CMD_RUN_CLI_COMMAND, CONTACT_FLAG_FAVOURITE, CONTACT_FLAG_REMOTE_CLI, CONTACT_FLAG_TIME_TOWER,
+    ERR_CODE_UNSUPPORTED_CMD, MAX_FRAME_SIZE, NODE_NAME_MAX, REQ_TYPE_GET_ACCESS_LIST, REQ_TYPE_GET_AVG_MIN_MAX,
+    REQ_TYPE_GET_TELEMETRY_DATA, RESP_CODE_CLI_REPLY, RESP_CODE_ERR,
 };
 pub use mesh_core::proto::meshcore::{
     ADVERT_LOC_NONE, ADVERT_LOC_PREFS, ADVERT_LOC_SHARE, AdvertLocPolicy, FloodScope,
@@ -102,6 +101,7 @@ pub const CMD_GET_ALLOWED_REPEAT_FREQ: u8 = 60;
 pub const CMD_SET_PATH_HASH_MODE: u8 = 61;
 pub const CMD_SET_DEFAULT_FLOOD_SCOPE: u8 = 63;
 pub const CMD_GET_DEFAULT_FLOOD_SCOPE: u8 = 64;
+pub const CMD_SEND_RAW_PACKET: u8 = 65;
 
 /// `AUTOADD_CONFIG` policy bits: overwrite-oldest-when-full, plus one auto-add bit per advert role
 pub const AUTO_ADD_OVERWRITE_OLDEST: u8 = 1 << 0;
@@ -293,10 +293,7 @@ pub struct SelfInfoFields {
 pub enum CompanionEvent {
     /// Reply to `CMD_APP_START`: the device's own identity, location/telemetry prefs, and radio
     /// settings, followed by its node name.
-    SelfInfo {
-        info: SelfInfoFields,
-        node_name: Vec<u8>,
-    },
+    SelfInfo { info: SelfInfoFields, node_name: Vec<u8> },
     /// A text message received by the firmware and delivered to us after `CMD_SYNC_NEXT_MESSAGE`.
     /// `path_len` is the wire route byte (`0xFF` for direct, packed hop count and hash size for
     /// flood).
@@ -436,11 +433,7 @@ pub enum CompanionEvent {
     /// `RESP_CODE_CHANNEL_INFO`: the group channel at a slot.
     /// An all-zero name and secret is an empty slot.
     /// An out-of-range slot returns ERR.
-    ChannelInfo {
-        index: u8,
-        name: Vec<u8>,
-        secret: [u8; 16],
-    },
+    ChannelInfo { index: u8, name: Vec<u8>, secret: [u8; 16] },
     /// `RESP_CODE_TUNING_PARAMS`: forwarding tuning, milli-units (e.g. 1000 = factor 1.0)
     TuningParams {
         rx_delay_base_milli: u32,
@@ -491,10 +484,7 @@ pub enum CompanionEvent {
     /// `PUSH_CODE_LOGIN_FAIL`: the server at `pubkey_prefix` rejected our login
     LoginFail { pubkey_prefix: [u8; 6] },
     /// `PUSH_CODE_STATUS_RESPONSE`: the raw status stats block from the peer at `pubkey_prefix`
-    StatusResponse {
-        pubkey_prefix: [u8; 6],
-        data: Vec<u8>,
-    },
+    StatusResponse { pubkey_prefix: [u8; 6], data: Vec<u8> },
     /// `RESP_CODE_STATS`: a stats block answering `CMD_GET_STATS`.
     /// `stats_type` is the `STATS_TYPE_*` sub-type and selects the layout of `data`.
     /// `data` is the block body after the type byte.
@@ -582,6 +572,12 @@ pub enum CompanionCommand {
     SendRawData {
         direct_path: Option<Path>,
         payload: Vec<u8>,
+    },
+    /// `CMD_SEND_RAW_PACKET`: transmit `packet`, a complete mesh packet built by the app, unchanged.
+    /// `priority` is upstream's transmit priority, where 0 is sent first.
+    SendRawPacket {
+        priority: u8,
+        packet: Vec<u8>,
     },
     /// `CMD_SEND_ANON_REQ`: send an ANON_REQ to the node at `pubkey`, with opaque `data` such
     /// as a room-server login.
@@ -1284,11 +1280,7 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
             let auth_code = r.u32_le()?;
             let path_hashes = r.take(usize::from(path_len))?.to_vec();
             let snr_count = usize::from(path_len) >> (flags & 0x03);
-            let path_snrs = r
-                .take(snr_count)?
-                .iter()
-                .map(|&b| b.cast_signed())
-                .collect();
+            let path_snrs = r.take(snr_count)?.iter().map(|&b| b.cast_signed()).collect();
             CompanionEvent::TraceData {
                 tag,
                 auth_code,
@@ -1324,13 +1316,9 @@ pub fn decode(frame: &[u8]) -> Result<CompanionEvent, ProtoError> {
         RESP_CODE_SIGN_START => {
             // reserved(1) | max_len(4 LE)
             let _reserved = r.u8()?;
-            CompanionEvent::SignStarted {
-                max_len: r.u32_le()?,
-            }
+            CompanionEvent::SignStarted { max_len: r.u32_le()? }
         }
-        RESP_CODE_SIGNATURE => CompanionEvent::Signature {
-            sig: r.array::<64>()?,
-        },
+        RESP_CODE_SIGNATURE => CompanionEvent::Signature { sig: r.array::<64>()? },
         RESP_CODE_DISABLED => CompanionEvent::Disabled,
         other => CompanionEvent::Other(other),
     })
@@ -1404,6 +1392,18 @@ pub fn decode_command(frame: &[u8]) -> Result<CompanionCommand, ProtoError> {
                 payload: r.rest().to_vec(),
             }
         }
+        CMD_SEND_RAW_PACKET => {
+            // Frame layout is priority(1) | packet, and upstream accepts frames of at least 4 bytes
+            let priority = r.u8()?;
+            let packet = r.rest();
+            if packet.len() < 2 {
+                return Err(ProtoError::Truncated);
+            }
+            CompanionCommand::SendRawPacket {
+                priority,
+                packet: packet.to_vec(),
+            }
+        }
         CMD_SEND_ANON_REQ => {
             // pubkey(32) | data
             let pubkey = r.array32()?;
@@ -1420,17 +1420,11 @@ pub fn decode_command(frame: &[u8]) -> Result<CompanionCommand, ProtoError> {
         }
         CMD_GET_STATS => {
             // stats_type(1)
-            CompanionCommand::GetStats {
-                stats_type: r.u8()?,
-            }
+            CompanionCommand::GetStats { stats_type: r.u8()? }
         }
         CMD_GET_CONTACTS => {
             // optional 4-byte 'since' cursor (only contacts whose lastmod is newer)
-            let since = if frame.len() >= 5 {
-                Some(r.u32_le()?)
-            } else {
-                None
-            };
+            let since = if frame.len() >= 5 { Some(r.u32_le()?) } else { None };
             CompanionCommand::GetContacts { since }
         }
         CMD_DEVICE_QUERY => CompanionCommand::DeviceQuery {
@@ -1443,11 +1437,7 @@ pub fn decode_command(frame: &[u8]) -> Result<CompanionCommand, ProtoError> {
         CMD_GET_BATT_AND_STORAGE => CompanionCommand::GetBattAndStorage,
         // A bare frame (no index byte) is the full-list request, an index byte selects one slot
         CMD_GET_CHANNEL => CompanionCommand::GetChannel {
-            index: if r.remaining() >= 1 {
-                Some(r.u8()?)
-            } else {
-                None
-            },
+            index: if r.remaining() >= 1 { Some(r.u8()?) } else { None },
         },
         CMD_SET_CHANNEL => {
             // channel_idx(1) | name(32, NUL padded) | secret(16, 128-bit key).
@@ -1628,8 +1618,8 @@ pub fn decode_command(frame: &[u8]) -> Result<CompanionCommand, ProtoError> {
             let _reserved = r.u8()?;
             CompanionCommand::SetPathHashMode { mode: r.u8()? }
         }
-        CMD_REBOOT => CompanionCommand::Reboot,
-        CMD_FACTORY_RESET => CompanionCommand::FactoryReset,
+        CMD_REBOOT if frame[1..].starts_with(b"reboot") => CompanionCommand::Reboot,
+        CMD_FACTORY_RESET if frame[1..].starts_with(b"reset") => CompanionCommand::FactoryReset,
         CMD_EXPORT_PRIVATE_KEY => CompanionCommand::ExportPrivateKey,
         CMD_IMPORT_PRIVATE_KEY => CompanionCommand::ImportPrivateKey {
             key: mesh_core::proto::meshcore::identity::ExpandedKey(r.array::<64>()?),
@@ -1708,13 +1698,7 @@ pub fn encode_run_cli(line: &[u8]) -> Vec<u8> {
 
 /// Encode `CMD_SEND_TXT_MSG`: `txt_type(1) | attempt(1) | timestamp(4 LE) | dest_prefix(6) | text`
 #[must_use]
-pub fn encode_send_txt(
-    txt_type: u8,
-    attempt: u8,
-    timestamp: u32,
-    dest_prefix: &[u8; 6],
-    text: &[u8],
-) -> Vec<u8> {
+pub fn encode_send_txt(txt_type: u8, attempt: u8, timestamp: u32, dest_prefix: &[u8; 6], text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(13 + text.len());
     out.push(CMD_SEND_TXT_MSG);
     out.push(txt_type);
@@ -1727,12 +1711,7 @@ pub fn encode_send_txt(
 
 /// Encode `CMD_SEND_CHANNEL_TXT_MSG`: `txt_type(1) | channel_idx(1) | timestamp(4 LE) | text`
 #[must_use]
-pub fn encode_send_channel_txt(
-    txt_type: u8,
-    channel_idx: u8,
-    timestamp: u32,
-    text: &[u8],
-) -> Vec<u8> {
+pub fn encode_send_channel_txt(txt_type: u8, channel_idx: u8, timestamp: u32, text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(7 + text.len());
     out.push(CMD_SEND_CHANNEL_TXT_MSG);
     out.push(txt_type);
@@ -1745,12 +1724,7 @@ pub fn encode_send_channel_txt(
 /// Encode `CMD_SEND_CHANNEL_DATA`: `channel_idx(1) | path_len(1) | [path bytes] | data_type(2 LE) |
 /// data`. `direct_path` `None` writes the flood sentinel (`path_len` 0xFF, no path bytes).
 #[must_use]
-pub fn encode_send_channel_data(
-    channel_idx: u8,
-    direct_path: Option<&Path>,
-    data_type: u16,
-    data: &[u8],
-) -> Vec<u8> {
+pub fn encode_send_channel_data(channel_idx: u8, direct_path: Option<&Path>, data_type: u16, data: &[u8]) -> Vec<u8> {
     let path_bytes = direct_path.map_or(0, |p| p.hops().len());
     let mut out = Vec::with_capacity(5 + path_bytes + data.len());
     out.push(CMD_SEND_CHANNEL_DATA);
@@ -1764,11 +1738,7 @@ pub fn encode_send_channel_data(
 /// Encode `CMD_SET_CHANNEL`: `channel_idx(1) | name(32, null-padded) | secret(16)`.
 /// `name` is truncated/zero-padded to 32 bytes, and only the 128-bit key is sent on the companion wire.
 #[must_use]
-pub fn encode_set_channel(
-    channel_idx: u8,
-    name: &[u8],
-    secret: &[u8; CHANNEL_SECRET_SIZE],
-) -> Vec<u8> {
+pub fn encode_set_channel(channel_idx: u8, name: &[u8], secret: &[u8; CHANNEL_SECRET_SIZE]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + CHANNEL_NAME_SIZE + CHANNEL_SECRET_SIZE);
     out.push(CMD_SET_CHANNEL);
     out.push(channel_idx);
@@ -2058,10 +2028,13 @@ pub fn encode_set_path_hash_mode(mode: u8) -> Vec<u8> {
     alloc::vec![CMD_SET_PATH_HASH_MODE, 0, mode]
 }
 
-/// Encode `CMD_SET_AUTOADD_CONFIG`: `config(1) | max_hops(1)`
+/// Encode `CMD_SET_AUTOADD_CONFIG`: `config(1) | max_hops(1)`.
+/// Without `max_hops` the frame ends after `config`, and the node keeps its stored hop limit.
 #[must_use]
-pub fn encode_set_autoadd_config(config: u8, max_hops: u8) -> Vec<u8> {
-    alloc::vec![CMD_SET_AUTOADD_CONFIG, config, max_hops]
+pub fn encode_set_autoadd_config(config: u8, max_hops: Option<u8>) -> Vec<u8> {
+    let mut frame = alloc::vec![CMD_SET_AUTOADD_CONFIG, config];
+    frame.extend(max_hops);
+    frame
 }
 
 /// Encode `CMD_SET_OTHER_PARAMS`: `manual_add(1) | telemetry_modes(1) | advert_loc_policy(1) |
@@ -2235,6 +2208,16 @@ pub fn encode_send_raw_data(direct_path: Option<&Path>, payload: &[u8]) -> Vec<u
     out
 }
 
+/// Encode `CMD_SEND_RAW_PACKET`: `priority(1) | packet`
+#[must_use]
+pub fn encode_send_raw_packet(priority: u8, packet: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + packet.len());
+    out.push(CMD_SEND_RAW_PACKET);
+    out.push(priority);
+    out.extend_from_slice(packet);
+    out
+}
+
 /// Encode `CMD_SEND_ANON_REQ`: `pubkey(32) | data`
 #[must_use]
 pub fn encode_send_anon_req(pubkey: &[u8; 32], data: &[u8]) -> Vec<u8> {
@@ -2345,9 +2328,7 @@ pub fn encode_export_private_key() -> Vec<u8> {
 /// Encode `CMD_IMPORT_PRIVATE_KEY`: `key(64)`, which replaces the node's keypair.
 /// Answered OK/ERR, or `RESP_CODE_DISABLED` when the node does not allow the import.
 #[must_use]
-pub fn encode_import_private_key(
-    key: &mesh_core::proto::meshcore::identity::ExpandedKey,
-) -> Vec<u8> {
+pub fn encode_import_private_key(key: &mesh_core::proto::meshcore::identity::ExpandedKey) -> Vec<u8> {
     encode_bytes_frame(CMD_IMPORT_PRIVATE_KEY, &key.0)
 }
 
@@ -2674,23 +2655,14 @@ pub fn encode_resp_device_info(
     out
 }
 
-/// The `DEVICE_INFO` build date, `"YYYY-MM-DD"` from a build's Unix seconds (UTC, civil-from-days)
+/// The `DEVICE_INFO` build date, `"YYYY-MM-DD"` from a build's Unix seconds (UTC)
 #[must_use]
 pub fn build_date_utc(epoch: u32) -> [u8; 10] {
-    let z = epoch / 86_400 + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + u32::from(m <= 2);
-
+    let (y, m, d) = mesh_core::civil::civil_from_days(i64::from(epoch / 86_400));
     let mut out = [b'-'; 10];
     let digit = |n: u32, div: u32| b'0' + ((n / div) % 10) as u8;
     for (i, div) in [1_000, 100, 10, 1].iter().enumerate() {
-        out[i] = digit(y, *div);
+        out[i] = digit(y.cast_unsigned(), *div);
     }
     out[5] = digit(m, 10);
     out[6] = digit(m, 1);
@@ -2793,13 +2765,7 @@ pub const CHANNEL_DATA_HEADER_LEN: usize = 9;
 /// `snr` is in quarter-dB, and `data` is truncated to 255 bytes, the limit of the 1-byte length field.
 /// Unlike the text frames, channel data is not version-gated, so every client version receives the SNR header.
 #[must_use]
-pub fn encode_resp_channel_data(
-    snr: i8,
-    channel: u8,
-    path_len: u8,
-    data_type: u16,
-    data: &[u8],
-) -> Vec<u8> {
+pub fn encode_resp_channel_data(snr: i8, channel: u8, path_len: u8, data_type: u16, data: &[u8]) -> Vec<u8> {
     let n = u8::try_from(data.len()).unwrap_or(u8::MAX);
     let mut out = Vec::with_capacity(CHANNEL_DATA_HEADER_LEN + usize::from(n));
     out.push(RESP_CODE_CHANNEL_DATA_RECV);
@@ -2853,11 +2819,7 @@ pub fn encode_push_binary_response(tag: u32, data: &[u8]) -> Vec<u8> {
 /// `reserved(1) | pubkey_prefix(6) | out_path_len(1) | out_path | in_path_len(1) | in_path`
 /// (out = the route to the contact, in = the route its reply traveled back).
 #[must_use]
-pub fn encode_push_path_discovery_response(
-    from_prefix: &[u8; 6],
-    out_path: &Path,
-    in_path: &Path,
-) -> Vec<u8> {
+pub fn encode_push_path_discovery_response(from_prefix: &[u8; 6], out_path: &Path, in_path: &Path) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + out_path.hops().len() + in_path.hops().len());
     out.push(PUSH_CODE_PATH_DISCOVERY_RESPONSE);
     out.push(0); // reserved
@@ -2937,12 +2899,7 @@ pub fn encode_push_control_data(snr: i8, rssi: i8, path_len: u8, payload: &[u8])
 /// Encode `RESP_CODE_STATS` STATS_TYPE_CORE: `battery_mv(2 LE) | uptime_secs(4 LE) |
 /// err_flags(2 LE) | queue_len(1)`.
 #[must_use]
-pub fn encode_resp_stats_core(
-    battery_mv: u16,
-    uptime_secs: u32,
-    err_flags: u16,
-    queue_len: u8,
-) -> Vec<u8> {
+pub fn encode_resp_stats_core(battery_mv: u16, uptime_secs: u32, err_flags: u16, queue_len: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(11);
     out.push(RESP_CODE_STATS);
     out.push(STATS_TYPE_CORE);
@@ -3228,9 +3185,7 @@ mod tests {
             ),
             (
                 encode_export_contact(Some(&pk)),
-                CompanionCommand::ExportContact {
-                    public_key: Some(pk),
-                },
+                CompanionCommand::ExportContact { public_key: Some(pk) },
             ),
             (
                 encode_export_contact(None),
@@ -3250,9 +3205,7 @@ mod tests {
             ),
             (
                 encode_set_device_time(1_760_000_000),
-                CompanionCommand::SetDeviceTime {
-                    epoch: 1_760_000_000,
-                },
+                CompanionCommand::SetDeviceTime { epoch: 1_760_000_000 },
             ),
             (
                 encode_set_radio_tx_power(-9),
@@ -3298,7 +3251,7 @@ mod tests {
                 CompanionCommand::SetPathHashMode { mode: 1 },
             ),
             (
-                encode_set_autoadd_config(0x05, 3),
+                encode_set_autoadd_config(0x05, Some(3)),
                 CompanionCommand::SetAutoaddConfig {
                     config: 0x05,
                     max_hops: Some(3),
@@ -3313,10 +3266,7 @@ mod tests {
                     multi_acks: Some(3),
                 },
             ),
-            (
-                encode_reset_path(&pk),
-                CompanionCommand::ResetPath { public_key: pk },
-            ),
+            (encode_reset_path(&pk), CompanionCommand::ResetPath { public_key: pk }),
             (
                 encode_get_contact_by_key(&pk),
                 CompanionCommand::GetContactByKey { public_key: pk },
@@ -3326,10 +3276,7 @@ mod tests {
                 CompanionCommand::HasConnection { public_key: pk },
             ),
             (encode_get_custom_vars(), CompanionCommand::GetCustomVars),
-            (
-                encode_export_private_key(),
-                CompanionCommand::ExportPrivateKey,
-            ),
+            (encode_export_private_key(), CompanionCommand::ExportPrivateKey),
             (
                 encode_import_private_key(&ExpandedKey([0x6B; 64])),
                 CompanionCommand::ImportPrivateKey {
@@ -3351,11 +3298,7 @@ mod tests {
         // The decoder drops these payloads, so compare them with the bytes upstream firmware reads
         for (frame, code, payload) in [
             (encode_reboot(), CMD_REBOOT, b"reboot".as_slice()),
-            (
-                encode_factory_reset(),
-                CMD_FACTORY_RESET,
-                b"reset".as_slice(),
-            ),
+            (encode_factory_reset(), CMD_FACTORY_RESET, b"reset".as_slice()),
             (
                 encode_set_custom_var(b"gps", b"1"),
                 CMD_SET_CUSTOM_VAR,
@@ -3374,11 +3317,7 @@ mod tests {
         let pk = [0xAB; 32];
         let path = Path::new(2, alloc::vec![0x11, 0x22, 0x33, 0x44]).unwrap();
         for (lat, lon, want) in [
-            (
-                59_437_000,
-                -24_745_400,
-                (Some(59_437_000), Some(-24_745_400)),
-            ),
+            (59_437_000, -24_745_400, (Some(59_437_000), Some(-24_745_400))),
             (0, -78_500_000, (Some(0), Some(-78_500_000))),
             (51_477_900, 0, (Some(51_477_900), Some(0))),
             (0, 0, (None, None)),
@@ -3419,17 +3358,7 @@ mod tests {
             );
 
             for lastmod in [Some(9), None] {
-                let update = encode_add_update_contact(
-                    &pk,
-                    2,
-                    0x81,
-                    Some(&path),
-                    b"r",
-                    lat,
-                    lon,
-                    7,
-                    lastmod,
-                );
+                let update = encode_add_update_contact(&pk, 2, 0x81, Some(&path), b"r", lat, lon, 7, lastmod);
                 assert_eq!(
                     decode_command(&update).unwrap(),
                     CompanionCommand::AddUpdateContact {
@@ -3463,17 +3392,10 @@ mod tests {
             ),
             (
                 encode_resp_curr_time(1_760_000_000),
-                CompanionEvent::CurrTime {
-                    epoch: 1_760_000_000,
-                },
+                CompanionEvent::CurrTime { epoch: 1_760_000_000 },
             ),
             (
-                encode_resp_batt_and_storage(
-                    3_700,
-                    120,
-                    4_096,
-                    mesh_core::power::PowerSource::Charging,
-                ),
+                encode_resp_batt_and_storage(3_700, 120, 4_096, mesh_core::power::PowerSource::Charging),
                 CompanionEvent::BattAndStorage {
                     battery_mv: 3_700,
                     used_kb: 120,
@@ -3483,13 +3405,7 @@ mod tests {
             ),
             // A stock 11-byte response has no power-source field
             (
-                encode_resp_batt_and_storage(
-                    3_700,
-                    120,
-                    4_096,
-                    mesh_core::power::PowerSource::Unknown,
-                )[..11]
-                    .to_vec(),
+                encode_resp_batt_and_storage(3_700, 120, 4_096, mesh_core::power::PowerSource::Unknown)[..11].to_vec(),
                 CompanionEvent::BattAndStorage {
                     battery_mv: 3_700,
                     used_kb: 120,
