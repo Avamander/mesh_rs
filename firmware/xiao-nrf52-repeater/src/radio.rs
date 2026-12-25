@@ -10,6 +10,5 @@ pub const MODULE: Module = Module {
     use_dcdc: true,
     rx_boost: true,
     ocp_ma: Some(140),
-    rx_patch: false,
     pa_gain_db: 0,
 };

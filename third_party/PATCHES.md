@@ -21,9 +21,10 @@ Changed:
 - `src/lib.rs`: added `prepare_for_cad_with_offset`, which sets an offset on the CAD detection peak and the symbol count for the next CAD.
 - `src/mod_traits.rs`: updated `do_cad` to accept the symbol count.
 - `src/mod_params.rs`: added `CrcMismatch` and `CadTimeout` to `RadioError`, and changed receive duty-cycle parameters to microseconds (`rx_us` and `sleep_us`).
-- `src/sx126x/mod.rs`: added `tcxo_wakeup_us`, `ocp_ma` and `rx_patch` to the board configuration, and removed the fixed 10 ms TCXO delay.
+- `src/sx126x/mod.rs`: added `tcxo_wakeup_us` and `ocp_ma` to the board configuration, removed the fixed 10 ms TCXO delay, and set bit 0 of register `0x08B5` on the SX1262 against receiver gain lockup.
   CAD `detPeak` uses the per-bandwidth table from [ZephCore](https://github.com/liquidraver/ZephCore) (MIT) with a symbol-count correction and the offset, clamped to `12..=48`.
-- `src/sx126x/radio_kind_params.rs`: added register `RxPatch` (`0x08B5`), and returned `UnavailableBandwidth` for the 2.4 GHz widths.
+- `src/sx126x/variant.rs`: added `has_agc_lockup` to `Sx126xVariant`.
+- `src/sx126x/radio_kind_params.rs`: added register `RxAgc` (`0x08B5`), and returned `UnavailableBandwidth` for the 2.4 GHz widths.
 - `src/sx127x/mod.rs`: switched frequency-to-PLL step conversion to `u64` for full resolution.
 - `src/sx127x/radio_kind_params.rs`: added registers `RegIfFreq2` and `RegIfFreq1`.
 - `src/sx127x/sx1276.rs`: added errata handling for silicon V1b (`RegVersion` `0x12`).
