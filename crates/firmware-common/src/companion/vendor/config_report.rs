@@ -3,15 +3,28 @@
 use core::num::NonZeroU32;
 
 use super::power::policy_word;
-use super::{ENGINE_CONFIG, LogLine, captured, hook, log};
+use super::{ENGINE_CONFIG, LogLine, arm_capture, captured, hook, log, take_capture};
 
 /// Emit the `config` report: `config begin`, one restoring command or comment per non-default setting, and `config
 /// end`.
 /// Identity and live link state are excluded, secrets report `set` instead of their value, and settings without backing
 /// storage on this board are omitted.
-/// When not running under frame-CLI capture, the engine task appends its own non-default settings and the closing
-/// `config end`.
+/// During a frame-CLI capture, the lines are appended to that capture buffer.
+/// On the console link, the lines are buffered for the engine loop to emit alongside the engine's non-default settings
+/// and the closing `config end`, because the link task cannot block on the push queue that it also drains.
 pub(super) fn config_report() {
+    if captured() {
+        settings();
+        log("config end");
+    } else {
+        arm_capture();
+        settings();
+        ENGINE_CONFIG.signal(take_capture());
+    }
+}
+
+/// Log `config begin` and the settings stored outside the engine
+fn settings() {
     log("config begin");
     #[cfg(feature = "net")]
     config_wifi();
@@ -20,11 +33,6 @@ pub(super) fn config_report() {
     config_login();
     config_discovery();
     hook().config_report();
-    if captured() {
-        log("config end");
-    } else {
-        ENGINE_CONFIG.signal(());
-    }
 }
 
 /// The public-channel discovery setting, emitted as its restoring command when on.

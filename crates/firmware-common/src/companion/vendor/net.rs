@@ -249,8 +249,9 @@ pub(super) fn wifi_prop(prop: crate::console::WifiProp) {
                     netcfg::set_tcp_allow(Some(net));
                     write!(line, "{} {}", Address(Some(net.addr)), Address(Some(net.mask)))
                 }
-                Err(AllowError::NonContiguous) => line
-                    .write_str("wifi.companion.allow: mask must be contiguous, such as 255.255.255.0"),
+                Err(AllowError::NonContiguous) => {
+                    line.write_str("wifi.companion.allow: mask must be contiguous, such as 255.255.255.0")
+                }
                 Err(AllowError::HostBits(corrected)) => write!(
                     line,
                     "wifi.companion.allow: address has host bits set, use {}",
@@ -300,14 +301,7 @@ struct Address(Option<[u8; 4]>);
 impl core::fmt::Display for Address {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self.0 {
-            Some([a, b, c, d]) => write!(
-                f,
-                "{}.{}.{}.{}",
-                u32::from(a),
-                u32::from(b),
-                u32::from(c),
-                u32::from(d)
-            ),
+            Some(address) => crate::addr_fmt::Ipv4(address).fmt(f),
             None => f.write_str("none"),
         }
     }

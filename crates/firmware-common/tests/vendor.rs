@@ -32,7 +32,8 @@ macro_rules! diag {
 #[cfg(feature = "login")]
 pub use firmware_common::login;
 pub use firmware_common::{
-    battery, console, dfu, flash_store, flash_window, identity_key, link, maintenance, power, records, store_words, tz,
+    addr_fmt, battery, console, dfu, flash_store, flash_window, identity_key, link, maintenance, power, records,
+    store_words, tz,
 };
 // Network configuration and SNTP state accessed by `wifi` and `time` commands
 #[cfg(feature = "net")]
