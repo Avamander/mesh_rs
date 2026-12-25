@@ -29,7 +29,7 @@ pub type CellAdc = esp_hal::peripherals::ADC2<'static>;
 /// eFuse-based curve calibration that returns ADC-pin voltage in millivolts
 pub type BatCal = AdcCalCurve<CellAdc>;
 
-/// Consecutive failed samples after which the last reading is withdrawn
+/// Consecutive failed samples or gauge reads after which the last reading is withdrawn
 const WITHDRAW_AFTER: u8 = 3;
 
 /// Number of conversions averaged while a switched divider is connected
@@ -102,6 +102,7 @@ pub async fn run_gauge(gauge_i2c: I2cDev, charger_i2c: I2cDev, publish: fn(u16, 
         defmt::warn!("battery: gauge configuration unavailable");
     }
     let curve = Curve::GENERIC;
+    let mut misses: u8 = 0;
     loop {
         Timer::after(BEAT).await;
         // Keep peripheral clocks running until the I2C transfers complete
@@ -113,13 +114,21 @@ pub async fn run_gauge(gauge_i2c: I2cDev, charger_i2c: I2cDev, publish: fn(u16, 
                 } else {
                     curve.percent(i32::from(reading.voltage_mv))
                 };
+                misses = 0;
                 firmware_common::battery::note_level(Some(percent));
+                firmware_common::power::note_soc(percent);
                 publish(reading.voltage_mv, percent);
             }
             // Keep the last reading for the panel when no battery is detected, but the Battery
             // Service rejects reads rather than report it.
             Ok(_) => firmware_common::battery::note_level(None),
-            Err(_) => defmt::debug!("battery: gauge read failed"),
+            Err(_) => {
+                defmt::debug!("battery: gauge read failed");
+                misses = misses.saturating_add(1);
+                if misses == WITHDRAW_AFTER {
+                    firmware_common::battery::note_level(None);
+                }
+            }
         }
         if let Some(charger) = charger.as_mut() {
             match charger.status().await {

@@ -440,6 +440,8 @@ where
     info!("main stack: {} bytes", crate::census::stack_size());
     if let Some(msg) = crate::panic::take_panic() {
         defmt::error!("previous panic: {=str}", msg);
+        #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
+        crate::panic::log_last_backtrace();
     }
     // Checked once the console can log it, since an undersized stack otherwise shows only as a stack-guard trip
     crate::census::require_stack();
@@ -694,11 +696,6 @@ pub fn spawn_panel<R: Role>(spawner: Spawner, boot: PanelBoot, pins: PanelPins) 
     let info = Info {
         node_name: boot.cfg.node_name,
         role: boot.cfg.role,
-        freq_hz: boot.cfg.freq_hz,
-        sf: boot.preset.sf,
-        bw_hz: boot.preset.bw_hz,
-        cr_denom: boot.preset.cr_denom,
-        tx_power_dbm: boot.cfg.tx_power_dbm,
         address: boot.address,
     };
     spawner.spawn(R::panel_task(panel, button, vext, info, boot.cmds, boot.state).expect("spawn panel"));

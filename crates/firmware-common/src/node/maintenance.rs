@@ -259,6 +259,7 @@ pub async fn serve<B: WipeBoard>(board: &mut B) -> ! {
                     // The key is read only at boot, so a reset applies it
                     Some(true) => {
                         crate::vendor::log("OK - identity replaced, rebooting");
+                        store_settings().await;
                         reset::<B>().await
                     }
                     Some(false) => {
@@ -280,8 +281,12 @@ pub async fn serve<B: WipeBoard>(board: &mut B) -> ! {
             }
         };
         match resolve(request, reset_scope).await {
-            Maintenance::Reboot => reset::<B>().await,
+            Maintenance::Reboot => {
+                store_settings().await;
+                reset::<B>().await
+            }
             Maintenance::Dfu(enter) => {
+                store_settings().await;
                 settle().await;
                 enter()
             }
@@ -323,6 +328,11 @@ pub async fn serve<B: WipeBoard>(board: &mut B) -> ! {
             }
         }
     }
+}
+
+/// Flush pending settings and queued records to flash before the settle delay expires
+async fn store_settings() {
+    crate::flash_store::drain_writes(crate::flash_store::DRAIN_TIMEOUT).await;
 }
 
 /// Reset after queued replies have been sent.

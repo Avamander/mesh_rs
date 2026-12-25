@@ -7,8 +7,6 @@
 
 use embassy_time::{Duration, with_timeout};
 
-/// Time shutdown waits for the store to finish queued writes
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Time shutdown waits for the radio loop to acknowledge the sleep request.
 /// A single-RX pass reads its control channel only between windows, which are an `rx_guard` apart.
 const RADIO_SLEEP_TIMEOUT: Duration = Duration::from_secs(8);
@@ -90,7 +88,7 @@ pub async fn prepare<H: PrepareHooks>(
 
     hooks.before_drain().await;
 
-    crate::flash_store::drain_writes(DRAIN_TIMEOUT).await;
+    crate::flash_store::drain_writes(crate::flash_store::DRAIN_TIMEOUT).await;
 
     hooks.after_drain().await;
     defmt::info!("power off: ready");
