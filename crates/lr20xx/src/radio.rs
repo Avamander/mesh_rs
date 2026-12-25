@@ -22,6 +22,9 @@ use crate::Lr20xx;
 mod fsk;
 pub use fsk::{FskPacket, FskRx, FskRxStats, PulseShape, RxBw};
 
+/// Frequencies tuned by the LF path in Hz (DS Table 3-8)
+const LF_PATH_HZ: RangeInclusive<u32> = 150_000_000..=960_000_000;
+
 /// Board-controlled NRESET, including reset lines on an asynchronous I²C expander
 pub trait Reset {
     /// Assert NRESET, release it and wait the board's recovery interval
@@ -137,11 +140,32 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
     }
 
     fn check_frequency(&self, hz: u32) -> Result<(), RadioError> {
-        if (150_000_000..=960_000_000).contains(&hz) && self.config.band_hz.contains(&hz) {
+        if LF_PATH_HZ.contains(&hz) && self.config.band_hz.contains(&hz) {
             Ok(())
         } else {
             Err(RadioError::InvalidConfiguration)
         }
+    }
+
+    async fn calibrate_front_end(&mut self, hz: u32) -> Result<(), RadioError> {
+        let bin = ((hz + 2_000_000) / 4_000_000) as u16;
+        self.dev.write(&sys::calib_fe_cmd(bin, 0, 0)).await?;
+        if self.dev.errors().await? != 0 {
+            return Err(RadioError::InvalidConfiguration);
+        }
+        self.calibrated_hz = Some(hz);
+        Ok(())
+    }
+
+    /// Tune to `hz` on the LF path, calibrating the front end when the last calibration is more than 10 MHz away
+    async fn tune(&mut self, hz: u32) -> Result<(), RadioError> {
+        if !LF_PATH_HZ.contains(&hz) {
+            return Err(RadioError::InvalidConfiguration);
+        }
+        if self.calibrated_hz.is_none_or(|last| last.abs_diff(hz) > 10_000_000) {
+            self.calibrate_front_end(hz).await?;
+        }
+        self.dev.write(&rf::set_rf_frequency_cmd(hz)).await
     }
 
     async fn read_irq(
@@ -386,7 +410,11 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
     }
 
     async fn set_standby(&mut self) -> Result<(), RadioError> {
-        let mode = if self.tcxo_set { self.standby } else { sys::StandbyMode::Rc };
+        let mode = if self.tcxo_set {
+            self.standby
+        } else {
+            sys::StandbyMode::Rc
+        };
         self.dev.write(&sys::set_standby_cmd(mode)).await
     }
 
@@ -471,21 +499,12 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
 
     async fn calibrate_image(&mut self, hz: u32) -> Result<(), RadioError> {
         self.check_frequency(hz)?;
-        let bin = ((hz + 2_000_000) / 4_000_000) as u16;
-        self.dev.write(&sys::calib_fe_cmd(bin, 0, 0)).await?;
-        if self.dev.errors().await? != 0 {
-            return Err(RadioError::InvalidConfiguration);
-        }
-        self.calibrated_hz = Some(hz);
-        Ok(())
+        self.calibrate_front_end(hz).await
     }
 
     async fn set_channel(&mut self, hz: u32) -> Result<(), RadioError> {
         self.check_frequency(hz)?;
-        if self.calibrated_hz.is_none_or(|last| last.abs_diff(hz) > 10_000_000) {
-            self.calibrate_image(hz).await?;
-        }
-        self.dev.write(&rf::set_rf_frequency_cmd(hz)).await
+        self.tune(hz).await
     }
 
     async fn set_payload(&mut self, data: &[u8]) -> Result<(), RadioError> {

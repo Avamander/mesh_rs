@@ -1,13 +1,12 @@
 use core::ops::Range;
 
-use arbitrary_int::{u24, u31, u40, u48, u56, u72, u80, u88};
+use arbitrary_int::{u24, u40, u48, u56, u88};
 use bitbybit::{bitenum, bitfield};
 
 use crate::Error;
 
 #[bitenum(u16)]
 #[derive(PartialEq, Debug, defmt::Format)]
-#[allow(unused)]
 pub(crate) enum Opcode {
     GetStatus = 0x0100,
     GetVersion = 0x0101,
@@ -22,200 +21,43 @@ pub(crate) enum Opcode {
     ConfigLfClock = 0x0116,
     SetTcxoMode = 0x0117,
     Reboot = 0x0118,
-    GetVbat = 0x0119,
-    GetTemp = 0x011A,
     SetSleep = 0x011B,
     SetStandby = 0x011C,
-    SetFs = 0x011D,
-    GetRandomNumber = 0x0120,
-    EraseInfoPage = 0x0121,
-    WriteInfoPage = 0x0122,
-    ReadInfoPage = 0x0123,
     GetChipEui = 0x0125,
-    GetJoinEui = 0x0126,
-    ReadPin = 0x0127,
-    EnableSpiCrc = 0x0128,
     DriveDioInSleepMode = 0x012A,
 
-    WriteRegmem32 = 0x0105,
-    ReadRegmem32 = 0x0106,
-    WriteMem8 = 0x0107,
-    ReadMem8 = 0x0108,
     WriteBuffer8 = 0x0109,
     ReadBuffer8 = 0x010A,
     ClearRxBuffer = 0x010B,
-    WriteRegmemMask32 = 0x010C,
 
-    ResetStats = 0x0200,
-    GetStats = 0x0201,
     GetPacketType = 0x0202,
     GetRxBufferStatus = 0x0203,
     GetPacketStatus = 0x0204,
     GetRssiInst = 0x0205,
-    SetGfskSyncWord = 0x0206,
-    SetLoRaPublicNetwork = 0x0208,
     SetRx = 0x0209,
     SetTx = 0x020A,
     SetRfFrequency = 0x020B,
-    AutoTxRx = 0x020C,
     SetCadParams = 0x020D,
     SetPacketType = 0x020E,
     SetModulationParams = 0x020F,
     SetPacketParams = 0x0210,
     SetTxParams = 0x0211,
-    SetPacketAdrs = 0x0212,
-    SetRxTxFallbackMode = 0x0213,
     SetRxDutyCycle = 0x0214,
     SetPaConfig = 0x0215,
     StopTimeoutOnPreamble = 0x0217,
     SetCad = 0x0218,
     SetTxCw = 0x0219,
-    SetTxInfinitePreamble = 0x021A,
     SetLoRaSynchTimeout = 0x021B,
-    SetRangingAddress = 0x021C,
-    SetRangingReqAddr = 0x021D,
-    GetRangingResult = 0x021E,
-    SetRangingRxTxDelay = 0x021F,
-    SetGfskCrcParams = 0x0224,
-    SetGfskWhitParams = 0x0225,
     SetRxBoosted = 0x0227,
-    SetRangingParams = 0x0228,
-    SetRssiCalibration = 0x0229,
     SetLoRaSyncWord = 0x022B,
-    LrFhssBuildFrame = 0x022C,
-    LrFhssSetSyncWord = 0x022D,
-    ConfigBleBeacon = 0x022E,
     GetLoRaRxHeaderInfos = 0x0230,
-    BleBeaconSend = 0x0231,
 
-    WifiScan = 0x0300,
-    WifiScanTimeLimit = 0x0301,
-    WifiCountryCode = 0x0302,
-    WifiCountryCodeTimeLimit = 0x0303,
-    WifiGetNbResults = 0x0305,
-    WifiReadResults = 0x0306,
-    WifiResetCumulTiming = 0x0307,
-    WifiReadCumulTiming = 0x0308,
-    WifiGetNbCountryCoreResults = 0x0309,
-    WifiReadCountryCodeResults = 0x030A,
-    WifiConfigTimestampApPhone = 0x030B,
-    WifiReadVersion = 0x0320,
-
-    GnssReadGnssRssiTest = 0x0222,
-    /// Set the constellation to use
-    GnssSetConstellation = 0x0400,
-    /// Read the used constellations
-    GnssReadConstellation = 0x0401,
-    /// Set almanac update configuration
-    GnssSetAlmanacUpdate = 0x0402,
-    /// Read the almanac update configuration
-    GnssReadAlmanacUpdate = 0x0403,
-    /// Set the frequency search space
-    GnssSetFreqSearchSpace = 0x0404,
-    /// Read the frequency search space
-    GnssReadFreqSearchSpace = 0x0405,
-    /// Read the firmware version
-    GnssReadVersion = 0x0406,
-    /// Read the supported constellations
-    GnssReadSupportedConstellations = 0x0407,
-    /// Define single or double capture
-    GnssSetScanMode = 0x0408,
-    GnssAutonomous = 0x0409,
-    GnssAssisted = 0x040A,
-    /// Launch the scan
-    GnssScan = 0x040B,
-    /// Get the size of the output payload
-    GnssScanGetResSize = 0x040C,
-    /// Read the byte stream
-    GnssScanReadRes = 0x040D,
-    /// Update the almanac
-    GnssAlmanacUpdate = 0x040E,
-    /// Read all almanacs
-    GnssAlmanacRead = 0x040F,
-    /// Set the assistance position
-    GnssSetAssistancePosition = 0x0410,
-    /// Read the assistance position
-    GnssReadAssistancePosition = 0x0411,
-    /// Push messages coming from the solver
-    GnssPushSolverMsg = 0x0414,
-    /// Push messages coming from the device management
-    GnssPushDmMsg = 0x0415,
-    /// Read the context
-    GnssGetContextStatus = 0x0416,
-    /// Get the number of satellites detected during a scan
-    GnssGetNbSvDetected = 0x0417,
-    /// Get the list of satellites detected during a scan
-    GnssGetSvDetected = 0x0418,
-    GnssGetConsumption = 0x0419,
-    /// Read the almanac of given satellites
-    GnssReadAlmanacPerSatellite = 0x041A,
-    /// Get the number of visible SV from a date and a position
-    GnssGetSvVisible = 0x041F,
-    /// Get visible SV ID and corresponding doppler value
-    GnssGetSvVisibleDoppler = 0x0420,
-    /// Get the type of scan launched during the last scan
-    GnssReadLastScanModeLaunched = 0x0426,
-    /// Start the time acquisition/domulation
-    GnssFetchTime = 0x0432,
-    /// Read time from LR11XX
-    GnssReadTime = 0x0434,
-    /// Reset the internal time
-    GnssResetTime = 0x0435,
-    /// Reset the location and the history Doppler buffer
-    GnssResetPosition = 0x0437,
-    /// Read the week number rollover
-    GnssReadWeekNumberRollover = 0x0438,
-    /// Read demod status
-    GnssReadDemodStatus = 0x0439,
-    /// Read cumulative timing
-    GnssReadCumulativeTiming = 0x044A,
-    /// Set the GPS time
-    GnssSetTime = 0x044B,
-    /// Configures the time delay in sec
-    GnssConfigDelayResetAp = 0x044D,
-    /// Read the assisted position based on the internal doppler solver
-    GnssReadDopplerSolverResult = 0x044F,
-    /// Read the time delay in sec
-    GnssReadDelayResetAp = 0x0453,
-    /// Launches one scan to download from satellite almanac parameters broadcasted
-    GnssAlmanacUpdateFromSat = 0x0454,
-    /// Number of visible satellites and time since the last detected-satellite list update
-    GnssReadKeepSyncStatus = 0x0456,
-    /// Returns the actual state of almanac GPS and Beidou
-    GnssReadAlmanacStatus = 0x0457,
-    /// Configures the almanac update period
-    GnssConfigAlmanacUpdatePeriod = 0x0463,
-    /// Read the almanac update period
-    GnssReadAlmanacUpdatePeriod = 0x0464,
-    /// Returns the list of satellite for the next keep sync scan
-    GnssGetSvWarmStart = 0x0466,
-    GnssReadWeekNumberRollover1 = 0x0467,
-    GnssReadWarmStartStatus = 0x0469,
-    /// Configures the ability of the LR11xx to search almanac for each satellites
-    GnssWriteBitMaskSatActivated = 0x0472,
-
-    CryptoSelect = 0x0500,
-    CryptoSetKey = 0x0502,
-    CryptoDeriveKey = 0x0503,
-    CryptoProcessJoinAccept = 0x0504,
-    CryptoComputeAesCmac = 0x0505,
-    CryptoVerifyAesCmac = 0x0506,
-    CryptoAesEncrypt01 = 0x0507,
-    CryptoAesEncrypt = 0x0508,
-    CryptoAesDecrypt = 0x0509,
-    CryptoStoreToFlash = 0x050A,
-    CryptoRestoreFromFlash = 0x050B,
-    CryptoSetParam = 0x050D,
-    CryptoGetParam = 0x050E,
     CryptoCheckEncryptedFirmwareImage = 0x050F,
     CryptoGetCheckEncryptedFirmwareImageResult = 0x0510,
 
     BlEraseFlash = 0x8000,
     BlWriteFlashEncrypted = 0x8003,
     BlReboot = 0x8005,
-    BlGetPin = 0x800B,
-    BlGetChipEui = 0x800C,
-    BlGetJoinEui = 0x800D,
 }
 
 #[bitenum(u3)]
@@ -800,127 +642,6 @@ pub enum PacketType {
     Ranging = 5,
     /// Bluetooth Low Energy beaconing compatible
     Ble = 6,
-}
-
-#[bitfield(u80)]
-pub struct GfskModulation {
-    /// frequency deviation (Hz)
-    #[bits(0..=31, w)]
-    fdev: u32,
-    #[bits(32..=39, w)]
-    bandwidth: GfskBandwidth,
-    #[bits(40..=47, w)]
-    shape: GfskShape,
-    /// Bit rate, read as bits/s or with the 8 LSBs as a fractional part, depending on BitRate(31)
-    #[bits(48..=78, w)]
-    bitrate: u31,
-    /// GFSK Bitrate in bits/s is BitRate(30:0)/256
-    #[bit(79, w)]
-    fractional: bool,
-}
-
-/// GFSK Bandwidth filter (DSB Hertz)
-#[bitenum(u8)]
-pub enum GfskBandwidth {
-    Hz4800 = 0x1F,
-    Hz5800 = 0x17,
-    Hz7300 = 0x0F,
-    Hz9700 = 0x1E,
-    Hz11700 = 0x16,
-    Hz14600 = 0x0E,
-    Hz19500 = 0x1D,
-    Hz23400 = 0x15,
-    Hz29300 = 0x0D,
-    Hz39000 = 0x1C,
-    Hz46900 = 0x14,
-    Hz58600 = 0x0C,
-    Hz78200 = 0x1B,
-    Hz93800 = 0x13,
-    Hz117300 = 0x0B,
-    Hz156200 = 0x1A,
-    Hz187200 = 0x12,
-    Hz234300 = 0x0A,
-    Hz312000 = 0x19,
-    Hz373600 = 0x11,
-    Hz467000 = 0x09,
-}
-
-/// filtering applied to the (G)FSK packet
-#[bitenum(u8)]
-pub enum GfskShape {
-    None = 0x00,
-    GaussianBt03 = 0x08,
-    GaussianBt05 = 0x09,
-    GaussianBt07 = 0x0A,
-    GaussianBt1 = 0x0B,
-    RaisedCosineBt07 = 0x16,
-}
-
-#[bitfield(u72, default = 0)]
-pub struct GfskPacket {
-    /// (G)FSK packet preamble length in bits
-    #[bits(56..=71, w)]
-    preamble_length_tx: u16,
-    #[bits(48..=55, w)]
-    preamble_detect: u8,
-    /// Sync word length in bits, the word itself set by SetGfskSyncWord(...).
-    /// It must be byte-aligned, otherwise up to 7 bits of the sync word appear in the payload.
-    #[bits(40..=47, w)]
-    sync_word_len: u8,
-    #[bits(32..=39, w)]
-    addr_filter: AddressFilter,
-    #[bits(24..=31, w)]
-    packet_type: GfskPacketType,
-    /// Payload size in bytes to transmit, or the largest the receiver accepts.
-    /// In explicit header mode 0 allows any length from 0 to 255, and N allows 1 to N with anything else raising a
-    /// HeaderErr IRQ.
-    /// In implicit header mode it is the exact payload length.
-    #[bits(16..=23, w)]
-    payload_len: u8,
-    #[bits(8..=15, w)]
-    crc_type: CrcType,
-    /// SX127x/SX126x/LR11xx compatible whitening enable
-    #[bit(0, w)]
-    whitening: bool,
-}
-
-/// length of the incoming packet
-#[bitenum(u8)]
-pub enum GfskPacketType {
-    /// Packet length is known on both sides, the size of the payload is not added to the packet
-    Known = 0x00,
-    /// Variable size, PayloadLen is the packet size, header encoded on 8 bits
-    Variable = 0x01,
-    /// Variable size with the header encoded on 9 bits, compatible with the SX128x
-    VariableSx128x = 0x02,
-}
-
-/// Conditions reception on a peer device address.
-/// Node and broadcast addresses are set with
-/// SetPacketAdrs(...), and a mismatch aborts reception and raises the adrsErr flag.
-#[bitenum(u8)]
-pub enum AddressFilter {
-    /// Address Filtering Disabled
-    None = 0x00,
-    /// Address Filtering activated on Node address
-    RxTx = 0x01,
-    /// Address Filtering activated for Rx on Node & broadcast addresses, for Tx on Node address
-    RxTxBroadcast = 0x02,
-}
-
-/// Packet CRC, with polynomial and initial value set through SetGfskCrcParams(...)
-#[bitenum(u8)]
-pub enum CrcType {
-    /// No CRC
-    Off = 0x01,
-    /// CRC computed on 1 byte
-    OneByte = 0x00,
-    /// CRC computed on 2 bytes
-    TwoBytes = 0x02,
-    /// CRC computed on 1 byte and inverted
-    OneByteInverted = 0x04,
-    /// CRC computed on 2 bytes and inverted
-    TwoBytesInverted = 0x06,
 }
 
 #[bitenum(u4, exhaustive = true)]

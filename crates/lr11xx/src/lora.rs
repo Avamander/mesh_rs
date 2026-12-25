@@ -511,11 +511,11 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
     }
 
     async fn do_rx(&mut self, rx_mode: RxMode) -> Result<(), RadioError> {
-        // In duty cycle the timeout must keep running: a false preamble re-enters the sniff loop
-        // (2*RxPeriod+SleepPeriod, LR1121 UM 7.2.6) rather than keeping the chip in RX indefinitely.
-        self.dev
-            .set_stop_timeout_on_preamble(!matches!(rx_mode, RxMode::DutyCycle(_)))
-            .await?;
+        // StopTimeoutOnPreamble has no effect in duty cycle, where a detected preamble extends the window to
+        // 2 * RxPeriod + SleepPeriod (LR1121 UM 7.2.6).
+        if !matches!(rx_mode, RxMode::DutyCycle(_)) {
+            self.dev.set_stop_timeout_on_preamble(true).await?;
+        }
         self.dev
             .set_lora_synch_timeout(match rx_mode {
                 RxMode::DutyCycle(_) | RxMode::Continuous => 0,

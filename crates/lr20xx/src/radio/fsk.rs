@@ -84,9 +84,14 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
             ))
             .await?;
         self.dev
-            .write(&fsk::set_fsk_sync_word_cmd(p.sync, fsk::BitOrder::MsbFirst, p.sync_bits))
+            .write(&fsk::set_fsk_sync_word_cmd(
+                p.sync,
+                fsk::BitOrder::MsbFirst,
+                p.sync_bits,
+            ))
             .await?;
-        self.tune_receive(hz).await?;
+        // The transmit band of the board does not apply to a receive-only capture
+        self.tune(hz).await?;
         let mask = status::IRQ_MASK_RX_DONE | status::IRQ_MASK_LEN_ERROR | status::IRQ_MASK_TIMEOUT;
         self.clear_irq_status().await?;
         self.dev
@@ -142,23 +147,6 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
         })
     }
 
-    /// Calibrate the front end at `hz` and tune to it, for reception anywhere on the LF path.
-    /// The board's transmit band does not apply to a receive-only capture.
-    async fn tune_receive(&mut self, hz: u32) -> Result<(), RadioError> {
-        if !LF_PATH_HZ.contains(&hz) {
-            return Err(RadioError::InvalidConfiguration);
-        }
-        if self.calibrated_hz.is_none_or(|last| last.abs_diff(hz) > 10_000_000) {
-            let bin = ((hz + 2_000_000) / 4_000_000) as u16;
-            self.dev.write(&sys::calib_fe_cmd(bin, 0, 0)).await?;
-            if self.dev.errors().await? != 0 {
-                return Err(RadioError::InvalidConfiguration);
-            }
-            self.calibrated_hz = Some(hz);
-        }
-        self.dev.write(&rf::set_rf_frequency_cmd(hz)).await
-    }
-
     pub(super) async fn capture_start(&mut self, hz: u32, p: &FskCapture) -> Result<(), RadioError> {
         let rx = FskRx {
             bitrate: p.bitrate,
@@ -203,9 +191,6 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
     }
 }
 
-/// Frequencies tuned by the LF path in Hz (DS Table 3-8)
-const LF_PATH_HZ: core::ops::RangeInclusive<u32> = 150_000_000..=960_000_000;
-
 /// Receiver bandwidths in Hz offered for a capture, a subset of the chip's table
 const RX_BW: [(u32, RxBw); 12] = [
     (12_000, RxBw::Bw12),
@@ -224,7 +209,10 @@ const RX_BW: [(u32, RxBw); 12] = [
 
 /// Smallest listed receiver bandwidth of at least `hz`, the widest past the list
 fn rx_bw(hz: u32) -> RxBw {
-    RX_BW.iter().find(|(bw, _)| *bw >= hz).map_or(RxBw::Bw384, |&(_, bw)| bw)
+    RX_BW
+        .iter()
+        .find(|(bw, _)| *bw >= hz)
+        .map_or(RxBw::Bw384, |&(_, bw)| bw)
 }
 
 /// Gaussian filter nearest to `bt_tenths` among the chip's 0.3, 0.5, 0.7, 1.0 and 2.0
