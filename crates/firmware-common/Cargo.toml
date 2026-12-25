@@ -29,6 +29,8 @@ budget-wio = ["mesh-core/budget-wio"]
 budget-psram = ["mesh-core/budget-psram"]
 
 store-internal = []
+# Store layout for a dedicated 8 MB QSPI part, instead of the 2 MB layout
+store-qspi-8m = []
 store-agnss = []
 
 login = []
@@ -49,7 +51,7 @@ wifi-time = ["net"]
 lr11xx = ["dep:lr11xx"]
 # LR11xx program memory updates in a radio service boot
 radio-update = ["lr11xx"]
-# Shared LR20xx chip readers
+# Shared LR2021 radio bring-up and chip readers
 lr20xx = ["dep:lr20xx"]
 
 hwcrypto-cc310 = ["dep:nrf-cc310"]

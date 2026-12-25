@@ -67,8 +67,7 @@ pub struct Chip {
     pub wake_delay_cycles: u32,
     /// Total capacity
     pub capacity: u32,
-    /// Bus clock, single-line so it is the whole throughput.
-    /// A fn rather than a value because embassy-nrf's `Frequency` is neither `Copy` nor `Clone`.
+    /// Bus clock, a fn rather than a value because embassy-nrf's `Frequency` is neither `Copy` nor `Clone`
     pub frequency: fn() -> Frequency,
     /// Opcode that reads status register 2, where `CMP` sits, or `None` on a single-register part
     pub sr2_opcode: Option<u8>,
@@ -79,10 +78,17 @@ pub struct Chip {
     pub cmp_bit: Option<u8>,
     /// Whether a one-byte `WRSR` resets status register 2, so `CMP` clears without a second byte
     pub wrsr8_clears_sr2: bool,
+    /// Opcode that writes status register 2 alone, for a part whose `WRSR` has one data byte
+    #[cfg(feature = "store-qspi-8m")]
+    pub sr2_write_opcode: u8,
+    /// `QE` bit in status register 2, set once for quad reads and programs, or `None` for single-line access
+    #[cfg(feature = "store-qspi-8m")]
+    pub quad_enable: Option<u8>,
 }
 
 /// Puya's 2 MB P25Q16H: its `RDID`, and a tRES1 of 8 us (datasheet 5.3) plus margin as the wake
 /// holdoff. 16 MHz single-line is verified on stock hardware.
+#[cfg(not(feature = "store-qspi-8m"))]
 pub const P25Q16H: Chip = Chip {
     jedec_id: [0x85, 0x60, 0x15],
     name: "P25Q16H",
@@ -95,8 +101,28 @@ pub const P25Q16H: Chip = Chip {
     wrsr8_clears_sr2: true,
 };
 
+/// GigaDevice's 8 MB GD25Q64E: a tRES1 of 20 us (datasheet 8.6) plus margin as the wake holdoff, and quad access at
+/// 32 MHz, the QSPI peripheral's maximum, where the part allows 104 MHz.
+#[cfg(feature = "store-qspi-8m")]
+pub const GD25Q64E: Chip = Chip {
+    jedec_id: [0xC8, 0x40, 0x17],
+    name: "GD25Q64E",
+    wake_delay_cycles: 64 * 40,
+    capacity: 8 * 1024 * 1024,
+    frequency: || Frequency::M32,
+    sr2_opcode: Some(0x35),
+    bp_mask: 0x7C,
+    cmp_bit: Some(0x40),
+    wrsr8_clears_sr2: false,
+    sr2_write_opcode: 0x31,
+    quad_enable: Some(0x02),
+};
+
 // The store's layout ends below the self-test's scratch sector
+#[cfg(not(feature = "store-qspi-8m"))]
 const _: () = assert!(scratch(P25Q16H.capacity) >= firmware_common::flash_store::RESERVED.end);
+#[cfg(feature = "store-qspi-8m")]
+const _: () = assert!(scratch(GD25Q64E.capacity) >= firmware_common::flash_store::RESERVED.end);
 
 // Bound here rather than board-side because the store's task needs a concrete `Flash`.
 // The
@@ -169,7 +195,9 @@ impl Flash {
         #[cfg(feature = "softdevice")]
         let hfclk = crate::softdevice::hfclk_guard();
         // Waking an already-awake part is a harmless no-op, so this is unconditional
-        self.wake()?;
+        let id = self.wake()?;
+        #[cfg(not(feature = "store-qspi-8m"))]
+        let _ = id;
 
         let mut config = qspi::Config::default();
         config.capacity = self.chip.capacity;
@@ -177,6 +205,11 @@ impl Flash {
         // Single-line, which leaves the part's persistent QE status bit alone
         config.read_opcode = ReadOpcode::Fastread;
         config.write_opcode = WriteOpcode::Pp;
+        #[cfg(feature = "store-qspi-8m")]
+        if self.quad_enable(id).is_some() {
+            config.read_opcode = ReadOpcode::Read4io;
+            config.write_opcode = WriteOpcode::Pp4o;
+        }
         config.spi_mode = SpiMode::Mode0;
         // Embassy QSPI deep power-down activation deadlocks, so use manual register writes
         config.deep_power_down = None;
@@ -273,6 +306,10 @@ impl Flash {
             if NO_CHIP.contains(&id) {
                 return Err(Error::Unresponsive);
             }
+            #[cfg(feature = "store-qspi-8m")]
+            if let Some(bit) = self.quad_enable(id) {
+                self.set_quad_enable(r, bit)?;
+            }
             Ok(id)
         });
 
@@ -285,6 +322,44 @@ impl Flash {
         r.enable().write(|w| w.set_enable(false));
 
         woken
+    }
+
+    /// The `QE` bit for quad access to the part that answered `id`.
+    /// `None` for a part other than the [`Chip`], whose status registers are never written.
+    #[cfg(feature = "store-qspi-8m")]
+    fn quad_enable(&self, id: [u8; 3]) -> Option<u8> {
+        self.chip.quad_enable.filter(|_| id == self.chip.jedec_id)
+    }
+
+    /// Set the non-volatile `QE` bit where it reads clear, leaving the other bits of status register 2 unchanged
+    #[cfg(feature = "store-qspi-8m")]
+    fn set_quad_enable(&self, r: embassy_nrf::pac::qspi::Qspi, bit: u8) -> Result<(), Error> {
+        use embassy_nrf::pac::qspi::vals::Length;
+
+        let read = |opcode| {
+            instruction(r, opcode, Length::_2b)?;
+            Ok::<u8, Error>(r.cinstrdat0().read().0 as u8)
+        };
+        let Some(sr2_opcode) = self.chip.sr2_opcode else {
+            return Err(Error::QuadEnable);
+        };
+        let sr2 = read(sr2_opcode)?;
+        if sr2 & bit != 0 {
+            return Ok(());
+        }
+        instruction(r, WRITE_ENABLE, Length::_1b)?;
+        r.cinstrdat0().write(|w| w.0 = u32::from(sr2 | bit));
+        instruction(r, self.chip.sr2_write_opcode, Length::_2b)?;
+        // The write is self-timed, 30 ms at most on the GD25Q64E
+        for _ in 0..SPIN_LIMIT {
+            if read(READ_STATUS)? & STATUS_WIP == 0 {
+                break;
+            }
+        }
+        if read(sr2_opcode)? & bit == 0 {
+            return Err(Error::QuadEnable);
+        }
+        Ok(())
     }
 }
 
@@ -351,6 +426,7 @@ impl Session<'_> {
     /// map on a part with a second status register, both read where the [`Chip`] has them.
     /// A `WRSR`
     /// of zeros clears them, in one byte where the short form resets SR2 or two bytes otherwise.
+    /// An 8 MB part has a separate SR2 write, which clears `CMP` alone.
     /// The
     /// read-back distinguishes a part locked in hardware or by an OTP bit from one that unlocked.
     pub(crate) async fn clear_block_protection(&mut self) -> Result<Unprotect, Error> {
@@ -361,9 +437,20 @@ impl Session<'_> {
         if protection_clear(&chip, sr[0], sr2) {
             return Ok(Unprotect::AlreadyClear);
         }
+        // Clear CMP and leave QE unchanged, with the next instruction waiting for the self-timed write
+        #[cfg(feature = "store-qspi-8m")]
+        if let Some(bit) = chip.cmp_bit
+            && sr2 & bit != 0
+        {
+            self.qspi.custom_instruction(WRITE_ENABLE, &[], &mut []).await?;
+            self.qspi
+                .custom_instruction(chip.sr2_write_opcode, &[sr2 & !bit], &mut [])
+                .await?;
+        }
         self.qspi.custom_instruction(WRITE_ENABLE, &[], &mut []).await?;
         // A part whose one-byte WRSR does not reset SR2 takes both bytes at once, so CMP clears with them
-        let payload: &[u8] = if chip.cmp_bit.is_some() && !chip.wrsr8_clears_sr2 {
+        let payload: &[u8] = if chip.cmp_bit.is_some() && !chip.wrsr8_clears_sr2 && cfg!(not(feature = "store-qspi-8m"))
+        {
             &[0x00, 0x00]
         } else {
             &[0x00]
@@ -430,6 +517,9 @@ pub enum Error {
     OutOfBounds,
     /// Absent, unresponsive, or miswired. A value rather than a hang, so early boot can report it
     Unresponsive,
+    /// `QE` read clear after its write, so the part rejects quad access
+    #[cfg(feature = "store-qspi-8m")]
+    QuadEnable,
 }
 
 impl From<qspi::Error> for Error {
@@ -445,6 +535,8 @@ pub(crate) fn err_reason(e: &Error) -> &'static str {
         Error::NotAligned => "misaligned",
         Error::OutOfBounds => "out of bounds",
         Error::Unresponsive => "unresponsive",
+        #[cfg(feature = "store-qspi-8m")]
+        Error::QuadEnable => "quad enable bit not set",
     }
 }
 
@@ -456,6 +548,8 @@ impl NorFlashError for Error {
             Error::NotAligned => NorFlashErrorKind::NotAligned,
             Error::OutOfBounds => NorFlashErrorKind::OutOfBounds,
             Error::Unresponsive => NorFlashErrorKind::Other,
+            #[cfg(feature = "store-qspi-8m")]
+            Error::QuadEnable => NorFlashErrorKind::Other,
         }
     }
 }

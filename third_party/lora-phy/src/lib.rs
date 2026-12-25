@@ -203,6 +203,13 @@ where
         self.use_sync_word(self.sync_word).await
     }
 
+    /// Select the standby mode the chip enters after each operation, for chips that support the selection.
+    /// A sleeping chip is woken first, and a reception in progress continues.
+    pub async fn set_xosc_standby(&mut self, on: bool) -> Result<(), RadioError> {
+        self.radio_kind.ensure_ready(self.radio_mode).await?;
+        self.radio_kind.set_xosc_standby(on).await
+    }
+
     /// Configure an FSK capture and receive continuously, for chips that support one.
     /// The next modem preparation recalibrates the image, and [`LoRa::fsk_capture_end`] returns the chip to LoRa.
     pub async fn fsk_capture_start(&mut self, frequency_in_hz: u32, params: &FskCapture) -> Result<(), RadioError> {

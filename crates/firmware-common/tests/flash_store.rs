@@ -21,7 +21,7 @@ use embedded_storage_async::nor_flash::{
 };
 use flash_store::{
     ARCHIVE, CONFIG, CONTACTS, ChipContents, FORMAT_MAGIC, HISTORY, INTERNAL_256K, INTERNAL_256K_AGNSS, ITEM_BUF,
-    MANAGED_FLASH_BYTES, MountState, QSPI_2M, Quarantine, QueuePart, RESERVED, SingleKey, StoreError, Stores,
+    MANAGED_FLASH_BYTES, MountState, QSPI_2M, QSPI_8M, Quarantine, QueuePart, RESERVED, SingleKey, StoreError, Stores,
     channel_key, contact_key,
 };
 use records::{ConfigKey, LayoutRecord, RECORD_VERSION};
@@ -150,7 +150,7 @@ fn formatted() -> (MockFlash, Stores) {
 
 /// A layout number above that of every layout in the source
 fn unknown_layout() -> u16 {
-    let known = [QSPI_2M, INTERNAL_256K_AGNSS, INTERNAL_256K].map(|layout| layout.version);
+    let known = [QSPI_2M, QSPI_8M, INTERNAL_256K_AGNSS, INTERNAL_256K].map(|layout| layout.version);
     known.into_iter().max().unwrap() + 1
 }
 

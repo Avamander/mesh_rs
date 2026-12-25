@@ -3,7 +3,7 @@
 `Lr20xx` uses an asynchronous SPI mode 0 device and the radio's BUSY line.
 The SPI adapter must support an in-transaction delay to hold NSS low for the 100 µs wake pulse.
 `Lr20xxRadio` adds a level-sensitive IRQ input, a board-provided reset operation and the RF configuration used by `lora_phy::LoRa`.
-The board supplies its fitted frequency band, DIO routing, TCXO startup time and calibrated LF PA settings.
+The board supplies its fitted frequency band, DIO routing, TCXO startup time, regulator mode and calibrated LF PA settings.
 For CAD, searches of one to four symbols use Semtech's published thresholds.
 The scheduler's eight- and sixteen-symbol searches use the four-symbol threshold pending on-air characterization.
 

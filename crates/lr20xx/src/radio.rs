@@ -38,6 +38,16 @@ pub struct Tcxo {
     pub startup_us: u32,
 }
 
+/// SetRegMode `simo_usage` (DS Table 6-26)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegMode {
+    /// `SIMO_OFF`, the chip default: LDO regulators supply VDCC and VPAX
+    SimoOff,
+    /// `SIMO_NORMAL`: the DC-DC converter supplies VDCC, and VPAX during TX except for its ramp.
+    /// The board requires an inductor between LXA and LXB.
+    SimoNormal,
+}
+
 pub struct RfSwitch {
     pub dio: sys::DioNum,
     pub standby: bool,
@@ -61,33 +71,35 @@ pub struct Config {
     pub irq_dio: sys::DioNum,
     pub switches: &'static [RfSwitch],
     pub tcxo: Option<Tcxo>,
+    pub reg_mode: RegMode,
     pub rx_boost: rf::RxBoost,
     /// Map requested dBm to a calibrated PA row. Cold initialization requests 0 dBm
     pub pa: fn(i32) -> Option<PaSetting>,
 }
 
-/// Resets, Sleep entries and receive duty cycle starts since boot
+/// Resets, Sleep entries, receive duty cycle starts and standby mode changes since boot
 static RESTARTS: AtomicU32 = AtomicU32::new(0);
 /// Restarts and transmission starts since boot
 static BREAKS: AtomicU32 = AtomicU32::new(0);
 /// Set from a Sleep entry or a receive duty cycle start until the chip is woken or reset
 static ASLEEP: AtomicBool = AtomicBool::new(false);
-/// Set once a radio with XOSC standby is initialized
+/// Set while the chip's fallback mode is Standby XOSC
 static TRACKED: AtomicBool = AtomicBool::new(false);
 
 /// Chip events since boot that affect the timestamp slots
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimestampEvents {
-    /// Resets, Sleep entries and receive duty cycle starts, after which the slot sources are assigned again
+    /// Resets, Sleep entries, receive duty cycle starts and standby mode changes.
+    /// The slot sources are assigned again after each.
     pub restarts: u32,
     /// Restarts and transmission starts.
     /// Two reads of a `LAST_BIT_SENT` slot count TCXO ticks of one event when this is equal at both reads.
     pub breaks: u32,
 }
 
-/// Timestamp slot events of the radio built with [`Lr20xxRadio::xosc_standby`].
-/// `None` while the chip sleeps, where an SPI transaction wakes it, and without such a radio, whose Standby RC fallback
-/// moves the count to the RC oscillator after every packet.
+/// Timestamp slot events of the radio in Standby XOSC.
+/// `None` while the chip sleeps, where an SPI transaction wakes it, and in Standby RC, which moves the count to the RC
+/// oscillator after every packet.
 #[must_use]
 pub fn timestamp_events() -> Option<TimestampEvents> {
     (TRACKED.load(Ordering::Relaxed) && !ASLEEP.load(Ordering::Relaxed)).then(|| TimestampEvents {
@@ -137,6 +149,29 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
     pub fn xosc_standby(mut self) -> Self {
         self.standby = sys::StandbyMode::Xosc;
         self
+    }
+
+    /// Select the standby mode for `set_standby` and after each packet, [`Self::xosc_standby`] at runtime.
+    /// Writes only the fallback mode, so the chip changes its standby mode at the end of the next operation.
+    /// After an error the caller repeats the call.
+    pub async fn set_standby_mode(&mut self, mode: sys::StandbyMode) -> Result<(), RadioError> {
+        self.standby = mode;
+        TRACKED.store(false, Ordering::Relaxed);
+        RESTARTS.fetch_add(1, Ordering::Relaxed);
+        BREAKS.fetch_add(1, Ordering::Relaxed);
+        // `init_lora` writes the fallback mode after a reset or a cold sleep
+        if self.tcxo_set { self.write_fallback_mode().await } else { Ok(()) }
+    }
+
+    /// Set the mode entered after each packet to `standby`
+    async fn write_fallback_mode(&mut self) -> Result<(), RadioError> {
+        let fallback = match self.standby {
+            sys::StandbyMode::Rc => rf::FallbackMode::StandbyRc,
+            sys::StandbyMode::Xosc => rf::FallbackMode::StandbyXosc,
+        };
+        self.dev.write(&rf::set_rx_tx_fallback_mode_cmd(fallback)).await?;
+        TRACKED.store(self.standby == sys::StandbyMode::Xosc, Ordering::Relaxed);
+        Ok(())
     }
 
     fn check_frequency(&self, hz: u32) -> Result<(), RadioError> {
@@ -305,6 +340,11 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
         self.received = None;
         self.dev.load_patch().await?;
         self.dev.write(&sys::clear_errors_cmd()).await?;
+        // SIMO_OFF is the value after a reset, so send only SIMO_NORMAL, which `lr2021` names `Auto`.
+        // SetRegMode is accepted in Standby RC only (DS §6.3.18).
+        if self.config.reg_mode == RegMode::SimoNormal {
+            self.dev.write(&sys::set_reg_mode_cmd(sys::SimoUsage::Auto)).await?;
+        }
         if let Some(tcxo) = &self.config.tcxo {
             let ticks = tcxo
                 .startup_us
@@ -351,12 +391,7 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
         self.dev
             .write(&rf::set_rx_path_adv_cmd(rf::RxPath::LfPath, self.config.rx_boost))
             .await?;
-        let fallback = match self.standby {
-            sys::StandbyMode::Rc => rf::FallbackMode::StandbyRc,
-            sys::StandbyMode::Xosc => rf::FallbackMode::StandbyXosc,
-        };
-        self.dev.write(&rf::set_rx_tx_fallback_mode_cmd(fallback)).await?;
-        TRACKED.store(self.standby == sys::StandbyMode::Xosc, Ordering::Relaxed);
+        self.write_fallback_mode().await?;
         self.dev.write(&rf::set_packet_type_cmd(rf::PacketType::Lora)).await?;
         self.dev.write(&lora::set_lora_syncword_cmd(sync_word)).await?;
         self.dev.write(&sys::clear_rx_fifo_cmd()).await?;
@@ -631,6 +666,11 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
 
     async fn set_lora_sync_word(&mut self, sync_word: u8) -> Result<(), RadioError> {
         self.dev.write(&lora::set_lora_syncword_cmd(sync_word)).await
+    }
+
+    async fn set_xosc_standby(&mut self, on: bool) -> Result<(), RadioError> {
+        let mode = if on { sys::StandbyMode::Xosc } else { sys::StandbyMode::Rc };
+        self.set_standby_mode(mode).await
     }
 
     async fn fsk_capture_start(&mut self, hz: u32, params: &FskCapture) -> Result<(), RadioError> {

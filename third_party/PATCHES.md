@@ -19,6 +19,7 @@ Removed:
 Changed:
 
 - `src/lib.rs`: added `prepare_for_cad_with_offset`, which sets an offset on the CAD detection peak and the symbol count for the next CAD.
+- `src/lib.rs` and `src/mod_traits.rs`: added `set_xosc_standby`, which selects the standby mode after each operation on a chip that supports it.
 - `src/mod_traits.rs`: updated `do_cad` to accept the symbol count.
 - `src/mod_params.rs`: added `CrcMismatch` and `CadTimeout` to `RadioError`, and changed receive duty-cycle parameters to microseconds (`rx_us` and `sleep_us`).
 - `src/sx126x/mod.rs`: added `tcxo_wakeup_us` and `ocp_ma` to the board configuration, removed the fixed 10 ms TCXO delay, and set bit 0 of register `0x08B5` on the SX1262 against receiver gain lockup.
