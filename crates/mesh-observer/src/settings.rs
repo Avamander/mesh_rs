@@ -54,8 +54,10 @@ pub struct Settings {
     pub status_interval_secs: u32,
     /// Seconds between neighbour survey passes, `0` to disable the survey
     pub neighbours_secs: u32,
-    /// Public key of the account that owns the observer, published as the `owner` claim
+    /// Public key of the account that owns the observer, sent as the `owner` claim of the login token
     pub owner: Option<[u8; 32]>,
+    /// Publish `owner` in the retained `owner` message (default false)
+    pub owner_publish: bool,
     /// Include repeater QoS telemetry in `status` messages (default false)
     #[cfg(feature = "repeater")]
     pub qos: bool,
@@ -70,6 +72,12 @@ impl Settings {
             template => template,
         };
         template.windows(6).any(|w| w == b"{iata}") && !crate::topic::is_topic_level(&self.iata)
+    }
+
+    /// Owner key for the retained `owner` message, `None` without `owner_publish` or without an owner
+    #[must_use]
+    pub fn published_owner(&self) -> Option<[u8; 32]> {
+        self.owner.filter(|_| self.owner_publish)
     }
 }
 
@@ -99,6 +107,7 @@ impl Default for Settings {
             status_interval_secs: policy.status_interval_secs,
             neighbours_secs: DEFAULT_PERIOD_SECS,
             owner: None,
+            owner_publish: false,
             #[cfg(feature = "repeater")]
             qos: policy.qos,
         }

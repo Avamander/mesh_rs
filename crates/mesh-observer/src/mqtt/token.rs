@@ -480,7 +480,8 @@ mod tests {
         assert_eq!(out, "v1_0ABC");
     }
 
-    /// `owner_token` signs `publicKey`, `iat`, `exp`, and `owner` without `aud`, and `login` includes `owner` when set
+    /// `owner_token` signs `publicKey`, `iat`, `exp`, and `owner` without `aud`.
+    /// `login` includes `owner` whenever it is set, and `published_owner` only with `owner_publish`.
     #[test]
     fn owner_token_and_login_owner_claim() {
         const NOW: u64 = 1_700_000_000;
@@ -520,18 +521,29 @@ mod tests {
         mesh_core::crypto::sig::verify(&public, signing_input.as_bytes(), &sig)
             .expect("owner token must verify against its publicKey claim");
 
-        let settings = crate::Settings {
-            audience: heapless::Vec::from_slice(b"mqtt.waev.app").unwrap(),
-            owner: Some(owner),
-            ..Default::default()
-        };
-        let signed = login(&settings, &public, NOW, |input| id.sign(input)).expect("a token");
-        let login_token = core::str::from_utf8(signed.password.as_slice()).expect("ASCII");
-        let login_claims = String::from_utf8(decode_b64url(login_token.split('.').nth(1).unwrap())).unwrap();
-        assert!(login_claims.contains(r#""aud":"mqtt.waev.app""#), "{login_claims}");
-        assert!(
-            login_claims.contains(&alloc::format!(r#""owner":"{}""#, HexUpper(&owner))),
-            "{login_claims}"
-        );
+        // The switch, the owner and the owner of the retained message
+        for (owner_publish, key, published) in [
+            (false, None, None),
+            (false, Some(owner), None),
+            (true, None, None),
+            (true, Some(owner), Some(owner)),
+        ] {
+            let settings = crate::Settings {
+                audience: heapless::Vec::from_slice(b"mqtt.waev.app").unwrap(),
+                owner: key,
+                owner_publish,
+                ..Default::default()
+            };
+            assert_eq!(settings.published_owner(), published, "owner_publish {owner_publish}, owner {key:?}");
+            let signed = login(&settings, &public, NOW, |input| id.sign(input)).expect("a token");
+            let login_token = core::str::from_utf8(signed.password.as_slice()).expect("ASCII");
+            let login_claims = String::from_utf8(decode_b64url(login_token.split('.').nth(1).unwrap())).unwrap();
+            assert!(login_claims.contains(r#""aud":"mqtt.waev.app""#), "{login_claims}");
+            assert_eq!(
+                login_claims.contains(&alloc::format!(r#""owner":"{}""#, HexUpper(&owner))),
+                key.is_some(),
+                "{login_claims}"
+            );
+        }
     }
 }
