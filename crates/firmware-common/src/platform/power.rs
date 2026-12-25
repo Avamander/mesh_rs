@@ -809,8 +809,8 @@ pub fn note_reset_cause(cause: ResetCause) {
     RESET_CAUSE.store(cause.as_u8(), Ordering::Relaxed);
 }
 
-/// Report the detected power source (called by the board's supply monitor).
-/// Boards with no such signal never call this and read `Unknown`.
+/// Report the detected power source from the board supply monitor.
+/// Boards without supply sensing omit `note_power_source`, so `power_source` returns `PowerSource::Unknown`.
 pub fn note_power_source(source: PowerSource) {
     let byte = source.as_u8();
     let moved = SOURCE.swap(byte, Ordering::Relaxed) != byte;
@@ -1015,14 +1015,14 @@ pub fn power_off_available() -> bool {
     POWER_OFF_SERVED.load(Ordering::Relaxed)
 }
 
-/// Claim the pending power-off request (called by the power-off task).
-/// A board that never calls this declines every request.
+/// Register the board power-off task to handle pending power-off requests.
+/// Without an `attach_power_off` call, power-off requests are rejected.
 pub fn attach_power_off() {
     POWER_OFF_SERVED.store(true, Ordering::Relaxed);
 }
 
 /// Wait until a power-off is requested.
-/// The board's main drains this, runs the shared prep and enters its platform sleep.
+/// The board main task awaits `wait_power_off`, runs shared shutdown preparation, and enters platform sleep.
 pub fn wait_power_off() -> impl Future<Output = ()> {
     POWER_OFF.wait()
 }
@@ -1041,10 +1041,9 @@ pub fn note_standby() {
     publish_may_sleep();
 }
 
-/// Restore the settings a board with a config store persisted.
-/// Called before the power loop spawns, which reads them on its first pass, so a later restore would switch the mode
-/// briefly at boot.
-/// A board with a panel takes these from its UI prefs and never calls this.
+/// Restore persisted power and GNSS settings from a config store.
+/// Call `apply_power_settings` before spawning the power loop so the initial power mode uses the stored values.
+/// Boards with a display load power settings from UI preferences and do not call `apply_power_settings`.
 pub fn apply_power_settings(settings: &[NodeSetting]) {
     for setting in settings {
         match setting {
@@ -1264,9 +1263,9 @@ pub enum GnssSwitch {
 }
 
 impl GnssSwitch {
-    /// Request the receiver down or up, reporting whether the request was queued.
-    /// Never waits, since the power loop calls this and every task reads its mode from that loop.
-    /// A full queue means the receiver did not take the request, so the caller records the outcome.
+    /// Request the GNSS receiver off or on, returning whether the request was queued.
+    /// Returns without blocking because the power loop invokes `set` while publishing the shared power mode.
+    /// A `false` return indicates a full queue, so the caller records the missed transition.
     fn set(&self, on: bool) -> bool {
         if on && gnss_user_off() {
             return true;

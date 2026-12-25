@@ -113,7 +113,7 @@ pub enum ConfigKey {
 
 impl ConfigKey {
     /// Every config key, iterated to load the config at boot.
-    /// Byte 13 (`RegionKeys`) is reserved and skipped, and its table is stored under `Regions`.
+    /// Byte 13 (`RegionKeys`) is reserved and skipped (its table is stored under `Regions`), and byte 18 is reserved.
     pub const ALL: &'static [ConfigKey] = &[
         ConfigKey::Name,
         ConfigKey::PathHashMode,
@@ -746,7 +746,7 @@ impl Default for TzState {
 const _: () = assert!(core::mem::size_of::<TzState>() <= 56);
 
 /// Builds [`TzState`] from stored settings.
-/// A field without a stored setting has its value from [`TzState::DEFAULT`].
+/// Any field without a stored setting defaults to its value in [`TzState::DEFAULT`].
 #[must_use]
 pub fn timezone_state(settings: &[NodeSetting]) -> TzState {
     let mut state = TzState::DEFAULT;

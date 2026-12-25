@@ -1,7 +1,7 @@
-//! Additions a build makes to the repeater and room images on this board's console and radio: the
-//! console's own lines and frames, and the radio hooks.
-//! The rest of the build's additions are the shared [`headless_node::Extension`].
-//! The public images take `()`, which adds none of these.
+//! Build-specific additions to the repeater and room images for the board console and radio:
+//! extra console commands and frames, and radio hooks.
+//! Other build additions are defined in [`headless_node::Extension`].
+//! The public images use `()` as a no-op [`Extension`].
 
 use embassy_executor::{SpawnError, SpawnToken, Spawner};
 use esp_common::headless_node;

@@ -28,10 +28,10 @@ pub fn stored_name(settings: &[NodeSetting]) -> Option<&[u8]> {
     })
 }
 
-/// Returns the name of a node with a store: the last stored name, or else `base` with a suffix made from `suffix`.
+/// Returns the name of a node with a store: the last stored name, or `base` with a suffix made from `suffix`.
 /// A generated name is persisted on first boot.
-/// Call this before the engine consumes the identity, so the mesh advert, the companion's signing copy and the BLE name
-/// all use the result.
+/// Call `resolve_name` before the engine consumes the identity, so the mesh advert, the companion signing copy, and
+/// the BLE name all use the same name.
 #[must_use]
 pub fn resolve_name(settings: &[NodeSetting], base: &str, suffix: [u8; 2]) -> alloc::string::String {
     match stored_name(settings) {

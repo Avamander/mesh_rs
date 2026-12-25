@@ -52,7 +52,7 @@ pub enum Action {
     None,
     /// Bring the link up
     Open,
-    /// Run this, on the link that is now up
+    /// Run the [`Job`] on the open link
     Run(Job),
     /// Nothing queued, and the link is kept up for a screen that uses it until the next
     /// [`Window::request`].

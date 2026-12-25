@@ -262,9 +262,8 @@ pub fn wait_contact_read_reply() -> impl Future<Output = ContactReadReply> {
     CONTACT_READ_REPLY.wait()
 }
 
-/// Key prefixes of contacts currently in the engine table, republished by the write path on each queued contact
-/// change.
-/// The cap sweep skips these.
+/// Key prefixes of contacts in the engine table, updated by the write path on each queued contact change.
+/// The contact-cap sweep skips every prefix listed in `RESIDENT`.
 static RESIDENT: Mutex<CriticalSectionRawMutex, RefCell<ResidentSet>> = Mutex::new(RefCell::new(ResidentSet::new()));
 
 /// Sorted, so a membership test is a binary search per candidate record.

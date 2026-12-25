@@ -218,7 +218,7 @@ pub fn fold_channel(kept: &mut Vec<ChannelRecord>, record: ChannelRecord, cap: u
 pub struct ChannelSeed {
     /// Default slots to write as full records
     pub writes: Vec<ChannelRecord>,
-    /// Whether the store needs its [`ChannelsSeededRecord`], queued only once every write is taken
+    /// Whether the store needs its [`ChannelsSeededRecord`], queued only once every write is accepted
     pub mark: bool,
 }
 

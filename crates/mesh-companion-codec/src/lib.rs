@@ -3080,7 +3080,7 @@ fn encode_contact_record(
     out.push(adv_type);
     out.push(flags);
     push_contact_out_path(&mut out, out_path);
-    // NUL-terminated: a client reads this with strlen, so a 32-byte name keeps byte 31 = 0
+    // Write `name` NUL-terminated because clients read it with `strlen`, so byte 31 is always 0
     push_strz(&mut out, name, CONTACT_NAME_SIZE);
     out.extend_from_slice(&last_advert_ts.to_le_bytes());
     out.extend_from_slice(&gps_lat.to_le_bytes());
