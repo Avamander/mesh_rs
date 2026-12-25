@@ -152,7 +152,8 @@ fn optional_slots_accept_absence_and_null() {
     let mut kind_and_key = vec![0x02];
     kind_and_key.extend_from_slice(&key);
     // Trailing fields after the scope slots, their count, and the expected `scope_kind` and `scope_key`
-    let rows: [(&[u8], u64, Option<u8>, Option<RegionKey>); 5] = [
+    type Row<'a> = (&'a [u8], u64, Option<u8>, Option<RegionKey>);
+    let rows: [Row; 5] = [
         (&[], 0, None, None),
         (&[0xF6, 0xF6], 2, None, None),
         (&[0x02], 1, Some(2), None),
@@ -205,7 +206,8 @@ fn malformed_fields_are_rejected_without_end_of_input() {
     short_key.extend_from_slice(&[0xAB; 15]);
     let mut long_key = vec![0x81, 0x51];
     long_key.extend_from_slice(&[0xAB; 17]);
-    let rows: [(&str, Vec<u8>, fn(&[u8]) -> Option<Error>); 10] = [
+    type Row = (&'static str, Vec<u8>, fn(&[u8]) -> Option<Error>);
+    let rows: [Row; 10] = [
         ("null in a required slot", vec![0x82, 0xF6, 0x01], lat_lon),
         ("required field past the array end", vec![0x81, 0x01], lat_lon),
         ("i32 overflow", vec![0x82, 0x1A, 0x80, 0, 0, 0, 0x01], lat_lon),

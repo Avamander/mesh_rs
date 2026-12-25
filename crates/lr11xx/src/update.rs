@@ -104,6 +104,10 @@ pub fn select(chip: Chip, running: u16, offered: impl IntoIterator<Item = u16>) 
 
 /// Encrypted transceiver image read in chunks at increasing offsets
 #[allow(async_fn_in_trait, reason = "one implementor per build, never boxed")]
+#[allow(
+    clippy::len_without_is_empty,
+    reason = "the update rejects an empty image by its length"
+)]
 pub trait ImageSource {
     type Error;
 
@@ -181,7 +185,7 @@ where
     I: ImageSource,
 {
     let len = source.len();
-    if len == 0 || len % 4 != 0 || len > IMAGE_MAX {
+    if len == 0 || !len.is_multiple_of(4) || len > IMAGE_MAX {
         return Err(UpdateError::Length);
     }
     let mut buf = [0; CHUNK_BYTES];
@@ -218,7 +222,7 @@ where
     I: ImageSource,
 {
     let len = source.len();
-    if len == 0 || len % 4 != 0 || len > IMAGE_MAX {
+    if len == 0 || !len.is_multiple_of(4) || len > IMAGE_MAX {
         return Err(UpdateError::Length);
     }
     let version = dev.version().await.map_err(radio(Step::Version))?;

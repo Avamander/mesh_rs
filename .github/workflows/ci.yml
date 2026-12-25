@@ -27,12 +27,13 @@ jobs:
       - name: rustfmt
         run: cargo fmt --all --check
 
-      # --no-deps limits linting to workspace crates, excluding third-party dependencies
+      # --no-deps limits linting to workspace crates, excluding third-party dependencies.
+      # The mesh-core default features include repeater, so firmware-common needs its own repeater feature here.
       - name: clippy
-        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
+        run: cargo clippy --workspace --all-targets --features firmware-common/repeater --no-deps -- -D warnings
 
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --features firmware-common/repeater
 
       # Check mesh-observer's optional MQTT and WebSocket features (off in workspace defaults)
       - name: clippy (mesh-observer features)

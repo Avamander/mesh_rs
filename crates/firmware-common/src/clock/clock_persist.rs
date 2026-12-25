@@ -139,8 +139,10 @@ type RateCheckpoint = Mutex<CriticalSectionRawMutex, Cell<Option<fn(&[u8; RATE_L
 /// Writer of the retained rate record in the chip crate
 static RATE_CHECKPOINT: RateCheckpoint = Mutex::new(Cell::new(None));
 
+type RateOffer = Mutex<CriticalSectionRawMutex, Cell<Option<fn(StoredRate)>>>;
+
 /// Receiver of each changed rate estimate, for a build that stores the estimate in flash
-static RATE_OFFER: Mutex<CriticalSectionRawMutex, Cell<Option<fn(StoredRate)>>> = Mutex::new(Cell::new(None));
+static RATE_OFFER: RateOffer = Mutex::new(Cell::new(None));
 
 /// Restore the rate estimate from the retained record `loaded` and install `save` as the record's writer.
 /// Called once at boot by the chip crate.
