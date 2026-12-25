@@ -10,8 +10,6 @@ use crate::{CLASS_COUNT, ClassConfig, ClassOverride, QosClass, QosFlags, QosMode
 
 /// Minimum ceiling bucket depth in microseconds so a single EU Narrow frame fits without debt
 const MIN_CEIL_BURST_US: i64 = 1_500_000;
-/// Maximum refill step clamped on monotonic clock jumps (one duty-cycle minute)
-const MAX_REFILL_DT_MS: u64 = 60_000;
 /// Window (ms) during which a higher-priority congestion shed blocks lower-priority borrowing
 const CBQ_PRESSURE_MS: u64 = 2_000;
 /// Per-priority surplus pool reserve thresholds in per-mille (`0..=1000`) of `pool_cap_us`
@@ -554,7 +552,7 @@ impl QosEngine {
             self.last_ms = Some(now_ms);
             return;
         };
-        let dt_ms = now_ms.saturating_sub(prev).min(MAX_REFILL_DT_MS);
+        let dt_ms = now_ms.saturating_sub(prev);
         self.last_ms = Some(now_ms);
         if dt_ms == 0 {
             return;
