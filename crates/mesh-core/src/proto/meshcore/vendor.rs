@@ -377,8 +377,7 @@ pub enum VendorFrame<'a> {
     HistoryEnd,
     /// One directory's entries, the card's root where the path is empty
     FileList(&'a [u8]),
-    /// File metadata queued by the writer: length, whole-file CRC-32, and timestamp
-    /// with.
+    /// File metadata queued by the writer: length, whole-file CRC-32, and modification time
     FilePut {
         len: u32,
         crc32: u32,
@@ -730,18 +729,6 @@ pub fn encode_file_ack(have: u32) -> Vec<u8> {
 #[must_use]
 pub fn encode_file_done(status: FileStatus) -> Vec<u8> {
     alloc::vec![PUSH_CODE_VENDOR, SUB_FILE_DONE, status.code()]
-}
-
-/// `CMD_VENDOR | SUB_DISCOVERY_GET`
-#[must_use]
-pub fn encode_discovery_get() -> Vec<u8> {
-    alloc::vec![CMD_VENDOR, SUB_DISCOVERY_GET]
-}
-
-/// `CMD_VENDOR | SUB_DISCOVERY_SET | enable`
-#[must_use]
-pub fn encode_discovery_set(enable: bool) -> Vec<u8> {
-    alloc::vec![CMD_VENDOR, SUB_DISCOVERY_SET, u8::from(enable)]
 }
 
 /// `RESP_CODE_VENDOR | SUB_DISCOVERY_REPORT | enable | persist`

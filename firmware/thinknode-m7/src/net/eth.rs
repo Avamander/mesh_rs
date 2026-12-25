@@ -15,10 +15,8 @@ use crate::board::SpiDev;
 const N_RX: usize = 4;
 const N_TX: usize = 4;
 
-/// Polling interval while the interrupt line is inactive.
-///
-/// The variant declares GPIO 45 as the interrupt, but its connection is unverified, so the runner
-/// polls. 20 ms is negligible against a network round-trip and each poll is one register read.
+/// Interval in milliseconds between checks for received frames and link changes.
+/// The interrupt line on GPIO 45 is not used, since its connection is unverified.
 const POLL_MS: u32 = 20;
 
 #[embassy_executor::task]

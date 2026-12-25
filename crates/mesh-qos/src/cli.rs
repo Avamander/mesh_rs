@@ -67,9 +67,7 @@ impl QosChanged {
 #[must_use]
 pub fn after_verb(line: &str) -> Option<&str> {
     let line = line.trim_ascii();
-    let (verb, rest) = line
-        .split_once(|c: char| c.is_ascii_whitespace())
-        .unwrap_or((line, ""));
+    let (verb, rest) = line.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((line, ""));
     (verb == "qos").then_some(rest.trim_ascii())
 }
 
@@ -236,8 +234,8 @@ pub fn run(cmd: QosCmd, engine: &mut QosEngine, now_ms: u64) -> (String, QosChan
                 format!(
                     "OK - {} {}/{}% b={}ms",
                     class.as_str(),
-                    c.min_permille / 10,
-                    c.max_permille / 10,
+                    format_pct(c.min_permille),
+                    format_pct(c.max_permille),
                     c.burst_ms
                 )
             }

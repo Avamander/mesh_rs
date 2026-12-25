@@ -207,8 +207,8 @@ const LAST_SNR: &str = "last_snr";
 /// Value size in bytes of a Cayenne LPP type, `None` for an unknown type
 fn lpp_value_size(ty: u8) -> Option<usize> {
     Some(match ty {
-        0 | 1 | 102 | 120 | 142 => 1,
-        2 | 3 | 101 | 103 | 104 | 115 | 116 | 117 | 121 | 125 | 128 | 132 => 2,
+        0 | 1 | 102 | 104 | 120 | 142 => 1,
+        2 | 3 | 101 | 103 | 115 | 116 | 117 | 121 | 125 | 128 | 132 => 2,
         135 => 3,
         100 | 118 | 130 | 131 | 133 => 4,
         113 | 134 => 6,
@@ -487,9 +487,14 @@ impl<'a> FirmwareText<'a> {
     pub fn parse(reply: &'a [u8]) -> Option<FirmwareText<'a>> {
         let line = reply.split(|byte| *byte == b'\n').next()?;
         let valid = (1..=FIRMWARE_MAX).contains(&line.len())
-            && line.iter().all(|byte| matches!(byte, 0x20..=0x7E) && !matches!(byte, b'|' | b'"' | b'\\'));
+            && line
+                .iter()
+                .all(|byte| matches!(byte, 0x20..=0x7E) && !matches!(byte, b'|' | b'"' | b'\\'));
         // The accepted bytes are ASCII, so the conversion succeeds
-        valid.then(|| core::str::from_utf8(line).ok()).flatten().map(FirmwareText)
+        valid
+            .then(|| core::str::from_utf8(line).ok())
+            .flatten()
+            .map(FirmwareText)
     }
 
     #[must_use]
@@ -552,10 +557,19 @@ pub fn write_fwinfo<W: Write>(w: &mut W, f: &FirmwareInfo<'_>, sig: &[u8; 64]) -
     write_envelope(w, f.origin, f.at, f.plugin)?;
     w.write_str(",\"fwinfo\":[{\"node_id\":")?;
     write_hex_lower(w, f.node_id)?;
-    write!(w, ",\"firmware\":\"{}\",\"fw_level\":{}", f.firmware.as_str(), f.fw_level)?;
+    write!(
+        w,
+        ",\"firmware\":\"{}\",\"fw_level\":{}",
+        f.firmware.as_str(),
+        f.fw_level
+    )?;
     w.write_str(",\"sampled_at\":\"")?;
     f.sampled_at.write_iso8601(w)?;
-    write!(w, "\",\"reply_hops\":{},\"tag\":{},\"packet_hash\":", f.reply_hops, f.tag)?;
+    write!(
+        w,
+        "\",\"reply_hops\":{},\"tag\":{},\"packet_hash\":",
+        f.reply_hops, f.tag
+    )?;
     write_hex_upper(w, &f.packet_hash)?;
     w.write_str(",\"poll_key\":")?;
     write_hex_lower(w, f.poll_key)?;
@@ -839,7 +853,10 @@ mod tests {
         assert!(json.ends_with(",\"err_events\":10793}"), "{json}");
         assert!(!json.contains(LAST_SNR), "{json}");
         let signed = s(|w| write_signed_stats(w, &cut));
-        assert!(signed.starts_with("err_events=10793,last_rssi=2055,noise_floor=1541,"), "{signed}");
+        assert!(
+            signed.starts_with("err_events=10793,last_rssi=2055,noise_floor=1541,"),
+            "{signed}"
+        );
     }
 
     /// The copied records end at channel 0, at an unknown type, at a record longer than the data and at the first
@@ -890,6 +907,14 @@ mod tests {
             (
                 [VOLTAGE.as_slice(), &GPS, &TEMPERATURE].concat(),
                 [VOLTAGE, TEMPERATURE].concat(),
+                Some(3940),
+                Some(165),
+                true,
+            ),
+            // Relative humidity (type 104) has a one-byte value
+            (
+                [VOLTAGE.as_slice(), &[1, 104, 90], &TEMPERATURE].concat(),
+                [VOLTAGE.as_slice(), &[1, 104, 90], &TEMPERATURE].concat(),
                 Some(3940),
                 Some(165),
                 true,

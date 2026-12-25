@@ -405,11 +405,7 @@ impl Default for QosTxQueue {
 #[cfg(feature = "repeater")]
 impl QosTxQueue {
     fn slot_index(prio: TxPriority, band: TxBand, scheduler_active: bool) -> usize {
-        if scheduler_active {
-            band.index()
-        } else {
-            prio as usize
-        }
+        if scheduler_active { band.index() } else { prio as usize }
     }
 
     /// Push a frame into its QoS band (or its legacy [`TxPriority`] band when `scheduler_active` is false),
@@ -694,7 +690,14 @@ impl QosTxQueue {
         }
         if cfg.scheduler_active() {
             for &band_idx in &FLOOD_BANDS {
-                redraw_band(&mut self.bands[band_idx], now_ms, rx_start_ms, cad_ms, alpha_permille, rng);
+                redraw_band(
+                    &mut self.bands[band_idx],
+                    now_ms,
+                    rx_start_ms,
+                    cad_ms,
+                    alpha_permille,
+                    rng,
+                );
             }
         } else {
             for band in &mut self.bands {
@@ -790,11 +793,6 @@ impl QosTxQueue {
             }
         }
         out
-    }
-
-    /// Drain all frames in priority order (used by host tests and shutdown)
-    pub fn drain_all(&mut self) -> Vec<Vec<u8>> {
-        self.drain_frames().into_iter().map(|item| item.frame).collect()
     }
 }
 

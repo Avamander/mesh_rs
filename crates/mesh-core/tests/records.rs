@@ -550,6 +550,7 @@ fn key_all_dense() {
         "byte {expected} decodes to a ConfigKey missing from ConfigKey::ALL"
     );
 
+    const RESERVED_BYTE: u8 = 13;
     let n = to_slice(&RESERVED_BYTE, &mut buf).expect("a small int fits");
     let reserved: ConfigKey = minicbor::decode(&buf[..n]).expect("byte 13 names RegionKeys, which is not in ALL");
     assert_eq!(reserved, ConfigKey::RegionKeys);
@@ -1058,6 +1059,10 @@ fn flags_byte_round_trip() {
             favourite,
             ..records::to_contact_record(&c)
         };
-        assert_eq!(records::to_contact_snapshot(&older).flags, want, "favourite {favourite}");
+        assert_eq!(
+            records::to_contact_snapshot(&older).flags,
+            want,
+            "favourite {favourite}"
+        );
     }
 }

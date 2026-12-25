@@ -59,7 +59,7 @@ pub const INTCR_PP_ACTIVE_LOW: u8 = 0x01;
 
 /// Memory pointer control register
 pub const MPTRCR: u8 = 0x55;
-/// Reset RX and TX FIFO address pointers
+/// `RST_RX` bit, which resets the RX memory pointers and is cleared by the chip after 1 us
 pub const MPTRCR_RESET: u8 = 0x01;
 
 /// LED control register
@@ -71,10 +71,6 @@ pub const MLEDCR_MODE1: u8 = 0x81;
 pub const MRCMDX: u8 = 0x70;
 /// Memory data read command register (streams from RX FIFO and advances the read pointer)
 pub const MRCMD: u8 = 0x72;
-/// RX read pointer high byte
-pub const MRRH: u8 = 0x75;
-/// High byte of the RX FIFO start address (`0x0C00`)
-pub const RX_FIFO_START_HIGH: u8 = 0x0C;
 /// Memory data write command register (streams into TX FIFO)
 pub const MWCMD: u8 = 0x78;
 /// Transmit packet length low and high byte registers

@@ -677,11 +677,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "firmware-build"
-version = "0.8.0"
+version = "0.9.5"
 
 [[package]]
 name = "firmware-common"
-version = "0.8.0"
+version = "0.9.5"
 dependencies = [
  "critical-section",
  "defmt 1.2.0",
@@ -887,13 +887,15 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mesh-core"
-version = "0.8.0"
+version = "0.9.5"
 dependencies = [
  "aes",
  "defmt 1.2.0",
  "ed25519-dalek",
  "heapless",
  "hmac",
+ "mesh-qos",
+ "mesh-record-derive",
  "mesh-rs-sha512",
  "minicbor",
  "sha2",
@@ -903,15 +905,31 @@ dependencies = [
 
 [[package]]
 name = "mesh-lora-params"
-version = "0.8.0"
+version = "0.9.5"
 dependencies = [
  "embedded-hal-async",
  "lora-phy",
 ]
 
 [[package]]
+name = "mesh-qos"
+version = "0.9.5"
+dependencies = [
+ "defmt 1.2.0",
+]
+
+[[package]]
+name = "mesh-record-derive"
+version = "0.9.5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "mesh-rs-sha512"
-version = "0.8.0"
+version = "0.9.5"
 
 [[package]]
 name = "minicbor"
@@ -950,7 +968,7 @@ checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 
 [[package]]
 name = "nrf-cc310"
-version = "0.8.0"
+version = "0.9.5"
 dependencies = [
  "mesh-rs-sha512",
  "nrf-pac",
