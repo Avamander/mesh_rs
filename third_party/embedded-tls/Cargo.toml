@@ -40,7 +40,7 @@ aes-gcm = { version = "0.11.1", default-features = false, features = ["aes"] }
 const-oid = { version = "0.10.1", optional = true }
 defmt = { version = "1.0.1", optional = true }
 der = { version = "0.8", features = ["derive", "heapless", "oid", "time"], optional = true }
-digest = { version = "0.11", default-features = false }
+digest = { version = "0.11", default-features = false, features = ["mac"] }
 ed25519-dalek = { version = "3", default-features = false }
 embedded-io = "0.7"
 embedded-io-adapters = { version = "0.7", optional = true }

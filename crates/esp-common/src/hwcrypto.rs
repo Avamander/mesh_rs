@@ -4,44 +4,95 @@
 //! X25519 and Ed25519 run at full CPU speed and use `mesh-core`'s software implementations because
 //! the ESP32-S3 and ESP32-P4 public-key accelerators do not support Curve25519.
 //!
-//! Both hardware engines are single-user.
+//! Each hardware engine is single-user and is claimed separately, since no operation needs both.
 //! If an engine is already in use when another task calls into the backend,
 //! the call falls back to the software implementation instead of blocking.
 
 use core::cell::RefCell;
 use core::convert::Infallible;
+use core::mem;
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_hal::aes::Aes;
 use esp_hal::peripherals::{AES, SHA};
-use esp_hal::sha::{Sha, Sha256};
+#[cfg(feature = "psram")]
+use esp_hal::sha::Context;
+use esp_hal::sha::{Sha, Sha256, ShaDigest};
+#[cfg(feature = "psram")]
+use esp_hal::time::Duration;
 use firmware_common::power::hold_cpu_speed;
 use mesh_core::crypto::{CryptoBackend, Direction};
 use mesh_core::types::ProtoError;
 
-/// Both engines under one claim, since no operation needs both at once.
-/// A single flag cannot deadlock against itself the way two flags could.
-struct Engines {
-    aes: Aes<'static>,
-    sha: Sha<'static>,
+/// A SHA-256 digest in progress on the engine
+type EngineSha<'a> = ShaDigest<'static, Sha256, &'a mut Sha<'static>>;
+
+enum Slot<T> {
+    /// Before [`install`]
+    Uninstalled,
+    Idle(T),
+    /// Claimed by a caller
+    Busy,
 }
 
-static ENGINES: Mutex<CriticalSectionRawMutex, RefCell<Option<Engines>>> = Mutex::new(RefCell::new(None));
-
-/// Run `f` with the engines, or `None` while another caller holds them.
+/// Exclusive slot for a hardware crypto engine.
 ///
-/// They are moved out and back rather than borrowed in place, so the critical section covers the
-/// handover only and the transfer runs with interrupts enabled.
-/// A 256-byte digest is short, but not short enough to hold off the radio's timers.
-fn with_engines<R>(f: impl FnOnce(&mut Engines) -> R) -> Option<R> {
-    let mut engines = ENGINES.lock(|cell| cell.borrow_mut().take())?;
-    let out = f(&mut engines);
-    ENGINES.lock(|cell| cell.borrow_mut().replace(engines));
-    Some(out)
+/// Callers move the peripheral out of the mutex so transfers run with interrupts enabled,
+/// avoiding delays to radio timers during a 256-byte digest.
+struct Engine<T>(Mutex<CriticalSectionRawMutex, RefCell<Slot<T>>>);
+
+static AES_ENGINE: Engine<Aes<'static>> = Engine::uninstalled();
+static SHA_ENGINE: Engine<Sha<'static>> = Engine::uninstalled();
+
+impl<T> Engine<T> {
+    const fn uninstalled() -> Engine<T> {
+        Engine(Mutex::new(RefCell::new(Slot::Uninstalled)))
+    }
+
+    /// Claim the engine if it is idle, marking the slot busy until [`put`](Engine::put)
+    fn take(&self) -> Slot<T> {
+        self.0.lock(|cell| {
+            let mut slot = cell.borrow_mut();
+            match *slot {
+                Slot::Uninstalled => Slot::Uninstalled,
+                Slot::Idle(_) | Slot::Busy => mem::replace(&mut *slot, Slot::Busy),
+            }
+        })
+    }
+
+    fn put(&self, engine: T) {
+        self.0.lock(|cell| cell.replace(Slot::Idle(engine)));
+    }
+
+    /// Run `f` with the engine, or return `None` while the engine is busy or before [`install`]
+    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let Slot::Idle(mut engine) = self.take() else {
+            return None;
+        };
+        let out = f(&mut engine);
+        self.put(engine);
+        Some(out)
+    }
+
+    /// Wait until the engine is idle and claim it.
+    /// Sleeping yields the CPU so a lower-priority thread using the engine can finish.
+    ///
+    /// # Panics
+    /// Before [`install`], since the engine never becomes idle.
+    #[cfg(feature = "psram")]
+    fn wait(&self) -> T {
+        loop {
+            match self.take() {
+                Slot::Idle(engine) => return engine,
+                Slot::Busy => esp_rtos::CurrentThreadHandle::get().delay(Duration::from_micros(100)),
+                Slot::Uninstalled => panic!("hwcrypto is not installed"),
+            }
+        }
+    }
 }
 
-/// The engine reports no errors, so its `Infallible` results have no case to handle
+/// Unwrap an `Infallible` result from the SHA engine
 fn never_fails<T>(result: Result<T, Infallible>) -> T {
     match result {
         Ok(value) => value,
@@ -49,37 +100,87 @@ fn never_fails<T>(result: Result<T, Infallible>) -> T {
     }
 }
 
-/// SHA-256 over the fragments, on the engine.
-/// `update` consumes what fits in the message buffer and returns the rest,
-/// so each fragment is fed until it is consumed.
-fn sha256(engines: &mut Engines, frags: &[&[u8]]) -> [u8; 32] {
-    let mut digest = engines.sha.start::<Sha256>();
+/// Compute SHA-256 over `frags` on the hardware engine
+fn sha256(sha: &mut Sha<'static>, frags: &[&[u8]]) -> [u8; 32] {
+    let mut digest = sha.start::<Sha256>();
     for frag in frags {
-        let mut rest: &[u8] = frag;
-        while !rest.is_empty() {
-            rest = never_fails(nb::block!(digest.update(rest)));
-        }
+        feed(&mut digest, frag);
     }
+    finished(&mut digest)
+}
+
+/// Feed all of `bytes` to `digest`, repeating `update` until the slice is empty
+fn feed(digest: &mut EngineSha<'_>, bytes: &[u8]) {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        rest = never_fails(nb::block!(digest.update(rest)));
+    }
+}
+
+fn finished(digest: &mut EngineSha<'_>) -> [u8; 32] {
     let mut out = [0u8; 32];
     never_fails(nb::block!(digest.finish(&mut out)));
     out
+}
+
+/// Streaming SHA-256 on the hardware engine.
+/// The digest context is saved after each update so other callers can use the SHA engine between updates.
+/// Requires [`install`] and a running `esp-rtos` scheduler because contention sleeps the calling thread.
+#[cfg(feature = "psram")]
+#[derive(Default)]
+pub struct Sha256Stream(Context<Sha256>);
+
+#[cfg(feature = "psram")]
+impl Sha256Stream {
+    /// # Panics
+    /// Before [`install`].
+    pub fn update(&mut self, bytes: &[u8]) {
+        let mut sha = SHA_ENGINE.wait();
+        let mut digest = ShaDigest::restore(&mut sha, &mut self.0);
+        feed(&mut digest, bytes);
+        never_fails(nb::block!(digest.save(&mut self.0)));
+        SHA_ENGINE.put(sha);
+    }
+
+    /// # Panics
+    /// Before [`install`].
+    #[must_use]
+    pub fn finish(mut self) -> [u8; 32] {
+        let mut sha = SHA_ENGINE.wait();
+        let out = finished(&mut ShaDigest::restore(&mut sha, &mut self.0));
+        SHA_ENGINE.put(sha);
+        out
+    }
 }
 
 /// AES-128-ECB in place, block by block.
 /// The engine transfers one block together with the key,
 /// so a long buffer repeats the key write for every block.
 /// The DMA work queue is async and cannot serve this synchronous interface.
-fn aes128_ecb(engines: &mut Engines, key: &[u8; 16], data: &mut [u8], dir: Direction) {
+fn aes128_ecb(aes: &mut Aes<'static>, key: &[u8; 16], data: &mut [u8], dir: Direction) {
     let (blocks, _rem) = data.as_chunks_mut::<16>();
     for block in blocks {
         match dir {
-            Direction::Encrypt => engines.aes.encrypt(block, *key),
-            Direction::Decrypt => engines.aes.decrypt(block, *key),
+            Direction::Encrypt => aes.encrypt(block, *key),
+            Direction::Decrypt => aes.decrypt(block, *key),
         }
     }
 }
 
-/// Fallback software implementation used when the hardware engines are busy
+/// Encrypt every block in place under `key` without chaining.
+/// Returns `false` without changing `blocks` while the AES engine is in use.
+#[must_use]
+pub fn aes128_encrypt(key: &[u8; 16], blocks: &mut [[u8; 16]]) -> bool {
+    AES_ENGINE
+        .with(|aes| {
+            for block in blocks {
+                aes.encrypt(block, *key);
+            }
+        })
+        .is_some()
+}
+
+/// Fallback software implementation used when a hardware engine is busy
 struct Sw;
 impl CryptoBackend for Sw {}
 
@@ -102,7 +203,7 @@ impl CryptoBackend for EspBackend {
     }
 
     fn sha256(&self, frags: &[&[u8]], out: &mut [u8; 32]) {
-        match with_engines(|engines| sha256(engines, frags)) {
+        match SHA_ENGINE.with(|sha| sha256(sha, frags)) {
             Some(digest) => *out = digest,
             None => Sw.sha256(frags, out),
         }
@@ -111,12 +212,13 @@ impl CryptoBackend for EspBackend {
     /// The SHA engine has no hardware HMAC mode, so HMAC is computed as two SHA-256 digests under
     /// a single engine claim using `mesh-core`'s HMAC construction.
     fn hmac_sha256(&self, key: &[u8], data: &[u8]) -> [u8; 32] {
-        with_engines(|engines| mesh_core::crypto::mac::hmac_sha256_with(|frags| sha256(engines, frags), key, data))
+        SHA_ENGINE
+            .with(|sha| mesh_core::crypto::mac::hmac_sha256_with(|frags| sha256(sha, frags), key, data))
             .unwrap_or_else(|| Sw.hmac_sha256(key, data))
     }
 
     fn aes128_ecb(&self, key: &[u8; 16], data: &mut [u8], dir: Direction) -> Result<(), ProtoError> {
-        match with_engines(|engines| aes128_ecb(engines, key, data, dir)) {
+        match AES_ENGINE.with(|aes| aes128_ecb(aes, key, data, dir)) {
             Some(()) => Ok(()),
             None => Sw.aes128_ecb(key, data, dir),
         }
@@ -125,13 +227,10 @@ impl CryptoBackend for EspBackend {
 
 static BACKEND: EspBackend = EspBackend;
 
-/// Take ownership of the accelerators and register the offload
+/// Claim the AES and SHA accelerators and register the crypto backend
 pub fn install(aes: AES<'static>, sha: SHA<'static>) {
-    let engines = Engines {
-        aes: Aes::new(aes),
-        sha: Sha::new(sha),
-    };
-    ENGINES.lock(|cell| cell.borrow_mut().replace(engines));
+    AES_ENGINE.put(Aes::new(aes));
+    SHA_ENGINE.put(Sha::new(sha));
     mesh_core::crypto::set_backend(&BACKEND);
     defmt::info!("hwcrypto: AES-128 and SHA-256 accelerated");
 }
