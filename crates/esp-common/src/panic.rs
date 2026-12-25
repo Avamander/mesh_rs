@@ -16,7 +16,10 @@ use core::fmt::Arguments;
 
 use firmware_common::panic_stash::PanicBuf;
 
-#[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash"))]
+#[cfg(any(
+    feature = "esp32",
+    all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash")
+))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     stash_and_reset(format_args!("{info}"))
@@ -39,10 +42,14 @@ fn defmt_panic() -> ! {
 /// so this halts rather than resetting the board out of reach.
 /// The call-chain PCs are stashed with the message, since `addr2line` turns them into the fault
 /// whether or not the board has a screen.
+/// The classic ESP32 does not retain a call chain, so only the message is stashed.
 ///
-/// Inlined into both handlers so the captured chain starts at the panic site rather than spending
+/// Inlined into the panic handlers so the captured chain starts at the panic site rather than spending
 /// stashed slots on this function.
-#[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash"))]
+#[cfg(any(
+    feature = "esp32",
+    all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash")
+))]
 #[inline(always)]
 fn stash_and_reset(args: Arguments<'_>) -> ! {
     // Mask interrupts until the reset, so no other thread or handler runs while the stash is written and no exception
@@ -54,23 +61,59 @@ fn stash_and_reset(args: Arguments<'_>) -> ! {
     // Report once.
     // The console logger panics through defmt when it is entered twice,
     // so a panic raised while this handler runs would recurse until the stack is exhausted.
-    // The stash is written above in both cases, so the second pass logs nothing and restarts the board.
+    // The second pass logs nothing and halts or restarts the board as the first pass would.
+    // Its own `looping` is always true, since the first pass wrote the stash.
     if IN_PANIC.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        halt_if_looping(LOOPING.load(core::sync::atomic::Ordering::Relaxed));
         crate::reset::full_system_reset()
     }
+    LOOPING.store(looping, core::sync::atomic::Ordering::Relaxed);
 
-    defmt::error!("panic: {}", defmt::Display2Format(&args));
+    // Stash the call chain before the first log, since a panic in the logger resets the board.
+    // A first message kept over this one keeps its chain too, so the stashed pair matches the first panic.
+    #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
     let (pcs, chain) = call_chain();
-    for &pc in pcs.iter().take(chain) {
-        defmt::error!("  {=u32:#x}", pc);
-    }
-    // A first message kept over this one keeps its chain too, so the stashed pair matches the first panic
+    #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
     if !looping {
         record_backtrace(pcs.get(..chain).unwrap_or(&[]));
     }
 
+    firmware_common::devlog::discard_open();
+    // Empty the queue first, since a full one drops the panic message
+    send_logs();
+    defmt::error!("panic: {}", defmt::Display2Format(&args));
+    #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
+    for &pc in pcs.iter().take(chain) {
+        defmt::error!("  {=u32:#x}", pc);
+    }
+    send_logs();
+
     halt_if_looping(looping);
     crate::reset::full_system_reset()
+}
+
+/// Send the queued logs over the console port, since the link task does not run again before the reset.
+/// Before a link has claimed the logs, the ESP32-S3 and ESP32-P4 send them over USB Serial/JTAG.
+#[cfg(any(
+    feature = "esp32",
+    all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash")
+))]
+fn send_logs() {
+    use firmware_common::devlog;
+
+    if crate::uart::sends_logs() {
+        crate::uart::reopen_blocking();
+        devlog::flush_blocking(crate::uart::write_blocking);
+        crate::uart::flush_blocking();
+    } else {
+        #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
+        {
+            devlog::flush_blocking(crate::usb::write_blocking);
+            crate::usb::flush_blocking();
+        }
+    }
+    // The reset discards the byte in the UART shift register and any USB packet still in the FIFO
+    esp_hal::delay::Delay::new().delay_millis(10);
 }
 
 /// Call-chain PCs of the panicking thread, innermost frame first, and how many slots are filled.
@@ -97,7 +140,11 @@ fn call_chain() -> ([u32; PC_CAP], usize) {
 }
 
 /// Mapped PSRAM window as an address range, if the stack pointer lies inside it
-#[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "psram", feature = "panic-stash"))]
+#[cfg(all(
+    any(feature = "esp32s3", feature = "esp32p4"),
+    feature = "psram",
+    feature = "panic-stash"
+))]
 #[inline(always)]
 fn psram_stack() -> Option<core::ops::Range<usize>> {
     #[cfg(feature = "esp32s3")]
@@ -140,7 +187,10 @@ fn walk_psram_stack(psram: core::ops::Range<usize>) -> ([u32; PC_CAP], usize) {
     let _spilled = esp_backtrace::Backtrace::capture();
 
     let valid = |fp: usize| {
-        fp.is_multiple_of(4) && [&psram, &DRAM].into_iter().any(|r| fp >= r.start + BASE_SAVE && fp <= r.end)
+        fp.is_multiple_of(4)
+            && [&psram, &DRAM]
+                .into_iter()
+                .any(|r| fp >= r.start + BASE_SAVE && fp <= r.end)
     };
     let mut pcs = [0u32; PC_CAP];
     let mut chain = 0;
@@ -223,19 +273,18 @@ fn walk_psram_stack(psram: core::ops::Range<usize>) -> ([u32; PC_CAP], usize) {
 }
 
 /// Raised on the way into the handler and never lowered, this boot being over either way
-#[cfg(all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash"))]
+#[cfg(any(
+    feature = "esp32",
+    all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash")
+))]
 static IN_PANIC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Stash the message and reboot, so the next boot's console reports it.
-/// The classic ESP32 retains no call chain, so only the message is stashed.
-#[cfg(feature = "esp32")]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    let looping = record(format_args!("{info}"));
-    defmt::error!("panic: {}", defmt::Display2Format(&info));
-    halt_if_looping(looping);
-    crate::reset::full_system_reset()
-}
+/// Whether the first panic of this boot found the previous message unreported
+#[cfg(any(
+    feature = "esp32",
+    all(any(feature = "esp32s3", feature = "esp32p4"), feature = "panic-stash")
+))]
+static LOOPING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The reset-surviving panic message stash.
 /// A `#[repr(transparent)]` newtype provides the `Persistable` implementation `ram(persistent)` needs,

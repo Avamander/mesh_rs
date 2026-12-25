@@ -5,9 +5,8 @@
 
 extern crate alloc;
 
-// Force rustc to link `esp-backtrace` and `esp-println` (an unused `use ... as _` import can be omitted)
+// Force rustc to link `esp-backtrace` (an unused `use ... as _` import can be omitted)
 const _: fn() -> esp_backtrace::Backtrace = esp_backtrace::Backtrace::capture;
-const _: esp_println::Printer = esp_println::Printer;
 
 pub mod extension;
 pub mod flash;

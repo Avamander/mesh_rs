@@ -885,12 +885,10 @@ name = "esp-println"
 version = "0.18.0"
 source = "git+https://github.com/esp-rs/esp-hal?rev=8a70d09fe0065d5387dac82e4fbe937e95e496e1#8a70d09fe0065d5387dac82e4fbe937e95e496e1"
 dependencies = [
- "defmt 1.2.0",
  "document-features",
  "esp-metadata-generated",
  "esp-sync",
  "log",
- "portable-atomic",
 ]
 
 [[package]]
@@ -1087,12 +1085,13 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "firmware-build"
-version = "0.9.5"
+version = "0.9.6"
 
 [[package]]
 name = "firmware-common"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
+ "critical-section",
  "defmt 1.2.0",
  "embassy-futures",
  "embassy-sync 0.8.0",
@@ -1425,7 +1424,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mesh-core"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "aes",
  "defmt 1.2.0",
@@ -1443,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-lora-params"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "embedded-hal-async",
  "lora-phy",
@@ -1451,14 +1450,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-qos"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "defmt 1.2.0",
 ]
 
 [[package]]
 name = "mesh-record-derive"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1467,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-rs-sha512"
-version = "0.9.5"
+version = "0.9.6"
 
 [[package]]
 name = "minicbor"
@@ -1955,7 +1954,6 @@ dependencies = [
  "esp-bootloader-esp-idf",
  "esp-common",
  "esp-hal",
- "esp-println",
  "esp-rtos",
  "esp-storage",
  "firmware-build",

@@ -8,17 +8,80 @@
 //! The first character wakes the chip and is lost, and subsequent characters are read normally.
 #![allow(unsafe_code)]
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use embassy_executor::Spawner;
 use embedded_io_async::{Read, Write};
 use esp_hal::Async;
 use esp_hal::gpio::interconnect::{PeripheralInput, PeripheralOutput};
 use esp_hal::gpio::{Event, Input, InputConfig, Pull};
 use esp_hal::peripherals::{UART0, UART1};
+use esp_hal::time::{Duration, Instant};
 use esp_hal::uart::{Config, Uart, UartRx, UartTx};
 use firmware_common::link::{Companion, IoLink, LinkCompanionSender, LinkIo, LinkReplyReceiver};
 
 /// The bridge, flasher and companion tool expect a fixed baud rate of 115200
 const BAUD: u32 = 115_200;
+
+/// Transmit FIFO fill level in bytes up to which the panic handler adds bytes, below the 128 bytes of every chip
+const FIFO_FILL: usize = 100;
+
+/// Longest wait of the panic handler for the transmit FIFO, which empties in 11 ms at [`BAUD`]
+const PANIC_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Set when the UART0 link claimed the logs
+static SENDS_LOGS: AtomicBool = AtomicBool::new(false);
+
+/// Whether logs are sent over UART0.
+/// Always `true` on the classic ESP32, which does not have a USB port.
+pub(crate) fn sends_logs() -> bool {
+    cfg!(feature = "esp32") || SENDS_LOGS.load(Ordering::Relaxed)
+}
+
+/// Set while the UART0 link is suspended
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// Reopen UART0 for the panic handler if its link is suspended.
+/// Suspension stops the UART0 clocks and disconnects U0TXD, so the FIFO is not sent.
+pub(crate) fn reopen_blocking() {
+    if !SUSPENDED.swap(false, Ordering::Acquire) {
+        return;
+    }
+    // SAFETY: `suspend` dropped both drivers, and no task runs after a panic
+    let (uart, tx) = unsafe { (UART0::steal(), U0Txd::steal()) };
+    if let Ok(uart) = Uart::new(uart, Config::default().with_baudrate(BAUD)) {
+        // Dropping the driver would stop the clocks again
+        core::mem::forget(uart.with_tx(tx));
+    }
+}
+
+/// Wait until the transmit FIFO has at most `level` bytes, returning false after a timeout
+fn wait_fifo(level: usize) -> bool {
+    let start = Instant::now();
+    while usize::from(UART0::regs().status().read().txfifo_cnt().bits()) > level {
+        if start.elapsed() > PANIC_TIMEOUT {
+            return false;
+        }
+    }
+    true
+}
+
+/// Write `bytes` from the panic handler, returning false when the FIFO does not empty
+pub(crate) fn write_blocking(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&byte| {
+        let free = wait_fifo(FIFO_FILL);
+        if free {
+            // SAFETY: the field takes any byte value
+            UART0::regs().fifo().write(|w| unsafe { w.rxfifo_rd_byte().bits(byte) });
+        }
+        free
+    })
+}
+
+/// Wait until the FIFO is empty, since the reset after a panic discards its bytes
+pub(crate) fn flush_blocking() -> bool {
+    wait_fifo(0)
+}
 
 /// The chip's U0RXD pad, routed to the driver and listened on by the RX wake once it has let go
 #[cfg(feature = "esp32")]
@@ -54,9 +117,20 @@ fn open_uart0(uart: UART0<'static>) -> (UartRx<'static, Async>, UartTx<'static, 
 /// RX wake uses the MCU U0RXD pad, which must match the board bridge wiring.
 pub struct Link {
     halves: Option<(UartRx<'static, Async>, UartTx<'static, Async>)>,
+    /// Whether this link claimed the logs
+    logs: bool,
 }
 
 impl Link {
+    fn new(uart: UART0<'static>) -> Link {
+        let logs = firmware_common::devlog::claim();
+        SENDS_LOGS.store(logs, Ordering::Relaxed);
+        Link {
+            halves: Some(open_uart0(uart)),
+            logs,
+        }
+    }
+
     /// Reopen UART0 after suspension
     fn open() -> (UartRx<'static, Async>, UartTx<'static, Async>) {
         // SAFETY: `suspend` dropped both drivers before resume, so UART0 has no live owner
@@ -79,6 +153,10 @@ impl LinkIo for Link {
         Write::flush(tx).await.map_err(|_| ())
     }
 
+    fn sends_logs(&self) -> bool {
+        self.logs
+    }
+
     /// Allow suspension because activity on the RX pin can wake the console
     fn may_suspend(&self) -> bool {
         true
@@ -87,9 +165,11 @@ impl LinkIo for Link {
     /// Drop the halves, releasing the `UartRx` and `UartTx` wake locks
     fn suspend(&mut self) {
         self.halves = None;
+        SUSPENDED.store(true, Ordering::Release);
     }
 
     fn resume(&mut self) {
+        SUSPENDED.store(false, Ordering::Release);
         self.halves = Some(Self::open());
     }
 
@@ -123,8 +203,7 @@ async fn console_companion_task(mut link: Link, inbound: LinkCompanionSender, ou
 /// Initialize and spawn the console immediately after `esp_rtos::start`, when spawning tasks
 /// becomes possible, so it can receive subsequent boot logs.
 pub fn spawn(spawner: Spawner, uart: UART0<'static>) {
-    let (rx, tx) = open_uart0(uart);
-    spawner.spawn(console_task(Link { halves: Some((rx, tx)) }).expect("companion link"));
+    spawner.spawn(console_task(Link::new(uart)).expect("companion link"));
     // Claim the log queue now, before the task's first poll, so logs emitted during the rest of
     // boot are queued instead of dropped.
     firmware_common::vendor::attach();
@@ -138,8 +217,7 @@ pub fn spawn_with_companion(
     inbound: LinkCompanionSender,
     outbound: LinkReplyReceiver,
 ) {
-    let (rx, tx) = open_uart0(uart);
-    spawner.spawn(console_companion_task(Link { halves: Some((rx, tx)) }, inbound, outbound).expect("companion link"));
+    spawner.spawn(console_companion_task(Link::new(uart), inbound, outbound).expect("companion link"));
     firmware_common::vendor::attach();
 }
 

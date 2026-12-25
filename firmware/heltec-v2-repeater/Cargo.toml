@@ -26,7 +26,7 @@ test = false
 [dependencies]
 mesh-core = { path = "../../crates/mesh-core", default-features = false, features = ["meshcore", "repeater"] }
 # The 256 KB internal store layout, and the `login` console line that sets the stored passwords
-firmware-common = { path = "../../crates/firmware-common", features = ["store-internal", "login", "repeater"] }
+firmware-common = { path = "../../crates/firmware-common", features = ["defmt-serial", "store-internal", "login", "repeater"] }
 esp-common = { path = "../../crates/esp-common", features = ["esp32"] }
 
 esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt", "esp32", "unstable"] }
@@ -48,7 +48,6 @@ esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe006
     "defmt",
     "esp32",
 ] }
-esp-println = { git = "https://github.com/esp-rs/esp-hal", rev = "8a70d09fe0065d5387dac82e4fbe937e95e496e1", features = ["defmt-espflash", "esp32"] }
 
 critical-section = "1.2.0"
 static_cell = "2.1.1"

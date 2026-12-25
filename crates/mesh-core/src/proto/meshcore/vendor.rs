@@ -67,6 +67,9 @@ pub const SUB_SCR_CHUNK: u8 = 0x05;
 pub const SUB_SCR_END: u8 = 0x06;
 /// Node -> app: screen capture failed (`reason(1)`)
 pub const SUB_SCR_FAILED: u8 = 0x1D;
+/// Node -> app: encoded `defmt` log bytes. `check(2 LE) | bytes`.
+/// A log can continue in the next frame, so a receiver joins the bytes of consecutive frames.
+pub const SUB_DEFMT: u8 = 0x1E;
 
 /// App -> node: read the public-channel discovery settings, producing a report
 pub const SUB_DISCOVERY_GET: u8 = 0x15;
@@ -96,6 +99,12 @@ pub const SCR_BEGIN_LEN: usize = 13;
 
 /// Opcode, subcommand, sequence
 pub const PUSH_HEADER_LEN: usize = 3;
+
+/// Opcode, subcommand and check ahead of the bytes of a [`SUB_DEFMT`] frame
+pub const DEFMT_HEAD_LEN: usize = 4;
+
+/// Log bytes in one [`SUB_DEFMT`] frame
+pub const DEFMT_CHUNK: usize = super::companion::MAX_FRAME_SIZE - DEFMT_HEAD_LEN;
 
 /// Longest card path a file command names
 pub const FILE_PATH_MAX: usize = 64;
@@ -345,6 +354,8 @@ const HIST_CHANNEL: u8 = 1;
 pub enum VendorFrame<'a> {
     ConsoleLine(&'a [u8]),
     Log(&'a [u8]),
+    /// Encoded `defmt` log bytes that match their check
+    Defmt(&'a [u8]),
     /// `seq` wraps at 256, so a gap is a drop by the node, not receiver silence
     Gnss {
         from_receiver: bool,
@@ -441,6 +452,14 @@ pub fn decode(inbound: bool, body: &[u8]) -> Result<VendorFrame<'_>, ProtoError>
     Ok(match (inbound, sub) {
         (true, SUB_CONSOLE_LINE) => VendorFrame::ConsoleLine(r.rest()),
         (false, SUB_LOG | SUB_NOTICE) => VendorFrame::Log(r.rest()),
+        (false, SUB_DEFMT) => {
+            let check = r.u16_le()?;
+            let bytes = r.rest();
+            if check != defmt_check(bytes) {
+                return Err(ProtoError::Other("log bytes do not match their check"));
+            }
+            VendorFrame::Defmt(bytes)
+        }
         (false, SUB_GNSS_RX | SUB_GNSS_TX) => VendorFrame::Gnss {
             from_receiver: sub == SUB_GNSS_RX,
             seq: r.u8()?,
@@ -543,6 +562,21 @@ pub fn encode_log(line: &[u8]) -> Vec<u8> {
     out.push(SUB_LOG);
     out.extend_from_slice(line);
     out
+}
+
+/// Low 16 bits of the CRC-32 of `bytes`.
+/// It detects a frame cut short by a reset, whose missing bytes are read from the ROM banner that follows.
+fn defmt_check(bytes: &[u8]) -> u16 {
+    let mut crc = Crc32::new();
+    crc.write(bytes);
+    crc.finish() as u16
+}
+
+/// `PUSH_CODE_VENDOR | SUB_DEFMT | check(2 LE)`, the start of a frame whose remaining payload is `bytes`
+#[must_use]
+pub fn defmt_head(bytes: &[u8]) -> [u8; DEFMT_HEAD_LEN] {
+    let [lo, hi] = defmt_check(bytes).to_le_bytes();
+    [PUSH_CODE_VENDOR, SUB_DEFMT, lo, hi]
 }
 
 /// `PUSH_CODE_VENDOR | sub | line`, built into a frame in place so a log or notice never allocates.

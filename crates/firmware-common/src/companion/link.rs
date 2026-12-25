@@ -60,6 +60,24 @@ pub trait LinkIo {
     /// `Err` is dropped, because a reply nobody is reading does not justify stalling the pump.
     async fn write_all(&mut self, bytes: &[u8]) -> Result<(), ()>;
 
+    /// Whether this link sends the logs, which one link of a board does
+    fn sends_logs(&self) -> bool {
+        true
+    }
+
+    /// Finish the previous log frame, returning whether the port accepts another one.
+    /// [`pump`] takes log bytes from the queue only after `log_ready` returns `true`.
+    /// A transport whose writes wait for a host limits that wait here, since logs are sent without a request.
+    async fn log_ready(&mut self) -> bool {
+        true
+    }
+
+    /// Write one log frame after [`log_ready`](Self::log_ready) returned `true`, using the same wait limit.
+    /// After `Err`, the pump does not send another log until the next one is queued.
+    async fn write_log(&mut self, frame: &[u8]) -> Result<(), ()> {
+        self.write_all(frame).await
+    }
+
     /// Wait until a host is attached again.
     /// Returns at once by default for an always-open pipe (a UART has no notion of a peer).
     async fn reopen(&mut self) {}
@@ -87,6 +105,7 @@ pub trait LinkIo {
 /// A [`LinkIo`] over a byte pipe whose halves implement `embedded-io-async`, so a family crate
 /// passes in its split UART or USB device and this crate refers to no HAL type.
 /// A write flushes, so a reply does not wait in the transmit FIFO.
+/// Does not send logs, since `IoLink` serves a link beside the console.
 #[cfg(feature = "link-io")]
 pub struct IoLink<R, W> {
     rx: R,
@@ -118,6 +137,10 @@ where
     async fn write_all(&mut self, bytes: &[u8]) -> Result<(), ()> {
         self.tx.write_all(bytes).await.map_err(|_| ())?;
         self.tx.flush().await.map_err(|_| ())
+    }
+
+    fn sends_logs(&self) -> bool {
+        false
     }
 }
 
@@ -177,6 +200,15 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
                 None => core::future::pending::<Frame>().await,
             }
         };
+        // Resolves when a log is queued, on the link that sends them
+        let sends_logs = io.sends_logs();
+        let log = async {
+            if sends_logs {
+                crate::devlog::wait().await;
+            } else {
+                core::future::pending::<()>().await;
+            }
+        };
         // Read before the read borrows the transport: whether it can shed its driver right now
         let can_suspend = io.may_suspend();
         let inbound = select4(
@@ -192,7 +224,7 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
         // A USB off request wakes the loop so the check above runs.
         if can_suspend {
             let pending = crate::usb_data::wait_pending();
-            match select4(inbound, crate::devlog::wait(), gate.wait_may_sleep(), pending).await {
+            match select4(inbound, log, gate.wait_may_sleep(), pending).await {
                 Either4::First(got) => {
                     if serve_inbound(io, companion, &mut deframer, &buf, got).await {
                         break;
@@ -203,7 +235,7 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
                 Either4::Fourth(()) => {}
             }
         } else {
-            match select3(inbound, crate::devlog::wait(), crate::usb_data::wait_pending()).await {
+            match select3(inbound, log, crate::usb_data::wait_pending()).await {
                 Either3::First(got) => {
                     if serve_inbound(io, companion, &mut deframer, &buf, got).await {
                         break;
@@ -337,16 +369,13 @@ async fn drain<I: LinkIo>(io: &mut I) {
     }
 }
 
-/// Empty the defmt ring onto the wire as raw bytes, already `0xFF 0x00`-marked and rzCOBS-encoded
-/// so the host can separate them from companion frames. A no-op where the ring is always empty.
+/// Send the queued logs, each frame in one write.
+/// Nothing is queued on a board without the serial logger.
 async fn drain_devlog<I: LinkIo>(io: &mut I) {
-    let mut buf = [0u8; 96];
-    loop {
-        let n = crate::devlog::drain(&mut buf);
-        if n == 0 {
-            break;
-        }
-        if io.write_all(&buf[..n]).await.is_err() {
+    let mut frame = [0u8; crate::devlog::FRAME_LEN];
+    while io.log_ready().await {
+        let len = crate::devlog::next_frame(&mut frame);
+        if len == 0 || io.write_log(&frame[..len]).await.is_err() {
             break;
         }
     }

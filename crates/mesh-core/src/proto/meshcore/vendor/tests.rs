@@ -158,6 +158,16 @@ fn frames_round_trip() {
         assert_eq!(decode(inbound, body(&frame)).unwrap(), want);
     }
 
+    // Log bytes that do not match their check are rejected
+    let mut log = defmt_head(b"\xff\x00\x01\x00").to_vec();
+    log.extend_from_slice(b"\xff\x00\x01\x00");
+    assert_eq!(
+        decode(false, body(&log)).unwrap(),
+        VendorFrame::Defmt(b"\xff\x00\x01\x00")
+    );
+    log[6] = b'E';
+    assert!(decode(false, body(&log)).is_err());
+
     // A history request naming neither a DM nor a channel is rejected
     assert!(decode(true, &[SUB_HIST_REQ, 0x7F, 0, 0]).is_err());
 }
