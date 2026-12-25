@@ -195,7 +195,7 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
             match select4(inbound, crate::devlog::wait(), gate.wait_may_sleep(), pending).await {
                 Either4::First(got) => {
                     if serve_inbound(io, companion, &mut deframer, &buf, got).await {
-                        return DfuRequested;
+                        break;
                     }
                 }
                 Either4::Second(()) => drain_devlog(io).await,
@@ -206,7 +206,7 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
             match select3(inbound, crate::devlog::wait(), crate::usb_data::wait_pending()).await {
                 Either3::First(got) => {
                     if serve_inbound(io, companion, &mut deframer, &buf, got).await {
-                        return DfuRequested;
+                        break;
                     }
                 }
                 Either3::Second(()) => drain_devlog(io).await,
@@ -214,6 +214,9 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
             }
         }
     }
+    // The caller resets the board, so write the settings and records still queued
+    crate::flash_store::drain_writes(crate::flash_store::DRAIN_TIMEOUT).await;
+    DfuRequested
 }
 
 /// Handle an inbound link event.

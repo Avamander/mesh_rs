@@ -5,6 +5,7 @@ extern crate std;
 use super::*;
 use core::num::NonZeroU32;
 use mesh_core::proto::meshcore::vendor::encode_console_line;
+use mesh_core::tz::{TzRule, TzSource};
 
 /// Both dispatch cases log into the one push queue, so they take turns rather than racing
 static PUSH_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -37,6 +38,33 @@ fn dispatch_outcomes() {
     );
     assert_eq!(handle(&encode_console_line(b"power-sleep-after 120")), Outcome::Done);
     assert_eq!(crate::power::sleep_listen_secs(), NonZeroU32::new(120));
+
+    // `set tz.offset` replaces the unset state or a fixed offset, and is rejected over a daylight-saving rule or a
+    // rule from the network.
+    let tz_state = |rule: TzRule, source: TzSource, follow_network: bool| crate::tz::TzState {
+        rule,
+        source,
+        follow_network,
+    };
+    let summer_time = TzRule::parse(b"EET-2EEST,M3.5.0/3,M10.5.0/4").unwrap();
+    let written = tz_state(TzRule::fixed(7200), TzSource::Manual, false);
+    // (stored state, whether the write is applied)
+    let cases = [
+        (crate::tz::TzState::DEFAULT, true),
+        (tz_state(TzRule::fixed(3600), TzSource::Manual, false), true),
+        (tz_state(summer_time, TzSource::Manual, false), false),
+        (tz_state(TzRule::fixed(3600), TzSource::Network, true), false),
+    ];
+    for (stored, applied) in cases {
+        crate::tz::seed(stored);
+        assert_eq!(handle(&encode_console_line(b"set tz.offset 2")), Outcome::Done);
+        assert_eq!(
+            crate::tz::state(),
+            if applied { written } else { stored },
+            "over {stored:?}"
+        );
+    }
+    crate::tz::seed(crate::tz::TzState::DEFAULT);
 }
 
 /// Everything that touches the one push queue shares this test rather than racing a sibling
@@ -56,10 +84,10 @@ fn push_and_capture() {
     // The config report brackets its lines, so its header line shows it parsed and ran (an
     // unrecognised line emits nothing).
     assert_eq!(handle(&encode_console_line(b"config")), Outcome::Done);
-    let header = drain().expect("config emits its header");
-    assert_eq!(header[0], codec::PUSH_CODE_VENDOR);
-    assert_eq!(header[1], codec::SUB_LOG);
-    assert_eq!(&header[2..], b"config begin".as_slice());
+    // The console part is collected for the engine loop, which sends the whole report
+    assert!(drain().is_none());
+    let collected = embassy_futures::block_on(super::wait_config_report());
+    assert_eq!(collected.lines().next(), Some("config begin"));
 
     // The frame CLI collects the same console report into one reply instead of pushing it to the
     // link.

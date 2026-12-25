@@ -45,8 +45,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         out: &mut Vec<Action<Event>>,
     ) -> String {
         let command = self.parse_admin(line);
-        let is_value =
-            line.starts_with("get ") && matches!(command, cli::AdminCommand::Get(_) | cli::AdminCommand::UnknownSetting);
+        let is_value = line.starts_with("get ")
+            && matches!(command, cli::AdminCommand::Get(_) | cli::AdminCommand::UnknownSetting);
         let board_reply = match command {
             cli::AdminCommand::UnknownSetting => self.cfg.board_settings.and_then(|handler| handler(line)),
             _ => None,
@@ -245,7 +245,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             cli::AdminCommand::SetClock(secs) => self.admin_set_clock(secs, false, out),
             // A local command has no message timestamp to adopt
-            cli::AdminCommand::SyncClock if sender_ts == 0 && self.cfg.clock_settable => String::from(CLOCK_NO_TIMESTAMP),
+            cli::AdminCommand::SyncClock if sender_ts == 0 && self.cfg.clock_settable => {
+                String::from(CLOCK_NO_TIMESTAMP)
+            }
             cli::AdminCommand::SyncClock => self.admin_set_clock(sender_ts, true, out),
             cli::AdminCommand::GetClock => {
                 let (year, month, day, hour, minute, _) = crate::civil::utc_fields_from_unix(i64::from(self.unix_time));
@@ -295,8 +297,16 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 String::from("OK")
             }
             cli::AdminCommand::PowerOff => {
+                if !self.cfg.power_off_served.is_some_and(|served| served()) {
+                    return String::from("Error: this node cannot power off");
+                }
                 out.push(Action::Deliver(Event::PowerOff));
-                String::from("OK")
+                // Stock firmware does not reply before power-off, so return an empty string on the local link
+                if sender_ts == 0 {
+                    String::new()
+                } else {
+                    String::from("OK")
+                }
             }
             // Read back the board's power supply state, falling back to the self-telemetry battery
             // voltage (with sense lines reported as `n/a`).
@@ -374,6 +384,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 String::from("OK")
             }
             cli::AdminCommand::RegionGet(name) => self.region_get(&name),
+            cli::AdminCommand::RegionTree => self.region_tree(),
             cli::AdminCommand::RegionList { denied } => self.region_list(denied),
             // Stock's creating verb, which also sets an existing entry serving, so a replayed
             // `put` then `denyf` pair restores a known-but-held region in either order of history.
@@ -480,6 +491,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             },
             cli::AdminCommand::SetLat(lat) => self.set_advert_coord(Some(lat), None, out),
             cli::AdminCommand::SetLon(lon) => self.set_advert_coord(None, Some(lon), out),
+            cli::AdminCommand::SetTelemetryMode { class, mode } => {
+                let modes = self.cfg.telemetry_modes.with_mode(class, mode);
+                self.apply_announced(NodeSetting::TelemetryModes(modes), out)
+            }
             cli::AdminCommand::GpsSetLoc => match self.cfg.sensed_location {
                 Some((lat, lon)) => self.set_advert_coord(Some(lat), Some(lon), out),
                 None => String::from("Error: no GPS fix"),
@@ -632,6 +647,46 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if s.is_empty() { String::from("-none-") } else { s }
     }
 
+    /// Format the region table for `region` using upstream's `exportTo` text format, one line per region.
+    /// The wildcard `*` is listed first, followed by each configured region indented by one space.
+    /// `^` marks the home region and a trailing ` F` marks a region with flood forwarding enabled.
+    /// Output is truncated to 159 bytes to match upstream's reply limit, which can omit the final newline.
+    fn region_tree(&self) -> String {
+        const BUDGET: usize = 159;
+        fn push_line(s: &mut String, indent: &str, name: &str, home: bool, flood: bool) {
+            s.push_str(indent);
+            s.push_str(name);
+            if home {
+                s.push('^');
+            }
+            if flood {
+                s.push_str(" F");
+            }
+            s.push('\n');
+        }
+        let regions = &self.cfg.regions;
+        // A home key that is not in the table reads as unset, which is the wildcard
+        let home = self.cfg.home_region.filter(|key| regions.iter().any(|r| r.key == *key));
+        let mut s = String::new();
+        push_line(
+            &mut s,
+            "",
+            "*",
+            home.is_none(),
+            self.identity.forward.flood_max_unscoped > 0,
+        );
+        for r in regions {
+            if s.len() >= BUDGET {
+                break;
+            }
+            let name = core::str::from_utf8(&r.name).unwrap_or("");
+            push_line(&mut s, " ", name, home == Some(r.key), !r.deny_flood);
+        }
+        let cut = (0..=BUDGET.min(s.len())).rev().find(|&at| s.is_char_boundary(at));
+        s.truncate(cut.unwrap_or(0));
+        s
+    }
+
     /// [`Command::SetDefaultScope`]'s handler, shared with the admin CLI's `region default <name>`: set (or clear) the
     /// default flood scope, upserting the named region into the table first when `key` traces back to it, never
     /// touching an existing entry's serving flag.
@@ -712,10 +767,14 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             // A key set but unnamed by the table (its entry evicted) reads back as
             // `<unnamed>`, still scoped but unspellable, like a scope keyed from a private region.
-            GetKey::DefaultScope => match self.cfg.origin_scope {
-                None => String::from("<null>"),
-                Some(_) => self.default_scope_name().unwrap_or_else(|| String::from("<unnamed>")),
-            },
+            // Matches the exact phrase returned by upstream's `region default`, which the companion app parses.
+            GetKey::DefaultScope => {
+                let name = match self.cfg.origin_scope {
+                    None => String::from("<null>"),
+                    Some(_) => self.default_scope_name().unwrap_or_else(|| String::from("<unnamed>")),
+                };
+                alloc::format!("default scope is {name}")
+            }
             // A home key the table does not name has no function, so it reads as unset
             GetKey::HomeRegion => self.home_region_name().unwrap_or_else(|| String::from("*")),
             // Every parameter with a protocol default reads through the formatter the
@@ -769,7 +828,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             login::PasswordKind::ReadOnly => passwords.ro = stored,
         }
         self.cfg.login.set_passwords(passwords.clone());
-        out.push(Action::Deliver(Event::LoginPasswordsChanged(alloc::boxed::Box::new(passwords))));
+        out.push(Action::Deliver(Event::LoginPasswordsChanged(alloc::boxed::Box::new(
+            passwords,
+        ))));
         let hold = if self.cfg.login_stored {
             ""
         } else {
@@ -910,6 +971,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         ("advert.interval", cli::GetKey::LocalAdvertInterval),
         ("flood.advert.interval", cli::GetKey::SelfAdvertInterval),
         ("advert.loc", cli::GetKey::AdvertLocPolicy),
+        ("telemetry.base", cli::GetKey::TelemetryMode(TelemetryClass::Base)),
+        ("telemetry.loc", cli::GetKey::TelemetryMode(TelemetryClass::Location)),
+        ("telemetry.env", cli::GetKey::TelemetryMode(TelemetryClass::Environment)),
         ("clock.tower", cli::GetKey::ClockTower),
         ("clock.tower.interval", cli::GetKey::ClockTowerInterval),
         ("allow.read.only", cli::GetKey::AllowReadOnly),
@@ -965,6 +1029,11 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 AdvertLocPolicy::Share => "share",
                 AdvertLocPolicy::Prefs => "prefs",
                 AdvertLocPolicy::Unknown(_) => return None,
+            }),
+            GetKey::TelemetryMode(class) => String::from(match cfg.telemetry_modes.mode(class) {
+                TelemetryMode::Deny => "never",
+                TelemetryMode::AllowFlags => "device",
+                TelemetryMode::AllowAll => "always",
             }),
             _ => return None,
         })
@@ -1188,7 +1257,11 @@ fn format_gnss_status(status: &crate::GnssReadback) -> String {
         "inactive"
     };
     match status.fix_age_ms {
-        Some(ms) => alloc::format!("on, {activity}, {} sats {} ago, {mode}", u32::from(status.fix_sats), dur_ms(ms)),
+        Some(ms) => alloc::format!(
+            "on, {activity}, {} sats {} ago, {mode}",
+            u32::from(status.fix_sats),
+            dur_ms(ms)
+        ),
         None => alloc::format!("on, {activity}, no fix, {mode}"),
     }
 }

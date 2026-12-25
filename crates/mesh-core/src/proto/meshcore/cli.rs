@@ -9,11 +9,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::NodeSetting;
-use super::config::{AdvertLocPolicy, LbtMode};
+use super::config::{AdvertLocPolicy, LbtMode, TelemetryClass, TelemetryMode};
 #[cfg(feature = "repeater")]
 use super::routing::LoopDetect;
 use super::transport::is_hashtag_channel_name;
-use crate::text::{parse_u32, parse_u8};
+use crate::text::{parse_u8, parse_u32};
 
 /// A parsed admin command, `Unknown` for unrecognized or malformed input
 #[derive(Debug, PartialEq, Eq)]
@@ -93,6 +93,8 @@ pub enum AdminCommand {
     RegionRemove(Vec<u8>),
     /// Report one region by name (`region get <name>`): its name and whether it serves flood
     RegionGet(Vec<u8>),
+    /// Report the whole region table in upstream's export format (`region`)
+    RegionTree,
     /// List the region names that serve flood or that are denied (`region list allowed|denied`)
     RegionList {
         denied: bool,
@@ -131,6 +133,12 @@ pub enum AdminCommand {
     SetLat(i32),
     /// Set the advertised longitude (`set lon <deg>`) in 1e-6 degrees, keeping the current latitude
     SetLon(i32),
+    /// Set the telemetry mode of one class on a chat node (`set telemetry.base`, `set telemetry.loc`,
+    /// `set telemetry.env`), keeping the modes of the other two classes.
+    SetTelemetryMode {
+        class: TelemetryClass,
+        mode: TelemetryMode,
+    },
     /// Copy the last sensed GPS fix into the advertised location (`gps setloc`)
     GpsSetLoc,
     /// Report whether the receiver is on and running and how old its last fix is (bare `gps`)
@@ -179,6 +187,8 @@ pub const UNKNOWN_COMMAND: &str = "Unknown command";
 pub const UNKNOWN_SETTING: &str = "Error: unknown setting";
 /// The reply to a recognized command this node has no capability for
 pub const UNSUPPORTED: &str = "Error: unsupported";
+/// Reply to a console command requiring hardware or a feature absent on the current board
+pub const BOARD_UNSUPPORTED: &str = "Error: not supported on this board";
 /// The reply to a value no [`Expect`] form describes
 pub const INVALID_VALUE: &str = "Error: invalid value";
 /// The `ota coded` reply on a board without the Nordic Secure bootloader
@@ -197,6 +207,41 @@ pub fn unrecognized(line: &str) -> &'static str {
         "set" | "get" => UNKNOWN_SETTING,
         _ => UNKNOWN_COMMAND,
     }
+}
+
+/// Format a frame CLI reply (`CMD_RUN_CLI_COMMAND`) to match upstream's CLI output.
+/// A value read with `get <key>` is formatted as `> <value>`, and an unknown or unsupported key as `??: <key>`.
+/// Returns `None` for an accepted `poweroff`, which produces an empty reply and suppresses the response frame.
+/// Every other reply is returned as given.
+#[must_use]
+pub fn frame_cli_reply(line: &str, reply: Vec<u8>) -> Option<Vec<u8>> {
+    let command = parse(line);
+    if reply.is_empty() && matches!(command, AdminCommand::PowerOff) {
+        return None;
+    }
+    let Some(key) = line.trim_ascii().strip_prefix("get ") else {
+        return Some(reply);
+    };
+    if !matches!(
+        command,
+        AdminCommand::Get(_) | AdminCommand::UnknownSetting | AdminCommand::Unsupported
+    ) {
+        return Some(reply);
+    }
+    let no_value = [UNKNOWN_SETTING, UNSUPPORTED, BOARD_UNSUPPORTED]
+        .iter()
+        .any(|text| reply == text.as_bytes());
+    let (lead, body) = if no_value {
+        ("??: ", key.trim_ascii().as_bytes())
+    } else if reply.starts_with(b"Error") {
+        return Some(reply);
+    } else {
+        ("> ", reply.as_slice())
+    };
+    let mut out = Vec::with_capacity(lead.len() + body.len());
+    out.extend_from_slice(lead.as_bytes());
+    out.extend_from_slice(body);
+    Some(out)
 }
 
 /// The values a recognized key accepts, written into its rejection at reply time
@@ -400,6 +445,8 @@ const RADIO_FORM: Expect = Expect::Form("freq,bw,sf,cr");
 #[cfg(feature = "repeater")]
 const LOOP_DETECT_WORDS: &[&str] = &["off", "minimal", "moderate", "strict"];
 const ADVERT_LOC_WORDS: &[&str] = &["none", "share", "prefs"];
+/// CLI names for telemetry modes in `TELEM_MODE_*` order: deny all, allow contacts with the permission bit, allow all
+const TELEMETRY_MODE_WORDS: &[&str] = &["never", "device", "always"];
 const LBT_WORDS: &[&str] = &["none", "cad", "rssi"];
 
 /// Text stats report requested by a `stats-*` command
@@ -478,6 +525,9 @@ pub enum GetKey {
     /// The advertised-location sharing policy as `none`/`share`/`prefs` (`get advert.loc`, and
     /// the compatibility spelling `gps advert`).
     AdvertLocPolicy,
+    /// The telemetry mode of one class as `never`/`device`/`always` (`get telemetry.base`, `get telemetry.loc`,
+    /// `get telemetry.env`).
+    TelemetryMode(TelemetryClass),
     /// Radio centre frequency in MHz (`get freq`)
     Freq,
     /// Radio modulation as `freq-MHz,bw-kHz,sf,cr` (`get radio`)
@@ -667,6 +717,13 @@ fn parse_set(param: &str, value: &str) -> AdminCommand {
     if param == "owner.info" {
         return AdminCommand::Set(NodeSetting::OwnerInfo(value.as_bytes().to_vec()));
     }
+    // The three telemetry modes are stored as one byte, so each key sets its class and keeps the other two
+    if let Some((key, class)) = telemetry_class(param) {
+        return parse_telemetry_mode(value).map_or(
+            AdminCommand::Invalid(Invalid::new(key, Expect::OneOf(TELEMETRY_MODE_WORDS))),
+            |mode| AdminCommand::SetTelemetryMode { class, mode },
+        );
+    }
     // freq MHz, bandwidth kHz, SF and CR, retuning the live RadioParams
     if param == "radio" {
         return match parse_radio_params(value) {
@@ -760,13 +817,13 @@ fn parse_set(param: &str, value: &str) -> AdminCommand {
             "advert.interval",
             ADVERT_INTERVAL,
             zero_or_in(value, ADVERT_INTERVAL)
-                .map(|mins| NodeSetting::LocalAdvertInterval(mins.map(|m| m * 60 * 1000))),
+                .map(|mins| NodeSetting::LocalAdvertInterval(mins.map(|m| u64::from(m) * 60 * 1000))),
         ),
         "flood.advert.interval" => (
             "flood.advert.interval",
             FLOOD_ADVERT_INTERVAL,
             zero_or_in(value, FLOOD_ADVERT_INTERVAL)
-                .map(|hours| NodeSetting::SelfAdvertInterval(hours.map(|h| h * 60 * 60 * 1000))),
+                .map(|hours| NodeSetting::SelfAdvertInterval(hours.map(|h| u64::from(h) * 60 * 60 * 1000))),
         ),
         // Radio TX power limits are validated when applied
         "tx" => ("tx", TX, value.parse::<i8>().ok().map(NodeSetting::TxPower)),
@@ -778,7 +835,8 @@ fn parse_set(param: &str, value: &str) -> AdminCommand {
         "clock.tower.interval" => (
             "clock.tower.interval",
             CLOCK_TOWER_INTERVAL,
-            parse_u32(value).filter(|&secs| secs >= super::config::CLOCK_TOWER_INTERVAL_MIN_SECS)
+            parse_u32(value)
+                .filter(|&secs| secs >= super::config::CLOCK_TOWER_INTERVAL_MIN_SECS)
                 .map(NodeSetting::ClockTowerInterval),
         ),
         _ => return AdminCommand::UnknownSetting,
@@ -792,16 +850,16 @@ fn parse_u8_in(value: &str, expect: Expect) -> Option<u8> {
 }
 
 /// Zero as `None`, or a decimal within the bounds of an [`Expect::ZeroOrRange`]
-fn zero_or_in(value: &str, expect: Expect) -> Option<Option<u64>> {
+fn zero_or_in(value: &str, expect: Expect) -> Option<Option<u32>> {
     let Expect::ZeroOrRange { lo, hi, unit } = expect else {
         return None;
     };
-    let n = value.parse::<u64>().ok()?;
+    let n = parse_u32(value)?;
     if n == 0 {
         return Some(None);
     }
     Expect::Range { lo, hi, unit }
-        .contains(i64::try_from(n).ok()?, 1)
+        .contains(i64::from(n), 1)
         .then_some(Some(n))
 }
 
@@ -966,7 +1024,9 @@ fn parse_cad(param: &str, value: &str) -> Option<AdminCommand> {
             "off" => AdminCommand::CadTune(CadTune::ProbeOff),
             "auto" => AdminCommand::CadTune(CadTune::ProbeAuto),
             secs => match parse_u32(secs) {
-                Some(secs) if CAD_PROBE.contains(i64::from(secs), 1) => AdminCommand::CadTune(CadTune::ProbeEvery(secs)),
+                Some(secs) if CAD_PROBE.contains(i64::from(secs), 1) => {
+                    AdminCommand::CadTune(CadTune::ProbeEvery(secs))
+                }
                 _ => AdminCommand::Invalid(Invalid::new("cad.probe", CAD_PROBE)),
             },
         },
@@ -1025,7 +1085,10 @@ fn parse_get(param: &str) -> AdminCommand {
         "int.thresh" => GetKey::IntThresh,
         "cad" => GetKey::Cad,
         _ if is_unsupported_radio_word(param) => return AdminCommand::Unsupported,
-        _ => return AdminCommand::UnknownSetting,
+        _ => match telemetry_class(param) {
+            Some((_, class)) => GetKey::TelemetryMode(class),
+            None => return AdminCommand::UnknownSetting,
+        },
     };
     AdminCommand::Get(key)
 }
@@ -1103,6 +1166,25 @@ fn parse_advert_loc(value: &str) -> Option<AdvertLocPolicy> {
     })
 }
 
+/// Map a `telemetry.*` setting name to its canonical key and [`TelemetryClass`]
+fn telemetry_class(param: &str) -> Option<(&'static str, TelemetryClass)> {
+    Some(match param {
+        "telemetry.base" => ("telemetry.base", TelemetryClass::Base),
+        "telemetry.loc" => ("telemetry.loc", TelemetryClass::Location),
+        "telemetry.env" => ("telemetry.env", TelemetryClass::Environment),
+        _ => return None,
+    })
+}
+
+/// Parse a CLI mode word from [`TELEMETRY_MODE_WORDS`] into a [`TelemetryMode`]
+fn parse_telemetry_mode(value: &str) -> Option<TelemetryMode> {
+    word_index(TELEMETRY_MODE_WORDS, value).and_then(|i| {
+        [TelemetryMode::Deny, TelemetryMode::AllowFlags, TelemetryMode::AllowAll]
+            .get(i)
+            .copied()
+    })
+}
+
 /// Reply to a public key or key prefix that is not hex of the required command length
 const BAD_PUBKEY: &str = "Error: bad pubkey";
 
@@ -1127,6 +1209,9 @@ fn parse_setperm(rest: &str) -> AdminCommand {
 fn parse_region(rest: &str) -> AdminCommand {
     let (sub, name) = split_first(rest);
     let name = name.trim_ascii();
+    if sub.is_empty() {
+        return AdminCommand::RegionTree;
+    }
     if sub == "default" {
         return match name {
             "" => AdminCommand::Get(GetKey::DefaultScope),

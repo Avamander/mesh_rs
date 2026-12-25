@@ -499,14 +499,8 @@ fn prv_key_line(line: &[u8]) -> Option<ConsoleCommand> {
 
 /// Exactly 128 hex digits, either case, as the 64 bytes they spell
 fn expanded_key_hex(hex: &[u8]) -> Option<[u8; 64]> {
-    if hex.len() != 128 {
-        return None;
-    }
     let mut key = [0u8; 64];
-    for (byte, pair) in key.iter_mut().zip(hex.as_chunks::<2>().0) {
-        let nibble = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-        *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
-    }
+    mesh_core::hex::decode_into(hex, &mut key)?;
     Some(key)
 }
 
@@ -782,7 +776,11 @@ mod tests {
         ];
         // Without the TCP companion no companion line is a property
         #[cfg(not(feature = "tcp-companion"))]
-        not_properties.extend([&b"set wifi.companion on"[..], b"get wifi.companion", b"get wifi.companion.allow"]);
+        not_properties.extend([
+            &b"set wifi.companion on"[..],
+            b"get wifi.companion",
+            b"get wifi.companion.allow",
+        ]);
         for line in not_properties {
             assert!(!matches!(
                 ConsoleCommand::parse(line),

@@ -226,7 +226,7 @@ pub fn console_only() -> bool {
 }
 
 /// Reply to a console command that this board has no hardware or task for
-pub const UNSUPPORTED: &str = "Error: not supported on this board";
+pub const UNSUPPORTED: &str = cli::BOARD_UNSUPPORTED;
 
 /// Log the composed rejection of a recognized key's value
 pub fn log_invalid(invalid: Invalid) {
@@ -244,19 +244,30 @@ fn unrecognized(line: &[u8]) -> &'static str {
 /// Returns `None` when the line does not match a console command.
 /// The capture is armed only across the synchronous dispatch, which does not await.
 pub fn run_captured(line: &[u8]) -> Option<alloc::string::String> {
+    arm_capture();
+    let ran = dispatch(line);
+    let lines = take_capture();
+    ran.map(|_| lines)
+}
+
+/// Collect the console lines logged until [`take_capture`]
+fn arm_capture() {
     CLI_CAPTURE.lock(|c| {
         let mut c = c.borrow_mut();
         c.armed = true;
         c.buf.clear();
     });
-    let ran = dispatch(line);
-    CLI_CAPTURE.lock(|c| {
+}
+
+/// End a capture and return its lines, joined by newlines
+fn take_capture() -> alloc::string::String {
+    // Move the buffer out to free the heap allocation while idle
+    let buf = CLI_CAPTURE.lock(|c| {
         let mut c = c.borrow_mut();
         c.armed = false;
-        // Take the allocation out so an idle node holds none
-        let buf = core::mem::take(&mut c.buf);
-        ran.map(|_| alloc::string::String::from_utf8_lossy(&buf).into_owned())
-    })
+        core::mem::take(&mut c.buf)
+    });
+    alloc::string::String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// Settings rejected from a remote admin, since each gives access beyond the admin CLI
@@ -290,18 +301,20 @@ pub async fn log_all(line: &str) {
     if capture_line(line.as_bytes()) {
         return;
     }
-    let mut f = Frame::new();
-    if codec::encode_vendor_push_into(&mut f, codec::SUB_LOG, line.as_bytes()) {
+    if let Some(f) = vendor_frame(codec::SUB_LOG, line.as_bytes()) {
         push(f).await;
     }
 }
 
-/// Build a vendor push into a frame in place and queue it, allocating nothing.
-/// Dropped if the line
-/// overflows the frame or the queue is full.
+/// Queue a vendor push, dropping it if the line overflows the frame or the queue is full
 fn push_vendor(sub: u8, line: &[u8]) -> bool {
+    vendor_frame(sub, line).is_some_and(try_push)
+}
+
+/// Vendor push frame of `line`, or `None` if the line overflows the frame
+fn vendor_frame(sub: u8, line: &[u8]) -> Option<Frame> {
     let mut f = Frame::new();
-    codec::encode_vendor_push_into(&mut f, sub, line) && try_push(f)
+    codec::encode_vendor_push_into(&mut f, sub, line).then_some(f)
 }
 
 /// Queue an already-encoded push, awaiting room. For a stream that cannot lose a frame
@@ -390,14 +403,36 @@ impl core::fmt::Write for LogLine {
     }
 }
 
-/// Raised by `config`, and the engine task replies with its tier of the report and `config end`
-static ENGINE_CONFIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Lines of a `config` report collected from the settings stored outside the engine
+static ENGINE_CONFIG: Signal<CriticalSectionRawMutex, alloc::string::String> = Signal::new();
 
-/// Wait for a `config` report to request the engine tier.
-/// The engine loop replies with its
-/// non-default lines and the closing `config end`.
-pub fn wait_config_report() -> impl Future<Output = ()> {
+/// Wait for the lines of a `config` report, which the engine loop passes to [`send_config_report`]
+pub fn wait_config_report() -> impl Future<Output = alloc::string::String> {
     ENGINE_CONFIG.wait()
+}
+
+/// Maximum time to wait for space in the push queue when sending a multi-line reply.
+/// Because the engine loop sends multi-line replies, a stalled link drops the rest instead of blocking the loop.
+const REPLY_ROOM_WAIT: embassy_time::Duration = embassy_time::Duration::from_secs(2);
+
+/// Send the collected `config` lines, the engine's lines and the closing `config end` to the console link
+pub async fn send_config_report(collected: &str, engine: &[alloc::string::String]) {
+    let lines = collected
+        .lines()
+        .chain(engine.iter().map(alloc::string::String::as_str));
+    for line in lines.chain(["config end"]) {
+        if !push_reply(vendor_frame(codec::SUB_LOG, line.as_bytes())).await {
+            break;
+        }
+    }
+}
+
+/// Queue one frame of a multi-line reply, returning `false` if no room was available within [`REPLY_ROOM_WAIT`]
+async fn push_reply(f: Option<Frame>) -> bool {
+    match f {
+        Some(f) => embassy_time::with_timeout(REPLY_ROOM_WAIT, push(f)).await.is_ok(),
+        None => true,
+    }
 }
 
 /// A frame CLI line a companionless link intercepted, holding the command text after the opcode.
@@ -426,10 +461,16 @@ pub fn wait_cli() -> impl Future<Output = Frame> {
     ENGINE_CLI.wait()
 }
 
-/// Answer frame CLI lines from the firmware console alone, on a node without an engine
+/// Handle frame CLI commands and `config` reports using only the firmware console on a node without an engine
 pub async fn serve_console_cli() -> ! {
     loop {
-        let line = wait_cli().await;
+        let line = match embassy_futures::select::select(wait_cli(), wait_config_report()).await {
+            embassy_futures::select::Either::First(line) => line,
+            embassy_futures::select::Either::Second(collected) => {
+                send_config_report(&collected, &[]).await;
+                continue;
+            }
+        };
         let (prefix, bare) = cli::split_reply_prefix(core::str::from_utf8(&line).unwrap_or(""));
         push_cli_reply(prefix.as_bytes(), false, &[], bare.as_bytes()).await;
     }
@@ -448,12 +489,12 @@ pub async fn push_cli_reply(prefix: &[u8], handled: bool, engine_text: &[u8], ba
             .map(alloc::string::String::into_bytes)
             .unwrap_or_else(|| unrecognized(bare).as_bytes().to_vec())
     };
-    // The engine loop sends this reply, so a link that stops draining drops the rest of the reply
-    // rather than blocking the loop.
-    let wait = embassy_time::Duration::from_secs(2);
+    let Some(reply) = cli::frame_cli_reply(core::str::from_utf8(bare).unwrap_or(""), reply) else {
+        return;
+    };
     for mut framed in mesh_core::proto::meshcore::cli::split_cli_reply(prefix, &reply) {
         framed.insert(0, RESP_CODE_CLI_REPLY);
-        if embassy_time::with_timeout(wait, emit(&framed)).await.is_err() {
+        if !push_reply(frame(&framed)).await {
             break;
         }
     }
@@ -739,9 +780,9 @@ fn tz_report() {
 }
 
 /// Handle `set tz.offset <hours>` and `get tz.offset` for companion app compatibility.
-/// Setting an
-/// offset stores a fixed rule, and reading it returns the offset currently in effect (including
-/// daylight saving time).
+/// Setting an offset stores a fixed rule, and is rejected when the stored rule has daylight saving or the node
+/// follows the network time zone.
+/// Reading it returns the offset currently in effect (including daylight saving time).
 fn tz_offset(set: Option<i32>) {
     const HOURS: Expect = Expect::Range {
         lo: -12,
@@ -751,6 +792,13 @@ fn tz_offset(set: Option<i32>) {
     if let Some(secs) = set {
         if !HOURS.contains(i64::from(secs), 3600) {
             log_invalid(Invalid::new("tz.offset", HOURS));
+            return;
+        }
+        // An app writes its own offset on each connection, which replaces only a fixed offset or the unset state
+        let state = crate::tz::state();
+        let follows = state.follow_network && state.source != mesh_core::tz::TzSource::Unset;
+        if state.rule.has_dst() || follows {
+            log("Error: tz.offset is not applied over a daylight-saving rule or the network time zone");
             return;
         }
         crate::tz::set_manual(mesh_core::tz::TzRule::fixed(secs));
