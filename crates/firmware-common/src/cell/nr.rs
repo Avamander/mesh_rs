@@ -14,7 +14,7 @@ use super::fec::{CRC24C, bits_value, crc};
 use super::fft::Fft;
 use super::gold::Gold;
 use super::polar::PolarCode;
-use super::{Cplx, Samples};
+use super::{Cplx, Samples, rotate};
 
 /// Subcarriers of an SSB
 pub const SSB_SUBCARRIERS: usize = 240;
@@ -282,17 +282,6 @@ impl SsbReceiver {
         let carrier = (lo_hz * spacing % WIDE_RATE_HZ as u64) as f32 / WIDE_RATE_HZ as f32;
         let step = best.1 * Cplx::expj(2.0 * PI * carrier);
         step.arg() * WIDE_RATE_HZ as f32 / (2.0 * PI * spacing as f32)
-    }
-}
-
-/// Multiply `samples` by `exp(j step (first + n))`, with the phasor advanced by one multiplication
-/// per sample.
-pub(crate) fn rotate(samples: &mut [Cplx], step: f32, first: isize) {
-    let turn = Cplx::expj(step);
-    let mut phasor = Cplx::expj(step * first as f32);
-    for value in samples {
-        *value = *value * phasor;
-        phasor = phasor * turn;
     }
 }
 

@@ -91,6 +91,13 @@ impl Viterbi {
         for step in 0..steps {
             let k = step % len;
             let soft = [llr[3 * k], llr[3 * k + 1], llr[3 * k + 2]];
+            // Branch metric of each encoder output
+            let mut branches = [0.0f32; 8];
+            for (out, branch) in branches.iter_mut().enumerate() {
+                for (i, s) in soft.iter().enumerate() {
+                    *branch += if out >> i & 1 == 0 { *s } else { -*s };
+                }
+            }
             let mut choice = 0u64;
             for (state, slot) in next.iter_mut().enumerate() {
                 let input = state & 1;
@@ -99,11 +106,7 @@ impl Viterbi {
                 for oldest in 0..2usize {
                     let previous = (state >> 1) | (oldest << 5);
                     let out = OUTPUTS[input | (previous << 1)];
-                    let mut branch = 0.0f32;
-                    for (i, s) in soft.iter().enumerate() {
-                        branch += if out >> i & 1 == 0 { *s } else { -*s };
-                    }
-                    let candidate = metric[previous] + branch;
+                    let candidate = metric[previous] + branches[usize::from(out)];
                     if candidate > best {
                         best = candidate;
                         best_oldest = oldest as u64;

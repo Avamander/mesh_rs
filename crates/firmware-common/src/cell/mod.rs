@@ -65,6 +65,17 @@ impl Cplx {
     }
 }
 
+/// Multiply `samples` by `exp(j step (first + n))`, with the phasor advanced by one multiplication
+/// per sample.
+pub(crate) fn rotate(samples: &mut [Cplx], step: f32, first: isize) {
+    let turn = Cplx::expj(step);
+    let mut phasor = Cplx::expj(step * first as f32);
+    for value in samples {
+        *value = *value * phasor;
+        phasor = phasor * turn;
+    }
+}
+
 impl Add for Cplx {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {

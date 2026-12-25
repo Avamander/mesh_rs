@@ -170,16 +170,21 @@ impl Ldpc {
         }
         messages.resize(BG2_EDGES.len() * z, 0.0);
         let mut bits = vec![0u8; self.k_prime];
+        // Start of the column in `llr` and the shift of each edge of a row
+        let mut circulants = [(0usize, 0usize); 16];
         let mut gathered = [(0usize, 0.0f32); 16];
         for _ in 0..ITERATIONS {
             for row in 0..BG2_ROWS.len() - 1 {
                 let edges = usize::from(BG2_ROWS[row])..usize::from(BG2_ROWS[row + 1]);
+                for (circulant, &(column, shifts)) in circulants.iter_mut().zip(&BG2_EDGES[edges.clone()]) {
+                    *circulant = (usize::from(column) * z, usize::from(shifts[self.set]) % z);
+                }
                 for r in 0..z {
                     let (mut min1, mut min2, mut at, mut negative) = (f32::MAX, f32::MAX, 0, false);
                     for (slot, edge) in edges.clone().enumerate() {
-                        let (column, shifts) = BG2_EDGES[edge];
-                        let shift = usize::from(shifts[self.set]) % z;
-                        let variable = usize::from(column) * z + (r + shift) % z;
+                        let (column, shift) = circulants[slot];
+                        let rotated = r + shift;
+                        let variable = column + if rotated < z { rotated } else { rotated - z };
                         let value = llr[variable] - messages[edge * z + r];
                         gathered[slot] = (variable, value);
                         let magnitude = value.abs();

@@ -7,8 +7,8 @@ use super::super::dl::{ALL_SYMBOLS, CellConfig, Dci, DciFormat, Downlink, SI_RNT
 use super::super::rrc::{Sib1, SystemInfo, parse_sib1, parse_system_information};
 use super::super::{CellHit, Mib, Resampler, SEARCH_RATE_HZ, cp_timing};
 use super::{
-    Acquirer, CAPTURE_WORDS, Capture, Micros, Observer, Outcome, PART_WINDOWS, Progress, Stage, System, TIME_WINDOWS,
-    TimeBlock, WHOLE_WORDS, capture,
+    Acquirer, CAPTURE_WORDS, Capture, CrystalError, Micros, Observer, Outcome, PART_WINDOWS, Progress, Stage, System,
+    TIME_WINDOWS, TimeBlock, WHOLE_WORDS, capture,
 };
 use crate::platform::bulk::bulk_vec;
 
@@ -16,9 +16,12 @@ use crate::platform::bulk::bulk_vec;
 pub const GAIN: u8 = 64;
 /// PSS metric above which the SSS is decoded
 pub const PSS_THRESHOLD: f32 = 0.2;
-/// Carrier offset hypotheses of a search
+/// Carrier offsets searched when [`expected_cfo_hz`] returns `None`
 pub const OFFSETS_HZ: [f32; 3] = [-20_000.0, 0.0, 20_000.0];
-/// Captures of [`CAPTURE_WORDS`] words tried for the MIB, and in proportion more of shorter captures
+/// Largest distance of a carrier from the searched offset at which the recorded cells are identified
+const OFFSET_REACH_HZ: f32 = 15_000.0;
+/// Captures of [`CAPTURE_WORDS`] words tried for the MIB, and in proportion more of shorter captures.
+/// With an offset from [`expected_cfo_hz`] a search without a cell ends after one pass through the PSS period.
 const MIB_ATTEMPTS: u32 = 12;
 /// Minimum SSS ratio required to time a capture, above the 1.0 to 1.15 measured on noise
 const SSS_RATIO_MIN: f32 = 1.3;
@@ -148,11 +151,21 @@ fn mib_lead_us(words: usize) -> u64 {
     MIB_LEAD_US.min(capture_us(words).saturating_sub(PBCH_SPAN_US))
 }
 
-/// Start of the search capture after a capture of `words` words at `at` without a cell: the capture
-/// length less [`SEARCH_OVERLAP_US`] further into the PSS period, in the first period that starts
-/// 1 ms after `now`.
+/// Carrier offset at `khz` from the crystal error, `None` when the error is unknown or its uncertainty
+/// exceeds [`OFFSET_REACH_HZ`].
+fn expected_cfo_hz(crystal: Option<CrystalError>, khz: u32) -> Option<f32> {
+    crystal.filter(|crystal| crystal.cfo_sigma_hz(khz) <= OFFSET_REACH_HZ).map(|crystal| crystal.cfo_hz(khz))
+}
+
+/// Advance through the PSS period per search capture of `words` words
+fn search_step_us(words: usize) -> u64 {
+    capture_us(words).saturating_sub(SEARCH_OVERLAP_US).max(1)
+}
+
+/// Start of the search capture after a capture of `words` words at `at` without a cell:
+/// [`search_step_us`] further into the PSS period, in the first period that starts 1 ms after `now`.
 fn next_search(at: Micros, words: usize, now: Micros) -> Micros {
-    let mut next = at + capture_us(words).saturating_sub(SEARCH_OVERLAP_US).max(1);
+    let mut next = at + search_step_us(words);
     while next < now + 1_000 {
         next += PSS_PERIOD_US;
     }
@@ -362,8 +375,14 @@ impl Acquirer {
         rx.set_gain(gain);
         let mut at = rx.now() + 1_000;
         let mut detected = false;
-        let mut attempts = MIB_ATTEMPTS;
+        let expected = expected_cfo_hz(self.crystal, khz);
+        let mut words = CAPTURE_WORDS;
         for attempt in 0.. {
+            let attempts = if expected.is_some() && !detected {
+                PSS_PERIOD_US.div_ceil(search_step_us(words)) as u32
+            } else {
+                (MIB_ATTEMPTS as usize * CAPTURE_WORDS).div_ceil(words) as u32
+            };
             if attempt >= attempts {
                 break;
             }
@@ -372,12 +391,11 @@ impl Acquirer {
                 at = rx.now() + 1_000;
                 continue;
             }
-            let words = self.words.len();
-            attempts = (MIB_ATTEMPTS as usize * CAPTURE_WORDS).div_ceil(words) as u32;
+            words = self.words.len();
             self.resampler.run(&self.words.as_slice(), &mut self.x);
             let cell = self
                 .searcher
-                .search(&self.x, &OFFSETS_HZ)
+                .search(&self.x, expected.as_ref().map_or(&OFFSETS_HZ, core::slice::from_ref))
                 .filter(|hit| hit.metric >= PSS_THRESHOLD)
                 .and_then(|hit| self.searcher.identify(&self.x, &hit))
                 .filter(|cell| cell.sss_ratio >= SSS_RATIO_MIN);
@@ -484,9 +502,10 @@ impl Acquirer {
         // The PSS lies outside the search band while the LO is off the carrier, and a capture of part
         // of a subframe is aligned on its cyclic prefixes.
         let start = if part == Part::Whole && lo.applied == 0 && (subframe == 0 || subframe == 5) {
+            let expected = expected_cfo_hz(self.crystal, *khz);
             let cell = self
                 .searcher
-                .search(&self.x, &OFFSETS_HZ)
+                .search(&self.x, expected.as_ref().map_or(&OFFSETS_HZ, core::slice::from_ref))
                 .and_then(|hit| self.searcher.identify(&self.x, &hit));
             // A co-site sector of the same SSS group has the same frame timing
             let group = dl.cell().pci / 3;
