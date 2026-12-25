@@ -62,7 +62,9 @@ impl QosSnapshot {
     /// Total shed relays across all classes
     #[must_use]
     pub fn total_shed(&self) -> u32 {
-        self.classes.iter().fold(0u32, |acc, c| acc.saturating_add(c.shed_total()))
+        self.classes
+            .iter()
+            .fold(0u32, |acc, c| acc.saturating_add(c.shed_total()))
     }
 
     /// Total stale-TTL expired relays across all classes

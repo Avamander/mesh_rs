@@ -389,7 +389,9 @@ fn qos_queue_preempts_delayed_flood_for_direct() {
     let first = q.pop_ready(100, &cfg, &mut expired).expect("direct frame ready at 100");
     assert_eq!(first.frame, vec![0xDD]);
     assert!(q.pop_ready(1_999, &cfg, &mut expired).is_none());
-    let second = q.pop_ready(2_000, &cfg, &mut expired).expect("flood frame ready at 2000");
+    let second = q
+        .pop_ready(2_000, &cfg, &mut expired)
+        .expect("flood frame ready at 2000");
     assert_eq!(second.frame, vec![0xAA]);
 }
 
@@ -427,10 +429,7 @@ fn qos_queue_hop_ordering_and_drop_head() {
         if usize::from(i) < cap {
             assert_eq!(push, QueuePush::Admitted);
         } else {
-            assert!(matches!(
-                push,
-                QueuePush::EvictedOldest { admitted: true, .. }
-            ));
+            assert!(matches!(push, QueuePush::EvictedOldest { admitted: true, .. }));
         }
     }
     assert_eq!(q.len(), cap);
@@ -714,14 +713,20 @@ fn oversized_flood_dropped_with_admitted_flag_at_1pct() {
     let mut expired = alloc::vec::Vec::new();
     let _ = q.push(make_queued_frame(TxBand::FloodAdvert, 0, 1_170_000, true, 0xA1), true);
     let _ = q.push(make_queued_frame(TxBand::FloodGroup, 0, 670_000, false, 0xA2), true);
-    let _ = q.push(make_queued_frame(TxBand::FloodInteractive, 0, 460_000, true, 0xA3), true);
+    let _ = q.push(
+        make_queued_frame(TxBand::FloodInteractive, 0, 460_000, true, 0xA3),
+        true,
+    );
 
     let popped = q
         .pop_ready_budget(100, &cfg, &mut budget, 18, &mut rng, &mut expired)
         .expect("460 ms fint fits inside 480 ms flood cap");
     assert_eq!(popped.frame, alloc::vec![0xA3]);
     // Pop remaining oversized floods so both drop with accurate admitted flags
-    assert!(q.pop_ready_budget(100, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    assert!(
+        q.pop_ready_budget(100, &cfg, &mut budget, 18, &mut rng, &mut expired)
+            .is_none()
+    );
     assert_eq!(expired.len(), 2);
     assert_eq!(q.oversized_drops(), 2);
     assert_eq!(q.budget_deferred(), 0);
@@ -758,7 +763,10 @@ fn pop_ready_budget_skips_blocked_flood_for_local() {
     let mut rng = Rng::new(11);
     let mut q = QosTxQueue::default();
     let mut expired = alloc::vec::Vec::new();
-    let _ = q.push(make_queued_frame(TxBand::FloodInteractive, 0, 200_000, true, 0xF1), true);
+    let _ = q.push(
+        make_queued_frame(TxBand::FloodInteractive, 0, 200_000, true, 0xF1),
+        true,
+    );
     let _ = q.push(make_queued_frame(TxBand::Local, 0, 200_000, false, 0x10), true);
 
     let first = q
@@ -766,7 +774,10 @@ fn pop_ready_budget_skips_blocked_flood_for_local() {
         .expect("Local uses the 20% control reserve");
     assert_eq!(first.frame, alloc::vec![0x10]);
     // Flood defers to exact 60 s window expiry (61_000 ms) instead of returning now
-    assert!(q.pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    assert!(
+        q.pop_ready_budget(2_000, &cfg, &mut budget, 18, &mut rng, &mut expired)
+            .is_none()
+    );
     assert_eq!(q.next_ready_ms(), Some(61_000));
     assert_eq!(q.budget_deferred(), 1);
     assert_eq!(q.oversized_drops(), 0);
@@ -814,12 +825,18 @@ fn post_budget_jitter_requeues_non_blocking_once_on_wakeup() {
     let _ = q.push(frame, true);
 
     // At t = 55_000, budget rejects and marks budget_deferred with wake at 61_000
-    assert!(q.pop_ready_budget(55_000, &cfg, &mut budget, 18, &mut rng, &mut expired).is_none());
+    assert!(
+        q.pop_ready_budget(55_000, &cfg, &mut budget, 18, &mut rng, &mut expired)
+            .is_none()
+    );
     assert_eq!(q.next_ready_ms(), Some(61_000));
 
     // At t = 61_000, budget frees and non-blocking post-budget jitter re-queues once with budget_deferred cleared
     let res = q.pop_ready_budget(61_000, &cfg, &mut budget, 18, &mut rng, &mut expired);
-    assert!(res.is_none(), "waking frame re-queues non-blockingly with positive jitter");
+    assert!(
+        res.is_none(),
+        "waking frame re-queues non-blockingly with positive jitter"
+    );
     let wake = q.next_ready_ms().expect("re-queued with positive jitter");
     assert!(wake > 61_000 && wake <= 61_000 + 1_500, "wake={wake}");
     let popped = q

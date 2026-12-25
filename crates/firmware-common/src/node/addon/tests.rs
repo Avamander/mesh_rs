@@ -167,10 +167,7 @@ fn admin_lines_and_record() {
     let timed = cli(&mut engine, &mut state, "timed  a b ");
     assert_eq!(timed, (true, String::from("timed got a b")));
     assert!(!cli(&mut engine, &mut state, "echoes a").0);
-    assert_eq!(
-        cli(&mut engine, &mut state, "echo kept"),
-        (true, String::from("saved"))
-    );
+    assert_eq!(cli(&mut engine, &mut state, "echo kept"), (true, String::from("saved")));
 
     let Some(StorageWrite::Key(write)) = try_next_write() else {
         panic!("no record write");

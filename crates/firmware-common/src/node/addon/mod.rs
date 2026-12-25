@@ -12,9 +12,7 @@ use core::cell::RefCell;
 
 use embassy_time::{Duration, Instant};
 use mesh_core::budget::ADDON_COMMANDS;
-use mesh_core::proto::meshcore::packet_filter::{
-    FilterAction, FilterHost, NodeTables, Opaque, PacketView, RxContent,
-};
+use mesh_core::proto::meshcore::packet_filter::{FilterAction, FilterHost, NodeTables, Opaque, PacketView, RxContent};
 use mesh_core::proto::meshcore::response::{Reading, SelfTelemetry};
 use mesh_core::proto::meshcore::state::State;
 use mesh_core::proto::meshcore::{Command, Event, GroupChannel, PacketFilter, cli};
@@ -601,9 +599,7 @@ impl<A: Members> SetHandle for Rc<RefCell<Runtime<A>>> {
     }
 
     fn config_lines(&self, lines: &mut Vec<String>) {
-        self.borrow_mut()
-            .addons
-            .each(&mut |_, addon| addon.config_lines(lines));
+        self.borrow_mut().addons.each(&mut |_, addon| addon.config_lines(lines));
     }
 
     fn on_event(&self, state: &State, ev: &Event) {
@@ -666,10 +662,7 @@ impl<A: Members> SetHandle for Rc<RefCell<Runtime<A>>> {
         if now < shared.send_from() {
             return None;
         }
-        let cmd = shared
-            .alerts
-            .poll(now, state)
-            .or_else(|| shared.commands.pop_front())?;
+        let cmd = shared.alerts.poll(now, state).or_else(|| shared.commands.pop_front())?;
         shared.note_sent(now);
         Some(cmd)
     }
@@ -831,10 +824,7 @@ impl<A: AddonSet, H: EngineHooks> EngineHooks for AddonHooks<A, H> {
 
 /// The engine loop of a node without a companion or a panel sink, with the add-ons of `engine` beside `hooks`.
 /// Returns the engine loop future directly without an extra wrapper.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each parameter is a distinct engine channel"
-)]
+#[allow(clippy::too_many_arguments, reason = "each parameter is a distinct engine channel")]
 pub fn engine_loop<A: AddonSet, F: PacketFilter + 'static, H: EngineHooks + 'static>(
     mut engine: Engine<WithAddons<A, F>>,
     state: &'static RefCell<State>,

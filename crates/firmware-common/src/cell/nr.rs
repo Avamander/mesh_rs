@@ -34,8 +34,8 @@ const PBCH_BITS: usize = 864;
 const PAYLOAD_BITS: usize = 32;
 /// PBCH payload interleaver pattern `G(j)` (38.212 Table 7.1.1-1)
 const PAYLOAD_INTERLEAVER: [u8; 32] = [
-    16, 23, 18, 17, 8, 30, 10, 6, 24, 7, 0, 5, 3, 2, 1, 4, 9, 11, 12, 13, 14, 15, 19, 20, 21, 22, 25, 26, 27, 28,
-    29, 31,
+    16, 23, 18, 17, 8, 30, 10, 6, 24, 7, 0, 5, 3, 2, 1, 4, 9, 11, 12, 13, 14, 15, 19, 20, 21, 22, 25, 26, 27, 28, 29,
+    31,
 ];
 
 /// NR PSS `d(n)` for `nid2` (38.211 7.4.2.2.1)
@@ -183,14 +183,19 @@ impl SsbReceiver {
     #[must_use]
     pub fn cell(&self, nid2: u16) -> NrCell {
         let p = pss(nid2);
-        let h: Vec<Cplx> = (0..127).map(|n| self.re(0, SYNC_FIRST + n).scale(f32::from(p[n]))).collect();
+        let h: Vec<Cplx> = (0..127)
+            .map(|n| self.re(0, SYNC_FIRST + n).scale(f32::from(p[n])))
+            .collect();
         let z: Vec<Cplx> = (0..127).map(|n| self.re(2, SYNC_FIRST + n) * h[n].conj()).collect();
         let mut best = (0.0f32, 0u16);
         let mut second = 0.0f32;
         for nid1 in 0..336 {
             let d = sss(nid1, nid2);
             // The magnitude allows a common phase rotation between symbols 0 and 2
-            let sum = z.iter().zip(&d).fold(Cplx::default(), |acc, (v, &s)| acc + v.scale(f32::from(s)));
+            let sum = z
+                .iter()
+                .zip(&d)
+                .fold(Cplx::default(), |acc, (v, &s)| acc + v.scale(f32::from(s)));
             let metric = sum.norm_sqr();
             if metric > best.0 {
                 second = best.0;
@@ -199,7 +204,10 @@ impl SsbReceiver {
                 second = metric;
             }
         }
-        NrCell { pci: 3 * best.1 + nid2, sss_ratio: best.0 / second.max(1e-12) }
+        NrCell {
+            pci: 3 * best.1 + nid2,
+            sss_ratio: best.0 / second.max(1e-12),
+        }
     }
 
     /// MIB of the SSB of cell `pci`, `None` when the PBCH CRC fails
@@ -211,7 +219,11 @@ impl SsbReceiver {
             let reference = dmrs_sequence(pci, hypothesis);
             let mut metric = 0.0;
             for group in dmrs.chunks(12).zip(reference.chunks(12)) {
-                let sum = group.0.iter().zip(group.1).fold(Cplx::default(), |acc, (&(l, k), &r)| acc + self.re(l, k) * r.conj());
+                let sum = group
+                    .0
+                    .iter()
+                    .zip(group.1)
+                    .fold(Cplx::default(), |acc, (&(l, k), &r)| acc + self.re(l, k) * r.conj());
                 metric += libm::sqrtf(sum.norm_sqr());
             }
             if metric > best.0 {
@@ -270,9 +282,14 @@ impl SsbReceiver {
         for hypothesis in 0..8u32 {
             let reference = dmrs_sequence(pci, hypothesis);
             let pilot = |l: usize| {
-                dmrs.iter().zip(&reference).filter(move |((pl, _), _)| *pl == l).map(|(&(l, k), &r)| self.re(l, k) * r.conj())
+                dmrs.iter()
+                    .zip(&reference)
+                    .filter(move |((pl, _), _)| *pl == l)
+                    .map(|(&(l, k), &r)| self.re(l, k) * r.conj())
             };
-            let step = pilot(3).zip(pilot(1)).fold(Cplx::default(), |acc, (b, a)| acc + b * a.conj());
+            let step = pilot(3)
+                .zip(pilot(1))
+                .fold(Cplx::default(), |acc, (b, a)| acc + b * a.conj());
             let metric = step.norm_sqr();
             if metric > best.0 {
                 best = (metric, step);

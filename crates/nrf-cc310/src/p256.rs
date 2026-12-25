@@ -166,12 +166,12 @@ fn add_affine<F: FieldOps>(f: &mut F, (x, y): (u8, u8), negative: bool, with_w: 
         Step::mul(T0, Z, T0),
         Step::sub(T1, X, T1), // H = x Z^2 - X
         Step::mul(pick(negative, NEG_Y, y), T0, T0),
-        Step::mul(Z, T1, Z), // Z' = Z H
+        Step::mul(Z, T1, Z),  // Z' = Z H
         Step::sub(T0, Y, T0), // R = y Z^3 - Y
         Step::mul(T1, T1, T2),
         Step::mul(T1, T2, T1), // H^3
-        Step::mul(X, T2, T2), // X H^2
-        Step::mul(Y, T1, Y), // Y H^3
+        Step::mul(X, T2, T2),  // X H^2
+        Step::mul(Y, T1, Y),   // Y H^3
         Step::add(T2, T2, T3),
         Step::mul(T0, T0, X),
         Step::add(T3, T1, T3),

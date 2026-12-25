@@ -66,7 +66,9 @@ impl Request {
         let word = words.next()?;
         let run = RUNS.iter().find(|(name, _)| *name == word)?.1;
         let khz = number(words.next()?)?;
-        let gain = words.next().map(|word| number(word).and_then(|gain| u8::try_from(gain).ok()));
+        let gain = words
+            .next()
+            .map(|word| number(word).and_then(|gain| u8::try_from(gain).ok()));
         let extra = words.next().map(number);
         Some(Self {
             run,
@@ -113,8 +115,11 @@ impl BandsChoice {
             .iter()
             .find(|preset| {
                 let mut names = preset.name.split(' ');
-                given.iter().all(|word| names.next().is_some_and(|name| name.as_bytes().eq_ignore_ascii_case(word)))
-                    && names.next().is_none()
+                given.iter().all(|word| {
+                    names
+                        .next()
+                        .is_some_and(|name| name.as_bytes().eq_ignore_ascii_case(word))
+                }) && names.next().is_none()
             })
             .map(BandsChoice::Preset)
     }
@@ -134,7 +139,10 @@ pub enum Command {
     Bands(Option<BandsChoice>),
     /// Write one raw capture at `khz` to the console as hex
     #[cfg(feature = "firmware-debug")]
-    Dump { khz: u32, gain: Option<u8> },
+    Dump {
+        khz: u32,
+        gain: Option<u8>,
+    },
     Stage(Request),
 }
 
@@ -181,10 +189,16 @@ pub const USAGE: &str = "Usage: celltime [on|off|sync|scan|stop], celltime bands
 pub enum Job {
     Stage(Request),
     #[cfg(feature = "firmware-debug")]
-    Dump { khz: u32, gain: Option<u8> },
+    Dump {
+        khz: u32,
+        gain: Option<u8>,
+    },
     /// Time acquisition, after a scan when `scan` is set.
     /// `console` is set when a console command asked for it, so progress is replied on the console.
-    Acquire { scan: bool, console: bool },
+    Acquire {
+        scan: bool,
+        console: bool,
+    },
 }
 
 /// Result of a submitted job or acquisition request
@@ -247,7 +261,10 @@ impl Queue {
             return None;
         }
         let scan = self.scan;
-        let job = Job::Acquire { scan, console: self.console };
+        let job = Job::Acquire {
+            scan,
+            console: self.console,
+        };
         self.running = Some(if scan { Running::Scan } else { Running::Sync });
         self.sync = false;
         self.scan = false;

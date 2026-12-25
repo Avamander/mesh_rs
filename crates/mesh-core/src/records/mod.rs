@@ -93,7 +93,6 @@ pub struct LayoutRecord {
     pub layout: u16,
 }
 
-
 impl LayoutRecord {
     #[must_use]
     pub fn new() -> LayoutRecord {

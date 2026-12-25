@@ -232,23 +232,23 @@ fn ladder_rounds<F: FieldOps>(f: &mut F, scalar: &[u8; 32], peer_u: &[u8; 32], r
         swap = bit;
 
         f.run(&[
-            Step::add(x2, z2, TA), // A = x2 + z2
-            Step::sub(x2, z2, TB), // B = x2 - z2
-            Step::mul(TA, TA, TAA), // AA
-            Step::add(x3, z3, TC), // C = x3 + z3
-            Step::mul(TB, TB, TBB), // BB
-            Step::sub(x3, z3, TD), // D = x3 - z3
-            Step::mul(TD, TA, TDA), // DA
+            Step::add(x2, z2, TA),   // A = x2 + z2
+            Step::sub(x2, z2, TB),   // B = x2 - z2
+            Step::mul(TA, TA, TAA),  // AA
+            Step::add(x3, z3, TC),   // C = x3 + z3
+            Step::mul(TB, TB, TBB),  // BB
+            Step::sub(x3, z3, TD),   // D = x3 - z3
+            Step::mul(TD, TA, TDA),  // DA
             Step::sub(TAA, TBB, TE), // E = AA - BB
-            Step::mul(TC, TB, TCB), // CB
+            Step::mul(TC, TB, TCB),  // CB
             Step::add(TDA, TCB, TG),
             Step::mul(TG, TG, x3), // x3 = (DA + CB)^2
             Step::sub(TDA, TCB, TH),
-            Step::mul(TH, TH, TI), // (DA - CB)^2
-            Step::mul(TAA, TBB, x2), // x2 = AA * BB
+            Step::mul(TH, TH, TI),       // (DA - CB)^2
+            Step::mul(TAA, TBB, x2),     // x2 = AA * BB
             Step::mla(A24, TE, TAA, TF), // AA + a24 * E
-            Step::mul(TE, TF, z2), // z2 = E * (AA + a24 * E)
-            Step::mul(TI, X1, z3), // z3 = x1 * (DA - CB)^2
+            Step::mul(TE, TF, z2),       // z2 = E * (AA + a24 * E)
+            Step::mul(TI, X1, z3),       // z3 = x1 * (DA - CB)^2
         ]);
     }
     (x2, z2, x3, z3, swap)

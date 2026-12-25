@@ -10,9 +10,9 @@ use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::Instant;
-use portable_atomic::{AtomicBool, Ordering};
 use mesh_core::civil::{civil_from_days, days_from_civil};
 use mesh_core::tz::TzRule;
+use portable_atomic::{AtomicBool, Ordering};
 
 use crate::addr_fmt::Mac;
 use crate::ambient::{self, Method};
@@ -93,12 +93,31 @@ pub fn parse(frame: &[u8]) -> Option<Advert> {
         rest = next;
     }
     let utc_us = at_tsf_zero?.checked_add(tsf)?;
-    Some(Advert { bssid, ssid, utc_us, tz })
+    Some(Advert {
+        bssid,
+        ssid,
+        utc_us,
+        tz,
+    })
 }
 
 /// UTC at TSF 0 in microseconds since the Unix epoch from a Time Advertisement element body
 fn time_value(body: &[u8]) -> Option<u64> {
-    let &[capabilities, y0, y1, month, day, hour, minute, second, ms0, ms1, reserved, ..] = body else {
+    let &[
+        capabilities,
+        y0,
+        y1,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        ms0,
+        ms1,
+        reserved,
+        ..,
+    ] = body
+    else {
         return None;
     };
     let year = u16::from_le_bytes([y0, y1]);
@@ -382,7 +401,12 @@ pub fn accepted() -> bool {
 pub fn claim_accepted() -> bool {
     let (accepted, disagreed, out_of_range, zone) = TABLE.lock(|table| {
         let mut table = table.borrow_mut();
-        (table.accepted.take(), table.disagreed.take(), table.out_of_range.take(), table.zone.clone())
+        (
+            table.accepted.take(),
+            table.disagreed.take(),
+            table.out_of_range.take(),
+            table.zone.clone(),
+        )
     });
     if !allowed() {
         return false;
@@ -391,7 +415,10 @@ pub fn claim_accepted() -> bool {
         defmt::info!("wifitime: {} and {} disagree by {=u32} s", Mac(a), Mac(b), secs);
     }
     if let Some(bssid) = out_of_range {
-        defmt::warn!("wifitime: {} advertises a time before this build or after 2106", Mac(bssid));
+        defmt::warn!(
+            "wifitime: {} advertises a time before this build or after 2106",
+            Mac(bssid)
+        );
     }
     let Some(heard) = accepted else {
         return false;
@@ -572,6 +599,12 @@ mod tests {
             pinned: Some(AP),
         };
         assert_eq!(Setting::from_bytes(pinned.to_bytes()), pinned);
-        assert_eq!(Setting::from_bytes([0; 7]), Setting { on: false, pinned: None });
+        assert_eq!(
+            Setting::from_bytes([0; 7]),
+            Setting {
+                on: false,
+                pinned: None
+            }
+        );
     }
 }

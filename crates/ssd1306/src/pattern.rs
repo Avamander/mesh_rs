@@ -28,8 +28,11 @@ impl<D: DrawTarget<Color = BinaryColor> + OriginDimensions> DrawTarget for Turne
     {
         let size = self.0.size();
         let (w, h) = (size.width as i32, size.height as i32);
-        self.0
-            .draw_iter(pixels.into_iter().map(|Pixel(p, c)| Pixel(Point::new(w - 1 - p.x, h - 1 - p.y), c)))
+        self.0.draw_iter(
+            pixels
+                .into_iter()
+                .map(|Pixel(p, c)| Pixel(Point::new(w - 1 - p.x, h - 1 - p.y), c)),
+        )
     }
 }
 
@@ -39,10 +42,19 @@ pub fn draw<D: DrawTarget<Color = BinaryColor>>(d: &mut D, label: &str) {
     let ink = PrimitiveStyle::with_fill(BinaryColor::On);
     let stroke = PrimitiveStyle::with_stroke(BinaryColor::On, 1);
     for (x, y, side) in [(0, 0, 2), (124, 0, 4), (0, 58, 6), (120, 56, 8)] {
-        let _ = Rectangle::new(Point::new(x, y), Size::new(side, side)).into_styled(ink).draw(d);
+        let _ = Rectangle::new(Point::new(x, y), Size::new(side, side))
+            .into_styled(ink)
+            .draw(d);
     }
     for (from, to) in [((64, 50), (64, 14)), ((64, 14), (58, 22)), ((64, 14), (70, 22))] {
-        let _ = Line::new(Point::from(from), Point::from(to)).into_styled(stroke).draw(d);
+        let _ = Line::new(Point::from(from), Point::from(to))
+            .into_styled(stroke)
+            .draw(d);
     }
-    let _ = Text::new(label, Point::new(8, 40), MonoTextStyle::new(&FONT_6X10, BinaryColor::On)).draw(d);
+    let _ = Text::new(
+        label,
+        Point::new(8, 40),
+        MonoTextStyle::new(&FONT_6X10, BinaryColor::On),
+    )
+    .draw(d);
 }

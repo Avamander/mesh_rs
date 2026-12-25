@@ -47,7 +47,11 @@ mod tests {
             assert_eq!(carrier_khz(carrier), Some(carrier), "a repeat carrier maps to itself");
             assert_eq!(preset_khz(preset, carrier), preset);
         }
-        assert_eq!(preset_khz(869_618, 869_525), 869_525, "a new preset replaces the stored one");
+        assert_eq!(
+            preset_khz(869_618, 869_525),
+            869_525,
+            "a new preset replaces the stored one"
+        );
         assert_eq!(preset_khz(869_618, 918_000), 918_000, "another band's repeat carrier");
         assert_eq!(carrier_khz(2_425_000), None);
     }

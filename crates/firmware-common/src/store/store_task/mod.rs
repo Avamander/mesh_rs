@@ -437,7 +437,10 @@ pub async fn finish_erase<B: StoreBoard>(
         // `handle_erase` has logged the reason
         None => (EraseStatus::Failed, false),
         Some(Err(err)) => {
-            defmt::warn!("storage: erase failed: {=str}", store_err_reason(&err, B::flash_error_name));
+            defmt::warn!(
+                "storage: erase failed: {=str}",
+                store_err_reason(&err, B::flash_error_name)
+            );
             (EraseStatus::Failed, false)
         }
         Some(Ok(())) => match erase {
@@ -475,11 +478,7 @@ pub async fn finish_erase<B: StoreBoard>(
 }
 
 /// Write the format marker of a restored store and return whether it succeeded
-async fn commit_restore<B: StoreBoard>(
-    board: &mut B,
-    stores: &mut Result<Stores, ()>,
-    health: &mut Snapshot,
-) -> bool {
+async fn commit_restore<B: StoreBoard>(board: &mut B, stores: &mut Result<Stores, ()>, health: &mut Snapshot) -> bool {
     let (Ok(stores), Ok(mut session)) = (stores, board.open_session()) else {
         defmt::warn!("storage: cannot commit the restore, flash is not responding");
         return false;
@@ -487,7 +486,10 @@ async fn commit_restore<B: StoreBoard>(
     let committed = stores.commit_format(&mut session).await;
     accumulate(health, session.snapshot());
     if let Err(err) = &committed {
-        defmt::warn!("storage: commit failed: {=str}", store_err_reason(err, B::flash_error_name));
+        defmt::warn!(
+            "storage: commit failed: {=str}",
+            store_err_reason(err, B::flash_error_name)
+        );
     }
     committed.is_ok()
 }

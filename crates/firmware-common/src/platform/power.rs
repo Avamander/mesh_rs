@@ -6,7 +6,7 @@
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
@@ -1540,7 +1540,10 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
     let sleep_listen = mode == PowerMode::SleepListen;
     let supplied = power_source().on_external_power();
     let calibrating = GNSS_CALIBRATION.load(Ordering::Relaxed) && !gnss_user_off();
-    GNSS_SUPPLY_HOLD.store(sleep_listen && (supplied || calibrating) && !gnss_user_off(), Ordering::Relaxed);
+    GNSS_SUPPLY_HOLD.store(
+        sleep_listen && (supplied || calibrating) && !gnss_user_off(),
+        Ordering::Relaxed,
+    );
     // An operator period runs the cadence in every mode and on any supply.
     // A calibration session suspends both, as external power suspends the SleepListen stops.
     let periodic = GNSS_PERIODIC.load(Ordering::Relaxed) && interval.is_some();
@@ -1969,7 +1972,11 @@ mod tests {
                 held,
                 "link held for {case:?}"
             );
-            assert_eq!(wifi_power_save_at(mode, link_hold), power_save, "power save for {case:?}");
+            assert_eq!(
+                wifi_power_save_at(mode, link_hold),
+                power_save,
+                "power save for {case:?}"
+            );
         }
     }
 

@@ -2,8 +2,8 @@
 //! Each reader has a separate `Lr20xx` handle on the radio's SPI device and BUSY line, because lora-phy owns the
 //! driver handle.
 
-pub use ::lr20xx::{TimestampEvents, timestamp_events};
 use ::lr20xx::{Lr20xx, TimestampIndex, TimestampSource};
+pub use ::lr20xx::{TimestampEvents, timestamp_events};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;

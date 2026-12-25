@@ -346,7 +346,10 @@ fn discover_since_cursor() {
         1,
         &mut out,
     );
-    assert!(has_reply(&out), "after publishing fresher info, the probe produces a response");
+    assert!(
+        has_reply(&out),
+        "after publishing fresher info, the probe produces a response"
+    );
 }
 
 // A discovery flood is rate-limited: only DISCOVER_REPLY_MAX replies go out within the window

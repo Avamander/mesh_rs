@@ -2,8 +2,7 @@
 //! production record types.
 
 use mesh_core::records::{
-    ChannelRecord, ConfigRecord, ConfigValue, ContactRecord, LatLon, PathRecord, RECORD_VERSION, RegionEntry,
-    RegionKey,
+    ChannelRecord, ConfigRecord, ConfigValue, ContactRecord, LatLon, PathRecord, RECORD_VERSION, RegionEntry, RegionKey,
 };
 use minicbor::decode::Error;
 use minicbor::{Decode, Decoder, Encoder};
@@ -182,7 +181,11 @@ fn enum_wrapper_accepts_definite_and_indefinite_forms() {
         ];
         for wrapper in forms {
             let bytes = config_record(&wrapper);
-            assert_eq!(decode_whole::<ConfigRecord>(&bytes).unwrap().value, value, "{bytes:02x?}");
+            assert_eq!(
+                decode_whole::<ConfigRecord>(&bytes).unwrap().value,
+                value,
+                "{bytes:02x?}"
+            );
         }
     }
 }
@@ -206,13 +209,21 @@ fn malformed_fields_are_rejected_without_end_of_input() {
         ("null in a required slot", vec![0x82, 0xF6, 0x01], lat_lon),
         ("required field past the array end", vec![0x81, 0x01], lat_lon),
         ("i32 overflow", vec![0x82, 0x1A, 0x80, 0, 0, 0, 0x01], lat_lon),
-        ("u8 overflow", config_record(&[0x82, 0x01, 0x81, 0x19, 0x01, 0x00]), config),
+        (
+            "u8 overflow",
+            config_record(&[0x82, 0x01, 0x81, 0x19, 0x01, 0x00]),
+            config,
+        ),
         ("i8 underflow", config_record(&[0x82, 0x0F, 0x81, 0x38, 0x80]), config),
         ("negative unsigned", config_record(&[0x82, 0x01, 0x81, 0x20]), config),
         ("15-byte RegionKey", short_key, region_key),
         ("17-byte RegionKey", long_key, region_key),
         ("definite wrapper without payload", config_record(&[0x81, 0x01]), config),
-        ("indefinite wrapper without payload", config_record(&[0x9F, 0x01, 0xFF]), config),
+        (
+            "indefinite wrapper without payload",
+            config_record(&[0x9F, 0x01, 0xFF]),
+            config,
+        ),
     ];
     for (label, bytes, decode) in rows {
         let e = decode(&bytes).unwrap_or_else(|| panic!("{label} decoded"));
@@ -242,13 +253,25 @@ fn truncation_reports_end_of_input() {
     let lat_lon = [0x9F, 0x01, 0x21, 0xFF];
 
     for len in 0..lat_lon.len() {
-        assert!(minicbor::decode::<LatLon>(&lat_lon[..len]).unwrap_err().is_end_of_input());
+        assert!(
+            minicbor::decode::<LatLon>(&lat_lon[..len])
+                .unwrap_err()
+                .is_end_of_input()
+        );
     }
     for len in 0..channel.len() {
-        assert!(minicbor::decode::<ChannelRecord>(&channel[..len]).unwrap_err().is_end_of_input());
+        assert!(
+            minicbor::decode::<ChannelRecord>(&channel[..len])
+                .unwrap_err()
+                .is_end_of_input()
+        );
     }
     for len in 0..contact.len() {
-        assert!(minicbor::decode::<ContactRecord>(&contact[..len]).unwrap_err().is_end_of_input());
+        assert!(
+            minicbor::decode::<ContactRecord>(&contact[..len])
+                .unwrap_err()
+                .is_end_of_input()
+        );
     }
     for config in [definite_config, indefinite_config] {
         for len in 0..config.len() {

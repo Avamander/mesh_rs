@@ -177,11 +177,7 @@ impl Searcher {
             let mut d = [Cplx::default(); LEN];
             for (n, value) in d.iter_mut().enumerate() {
                 let n = n as u32;
-                let phase = if n < 31 {
-                    u * n * (n + 1)
-                } else {
-                    u * (n + 1) * (n + 2)
-                };
+                let phase = if n < 31 { u * n * (n + 1) } else { u * (n + 1) * (n + 2) };
                 *value = Cplx::expj(-PI * (phase % 126) as f32 / 63.0);
             }
             let mut grid = vec![Cplx::default(); N];
@@ -297,7 +293,10 @@ impl Searcher {
         let mut den = 0.0f32;
         for (s, seg) in segments.iter_mut().enumerate() {
             let mut acc = Cplx::default();
-            for (a, b) in window[s * SEG..(s + 1) * SEG].iter().zip(&reference[s * SEG..(s + 1) * SEG]) {
+            for (a, b) in window[s * SEG..(s + 1) * SEG]
+                .iter()
+                .zip(&reference[s * SEG..(s + 1) * SEG])
+            {
                 acc += *a * *b;
             }
             *seg = acc;

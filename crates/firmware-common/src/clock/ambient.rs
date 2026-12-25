@@ -113,7 +113,11 @@ impl Rotation {
 
     /// Earliest time of the next grant, from the end of the latest turn and the methods available now
     fn due_ms(&self, ready: Ready<'_>) -> u64 {
-        let gap = if self.first_round(ready) { FIRST_ROUND_GAP_MS } else { GAP_MS };
+        let gap = if self.first_round(ready) {
+            FIRST_ROUND_GAP_MS
+        } else {
+            GAP_MS
+        };
         self.ended_ms.map_or(0, |ended| ended + gap)
     }
 
@@ -409,14 +413,21 @@ mod tests {
         // Every available method ran, so the next attempt waits an hour
         assert_eq!(r.wake_ms(&ready), Some(6 * MIN + GAP_MS));
         assert!(!r.take(Method::Wifi, 6 * MIN + GAP_MS - 1, &ready));
-        assert!(r.take(Method::Wifi, 6 * MIN + GAP_MS, &ready), "Wi-Fi follows the tower");
+        assert!(
+            r.take(Method::Wifi, 6 * MIN + GAP_MS, &ready),
+            "Wi-Fi follows the tower"
+        );
         r.end(Method::Wifi, false, 7 * MIN + GAP_MS);
         // A granted turn that the tower does not start is skipped
         let at = 7 * MIN + 2 * GAP_MS;
         r.poll(at, &ready);
         assert_eq!(r.turn.map(|turn| turn.method), Some(Method::Tower));
         r.poll(at + TURN_START_MS, &ready);
-        assert_eq!(r.turn.map(|turn| turn.method), Some(Method::Wifi), "the next method is granted at once");
+        assert_eq!(
+            r.turn.map(|turn| turn.method),
+            Some(Method::Wifi),
+            "the next method is granted at once"
+        );
         assert!(r.take(Method::Wifi, at + TURN_START_MS, &ready));
         r.end(Method::Wifi, true, at + TURN_START_MS + 1);
         assert!(r.finished);
@@ -431,7 +442,11 @@ mod tests {
         let mut r = Rotation::new();
         assert!(r.take(Method::Tower, 0, &ready));
         r.end(Method::Tower, false, 60_000);
-        assert_eq!(r.wake_ms(&ready), Some(60_000 + GAP_MS), "the only method ran, so the first round is over");
+        assert_eq!(
+            r.wake_ms(&ready),
+            Some(60_000 + GAP_MS),
+            "the only method ran, so the first round is over"
+        );
         r.end(Method::Tower, true, 90_000);
         assert!(r.finished);
     }

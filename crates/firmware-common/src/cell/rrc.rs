@@ -238,7 +238,10 @@ pub fn parse_system_information(data: &[u8]) -> Option<SystemInfo> {
         }
         if index == u64::from(SIB_INFO_16) {
             // The open type bounds the SIB16 fields
-            let mut sib = Bits { data: &data[..end.div_ceil(8)], at: b.at };
+            let mut sib = Bits {
+                data: &data[..end.div_ceil(8)],
+                at: b.at,
+            };
             return parse_sib16(&mut sib).map(|sib| sib.map_or(SystemInfo::NoTime, SystemInfo::Time));
         }
         b.at = end;

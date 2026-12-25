@@ -94,11 +94,8 @@ impl<SPI: SpiDevice, D: DelayNs> Runner<'_, SPI, D> {
                     true => defmt::info!("eth: link up, {=u8} Mbps", link.speed_mbps),
                     false => defmt::info!("eth: link down"),
                 }
-                self.runner.set_link_state(if link.up {
-                    LinkState::Up
-                } else {
-                    LinkState::Down
-                });
+                self.runner
+                    .set_link_state(if link.up { LinkState::Up } else { LinkState::Down });
             }
         }
     }

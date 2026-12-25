@@ -534,7 +534,11 @@ mod tests {
                 owner_publish,
                 ..Default::default()
             };
-            assert_eq!(settings.published_owner(), published, "owner_publish {owner_publish}, owner {key:?}");
+            assert_eq!(
+                settings.published_owner(),
+                published,
+                "owner_publish {owner_publish}, owner {key:?}"
+            );
             let signed = login(&settings, &public, NOW, |input| id.sign(input)).expect("a token");
             let login_token = core::str::from_utf8(signed.password.as_slice()).expect("ASCII");
             let login_claims = String::from_utf8(decode_b64url(login_token.split('.').nth(1).unwrap())).unwrap();

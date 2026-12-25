@@ -130,7 +130,6 @@ pub struct AdcCalRecord {
     pub milli: u16,
 }
 
-
 impl Record for AdcCalRecord {
     fn version(&self) -> u8 {
         self.version

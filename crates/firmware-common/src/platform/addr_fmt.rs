@@ -68,14 +68,7 @@ pub struct Ipv4(pub [u8; 4]);
 impl fmt::Display for Ipv4 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [a, b, c, d] = self.0;
-        write!(
-            f,
-            "{}.{}.{}.{}",
-            u32::from(a),
-            u32::from(b),
-            u32::from(c),
-            u32::from(d)
-        )
+        write!(f, "{}.{}.{}.{}", u32::from(a), u32::from(b), u32::from(c), u32::from(d))
     }
 }
 

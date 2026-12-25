@@ -167,7 +167,10 @@ pub fn is_text_and_padding(body: &[u8]) -> bool {
     let (text, padding) = body.split_at(c_str_len(body));
     core::str::from_utf8(text).is_ok()
         && !text.iter().any(|&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
-        && padding.iter().enumerate().all(|(i, &b)| b == 0 || (i == 1 && b > 3 && b != 0xFF))
+        && padding
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| b == 0 || (i == 1 && b > 3 && b != 0xFF))
 }
 
 /// Length of `b` up to the first `0x00`.

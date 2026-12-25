@@ -32,7 +32,11 @@ fn rssi_threshold() {
         let decision = gate.allow_tx(0);
         assert_eq!(
             decision,
-            if expect_busy { LbtDecision::Busy } else { LbtDecision::Clear },
+            if expect_busy {
+                LbtDecision::Busy
+            } else {
+                LbtDecision::Clear
+            },
             "{why}"
         );
     }

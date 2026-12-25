@@ -304,10 +304,7 @@ impl QosEngine {
             let Some(class) = QosClass::from_index(ov.class_idx) else {
                 continue;
             };
-            if ov.min_permille > ov.max_permille
-                || ov.max_permille > 1000
-                || !(200..=10_000).contains(&ov.burst_ms)
-            {
+            if ov.min_permille > ov.max_permille || ov.max_permille > 1000 || !(200..=10_000).contains(&ov.burst_ms) {
                 continue;
             }
             let idx = class.index();
@@ -417,9 +414,7 @@ impl QosEngine {
                 let recent_cong =
                     self.buckets[oi].has_cong && now_ms.saturating_sub(self.buckets[oi].last_cong_ms) < CBQ_PRESSURE_MS;
                 let queued = (queued_mask & (1u8 << oi)) != 0;
-                if self.buckets[oi].min_tokens_us < 0
-                    || recent_cong
-                    || (queued && self.buckets[oi].min_tokens_us <= 0)
+                if self.buckets[oi].min_tokens_us < 0 || recent_cong || (queued && self.buckets[oi].min_tokens_us <= 0)
                 {
                     self.buckets[ci].last_cong_ms = now_ms;
                     self.buckets[ci].has_cong = true;
@@ -458,8 +453,9 @@ impl QosEngine {
             self.buckets[ci].max_tokens_us -= air;
             self.stats[ci].admitted_borrowed = self.stats[ci].admitted_borrowed.saturating_add(1);
             self.stats[ci].admitted_air_us = self.stats[ci].admitted_air_us.saturating_add(u64::from(airtime_us));
-            self.stats[ci].borrowed_air_us =
-                self.stats[ci].borrowed_air_us.saturating_add(u64::try_from(deficit).unwrap_or(0));
+            self.stats[ci].borrowed_air_us = self.stats[ci]
+                .borrowed_air_us
+                .saturating_add(u64::try_from(deficit).unwrap_or(0));
             return (Decision::AdmitBorrowed, true);
         }
 
@@ -661,7 +657,8 @@ mod tests {
         // Lower fadv and bulk to 0% first, then raise fint to 60%
         eng.set_class_override(QosClass::FloodAdvert, 0, 260, None).unwrap();
         eng.set_class_override(QosClass::Bulk, 0, 130, None).unwrap();
-        eng.set_class_override(QosClass::FloodInteractive, 600, 700, None).unwrap();
+        eng.set_class_override(QosClass::FloodInteractive, 600, 700, None)
+            .unwrap();
         let saved = eng.overrides();
         assert_eq!(saved.len(), 3);
         // On reboot, overrides are ordered by class_idx (fint before fadv and bulk), and all three must restore

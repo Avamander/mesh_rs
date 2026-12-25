@@ -20,11 +20,11 @@ use embassy_time::{Delay, Duration, Timer, with_timeout};
 use embedded_hal::digital::InputPin;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiDevice;
+use lr11xx::Lr11xx;
 pub use lr11xx::bootloader::CHUNK_BYTES;
 pub use lr11xx::ops::{UseCase, Version};
-pub use lr11xx::update::{Chip, IMAGE_MAX};
 use lr11xx::update::{self, ImageSource, UpdateError};
-use lr11xx::Lr11xx;
+pub use lr11xx::update::{Chip, IMAGE_MAX};
 use sha2::{Digest, Sha256};
 
 /// Retained record length in bytes, which fits the 12 bytes left in the T1000-E retained region
@@ -303,7 +303,11 @@ pub fn log_outcome() {
             defmt::warn!("radio firmware update failed: {=str}", reason.text());
         }
         Some(Outcome::Failed { reason, detail }) => {
-            defmt::warn!("radio firmware update failed ({=u16:#06x}): {=str}", detail, reason.text());
+            defmt::warn!(
+                "radio firmware update failed ({=u16:#06x}): {=str}",
+                detail,
+                reason.text()
+            );
         }
         None => {}
     }
@@ -557,7 +561,10 @@ where
     B: InputPin + Wait,
 {
     let Some((chip, running)) = identify(version) else {
-        defmt::error!("radio service boot: unknown chip, version {=u32:#010x}", version.raw_value());
+        defmt::error!(
+            "radio service boot: unknown chip, version {=u32:#010x}",
+            version.raw_value()
+        );
         return;
     };
     let source = match request {
@@ -566,7 +573,12 @@ where
         None => Source::Companion,
     };
     match running {
-        Some(image) => defmt::info!("radio service boot: {=str} image {=u16:#06x}, {}", chip.name(), image, source),
+        Some(image) => defmt::info!(
+            "radio service boot: {=str} image {=u16:#06x}, {}",
+            chip.name(),
+            image,
+            source
+        ),
         None => defmt::warn!(
             "radio service boot: {=str} in bootloader {=u16:#06x}, radio disabled until firmware is written",
             chip.name(),
@@ -628,7 +640,12 @@ async fn recovery_wait(outcome: Outcome, backoff: &mut Duration) {
 }
 
 /// Write the image fetched by the updates task, after the image check when the running image has one
-async fn write_server_image<S, B>(dev: &mut Lr11xx<S, B>, chip: Chip, running: Option<u16>, image: ServerImage) -> Outcome
+async fn write_server_image<S, B>(
+    dev: &mut Lr11xx<S, B>,
+    chip: Chip,
+    running: Option<u16>,
+    image: ServerImage,
+) -> Outcome
 where
     S: SpiDevice<u8>,
     B: InputPin + Wait,
@@ -641,7 +658,11 @@ where
         return failure(error, |never| match never {});
     }
     let mut data: &[u8] = &image.data;
-    defmt::info!("radio firmware: writing {=str} image {=u16:#06x}", chip.name(), image.image);
+    defmt::info!(
+        "radio firmware: writing {=str} image {=u16:#06x}",
+        chip.name(),
+        image.image
+    );
     match update::flash(dev, &mut Delay, &mut data, chip, image.image).await {
         Ok(()) => Outcome::Installed {
             chip,
@@ -749,4 +770,3 @@ where
         }
     }
 }
-

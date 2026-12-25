@@ -248,9 +248,7 @@ where
             .await
             .map_err(radio(Step::Write { offset }))?;
     }
-    dev.bootloader_reboot(delay, false)
-        .await
-        .map_err(radio(Step::Reboot))?;
+    dev.bootloader_reboot(delay, false).await.map_err(radio(Step::Reboot))?;
     let started = dev.version().await.map_err(radio(Step::Version))?;
     match started.use_case() {
         Ok(UseCase::Bootloader) => Err(UpdateError::NotStarted),

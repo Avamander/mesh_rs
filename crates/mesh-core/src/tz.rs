@@ -632,13 +632,9 @@ fn write_hms(out: &mut dyn fmt::Write, secs: i32) -> fmt::Result {
 
 fn write_transition(out: &mut dyn fmt::Write, transition: &Transition) -> fmt::Result {
     match transition.day {
-        Day::MonthWeek { month, week, weekday } => write!(
-            out,
-            "M{}.{}.{}",
-            u32::from(month),
-            u32::from(week),
-            u32::from(weekday)
-        )?,
+        Day::MonthWeek { month, week, weekday } => {
+            write!(out, "M{}.{}.{}", u32::from(month), u32::from(week), u32::from(weekday))?
+        }
         Day::Julian1(n) => write!(out, "J{}", u32::from(n))?,
         Day::Julian0(n) => write!(out, "{}", u32::from(n))?,
     }

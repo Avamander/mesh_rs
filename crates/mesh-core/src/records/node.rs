@@ -101,7 +101,6 @@ pub struct DedupEntryRecord {
     pub roles: u8,
 }
 
-
 /// Maximum number of deduplication keys saved in a snapshot
 pub const DEDUP_SNAPSHOT_MAX: usize = 32;
 

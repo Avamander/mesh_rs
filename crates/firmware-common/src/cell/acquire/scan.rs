@@ -60,9 +60,15 @@ pub struct Preset {
 /// and NR.
 pub const PRESETS: &[Preset] = &[
     // ACMA spectrum licences in the 1800 MHz, 2 GHz and 2.5 GHz FDD bands
-    Preset { name: "Australia", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "Australia",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
     // RSM PIB 23 mobile service bands, 1800, 2100 and 2600 MHz FDD
-    Preset { name: "New Zealand", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "New Zealand",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
     // FCC PCS with G block, AWS-1 and AWS-3, WCS and AWS-4 with H block, and ISED 2500 MHz FDD.
     // Bands 2 and 4 lie inside bands 25 and 66.
     Preset {
@@ -70,25 +76,48 @@ pub const PRESETS: &[Preset] = &[
         bands: &[LTE_7, LTE_25, LTE_30, LTE_66, NR_7, NR_25, NR_30, NR_66, NR_70],
     },
     // Subtel concessions in PCS 1900, AWS and 2600 MHz FDD
-    Preset { name: "Chile", bands: &[LTE_2, LTE_7, LTE_66, NR_2, NR_7, NR_66] },
+    Preset {
+        name: "Chile",
+        bands: &[LTE_2, LTE_7, LTE_66, NR_2, NR_7, NR_66],
+    },
     // ARFM licences in 1800 and 2100 MHz, and the 2500 to 2600 MHz award is TDD band 41
-    Preset { name: "Vietnam", bands: &[LTE_1, LTE_3, NR_1, NR_3] },
+    Preset {
+        name: "Vietnam",
+        bands: &[LTE_1, LTE_3, NR_1, NR_3],
+    },
     // CEPT harmonised 1800 MHz, 2 GHz and 2.6 GHz FDD bands, and Ofcom licences in the same bands
-    Preset { name: "EU/UK", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "EU/UK",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
     // CTU licences in 1800, 2100 and 2600 MHz FDD
-    Preset { name: "Czech Republic", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "Czech Republic",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
     // ANACOM multiband auction licences in 1800, 2100 and 2600 MHz FDD
-    Preset { name: "Portugal", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "Portugal",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
     // ComCom mobile licences in 1800, 2100 and 2600 MHz FDD
-    Preset { name: "Switzerland", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "Switzerland",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
     // RDI (Agentschap Telecom) licences in 1800, 2100 and 2600 MHz FDD
-    Preset { name: "Netherlands", bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7] },
+    Preset {
+        name: "Netherlands",
+        bands: &[LTE_1, LTE_3, LTE_7, NR_1, NR_3, NR_7],
+    },
 ];
 
 /// Preset named `name`, compared without ASCII case
 #[must_use]
 pub fn preset(name: &[u8]) -> Option<&'static Preset> {
-    PRESETS.iter().find(|preset| preset.name.as_bytes().eq_ignore_ascii_case(name))
+    PRESETS
+        .iter()
+        .find(|preset| preset.name.as_bytes().eq_ignore_ascii_case(name))
 }
 
 /// Most bands scanned, which holds the union of all presets
@@ -116,7 +145,9 @@ pub fn bands(preset: Option<&Preset>) -> Bands {
 fn merged<'a>(candidates: impl Iterator<Item = &'a Band> + Clone) -> Bands {
     let mut bands = Bands::new();
     for band in candidates.clone() {
-        let wider = candidates.clone().any(|other| covers(other, band) && !covers(band, other));
+        let wider = candidates
+            .clone()
+            .any(|other| covers(other, band) && !covers(band, other));
         let repeated = bands.iter().any(|kept| covers(kept, band));
         if !wider && !repeated {
             let _ = bands.push(*band);
@@ -202,10 +233,19 @@ impl Observer for Tap<'_> {
 impl Acquirer {
     /// Scan `bands` in order and pass each cell whose MIB decodes to `found`.
     /// A [`crate::cell::request::stop`] ends the scan at the next raster point.
-    pub fn scan(&mut self, rx: &mut impl Capture, obs: &mut dyn Observer, bands: &[Band], found: &mut dyn FnMut(Found)) {
+    pub fn scan(
+        &mut self,
+        rx: &mut impl Capture,
+        obs: &mut dyn Observer,
+        bands: &[Band],
+        found: &mut dyn FnMut(Found),
+    ) {
         let stopping = crate::cell::request::stopping;
         for band in bands {
-            obs.progress(Progress::Scanning { system: band.system, band: band.number });
+            obs.progress(Progress::Scanning {
+                system: band.system,
+                band: band.number,
+            });
             match band.system {
                 System::Lte => {
                     for khz in lte_raster(band) {
@@ -239,7 +279,9 @@ impl Acquirer {
         let listing = if self.lte_sib1_block(rx, obs, &mut camp, &mut block) {
             match parse_sib1(&block) {
                 Some(sib1) if sib1.tdd => Listing::None,
-                Some(sib1) => sib1.sib16.map_or(Listing::None, |(_, period)| Listing::Broadcast { period }),
+                Some(sib1) => sib1
+                    .sib16
+                    .map_or(Listing::None, |(_, period)| Listing::Broadcast { period }),
                 None => Listing::Unknown,
             }
         } else {
@@ -256,12 +298,19 @@ impl Acquirer {
 
     /// NR cell at `khz` with its SIB1 listing, `None` when no MIB decodes
     fn scan_nr(&mut self, rx: &mut impl Capture, obs: &mut dyn Observer, khz: u32) -> Option<Found> {
-        let mut tap = Tap { inner: obs, nr_metric: 0.0 };
+        let mut tap = Tap {
+            inner: obs,
+            nr_metric: 0.0,
+        };
         let mut cell = self.nr_cell(rx, &mut tap, khz, nr::GAIN, nr::ALL_NID2).ok()?;
-        let sib1 = self.nr_sib1_block(rx, &mut tap, &mut cell).and_then(|block| parse_nr_sib1(&block));
+        let sib1 = self
+            .nr_sib1_block(rx, &mut tap, &mut cell)
+            .and_then(|block| parse_nr_sib1(&block));
         let listing = match sib1 {
             Some(sib1) => match sib1.sib9() {
-                Some(index) if sib1.si[index].broadcasting => Listing::Broadcast { period: sib1.si[index].period },
+                Some(index) if sib1.si[index].broadcasting => Listing::Broadcast {
+                    period: sib1.si[index].period,
+                },
                 Some(_) => Listing::OnRequest,
                 None => Listing::None,
             },

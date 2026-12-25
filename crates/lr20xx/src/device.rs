@@ -152,13 +152,16 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
     pub async fn lora_rx_stats(&mut self) -> Result<[u16; 4], RadioError> {
         let mut rsp = [0; 10];
         self.read(&cmd_lora::get_lora_rx_stats_req(), &mut rsp).await?;
-        Ok(core::array::from_fn(|i| u16::from_be_bytes([rsp[2 + 2 * i], rsp[3 + 2 * i]])))
+        Ok(core::array::from_fn(|i| {
+            u16::from_be_bytes([rsp[2 + 2 * i], rsp[3 + 2 * i]])
+        }))
     }
 
     /// The PA_LF OCP threshold level, register 0x00F40300 bits 24:19 (DS §23.7)
     pub async fn ocp_lf_level(&mut self) -> Result<u8, RadioError> {
         let mut rsp = [0; 6];
-        self.read(&cmd_regmem::read_reg_mem32_req(0x00F4_0300, 1), &mut rsp).await?;
+        self.read(&cmd_regmem::read_reg_mem32_req(0x00F4_0300, 1), &mut rsp)
+            .await?;
         let word = u32::from_be_bytes([rsp[2], rsp[3], rsp[4], rsp[5]]);
         Ok(((word >> 19) & 0x3f) as u8)
     }
@@ -176,7 +179,8 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
     /// (DS §7.3.7).
     pub async fn timestamp_value(&mut self, index: cmd_common::TimestampIndex) -> Result<u32, RadioError> {
         let mut rsp = cmd_common::TimestampValueRsp::new();
-        self.read(&cmd_common::get_timestamp_value_req(index), rsp.as_mut()).await?;
+        self.read(&cmd_common::get_timestamp_value_req(index), rsp.as_mut())
+            .await?;
         Ok(rsp.timestamp())
     }
 

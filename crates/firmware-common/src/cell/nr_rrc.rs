@@ -139,7 +139,11 @@ pub fn parse_nr_sib1(data: &[u8]) -> Option<NrSib1> {
             }
             b.skip(if options & 2 != 0 { 5 } else { 0 })?;
         }
-        *slot = NrSiMessage { period, broadcasting, types };
+        *slot = NrSiMessage {
+            period,
+            broadcasting,
+            types,
+        };
     }
     sib1.si_count = count as u8;
     sib1.window_slots = *WINDOWS.get(b.constrained(WINDOWS.len() as u64)? as usize)?;
@@ -204,7 +208,12 @@ fn serving_cell_config_common(b: &mut Bits<'_>, sib1: &mut NrSib1) -> Option<()>
                 let k0 = if b.bit()? { b.constrained(33)? as u8 } else { 0 };
                 let type_b = b.bit()?;
                 let (start, length) = sliv(b.bits(7)? as u8);
-                *row = PdschAllocation { k0, type_b, start, length };
+                *row = PdschAllocation {
+                    k0,
+                    type_b,
+                    start,
+                    length,
+                };
             }
             sib1.allocation_count = count as u8;
         }
@@ -218,7 +227,11 @@ fn serving_cell_config_common(b: &mut Bits<'_>, sib1: &mut NrSib1) -> Option<()>
 /// First symbol and length of a PDSCH start and length indicator (38.214 5.1.2.1)
 fn sliv(value: u8) -> (u8, u8) {
     let (high, low) = (value / 14, value % 14);
-    if high + low < 14 { (low, high + 1) } else { (13 - low, 15 - high) }
+    if high + low < 14 {
+        (low, high + 1)
+    } else {
+        (13 - low, 15 - high)
+    }
 }
 
 /// Read `searchSpaceOtherSystemInformation` and its entry of `commonSearchSpaceList` from
@@ -279,7 +292,11 @@ fn skip_control_resource_set(b: &mut Bits<'_>) -> Option<()> {
 fn search_space(b: &mut Bits<'_>) -> Option<NrSearchSpace> {
     let present = b.bits(6)?;
     let has = |n: u32| present >> (5 - n) & 1 == 1;
-    let mut space = NrSearchSpace { id: b.constrained(40)? as u8, duration: 1, ..NrSearchSpace::default() };
+    let mut space = NrSearchSpace {
+        id: b.constrained(40)? as u8,
+        duration: 1,
+        ..NrSearchSpace::default()
+    };
     if has(0) {
         space.coreset = b.constrained(12)? as u8;
     }
@@ -410,7 +427,12 @@ pub fn parse_nr_system_information(data: &[u8]) -> Option<NrSystemInfo> {
     }
     let _options = b.bits(2)?;
     let count = b.constrained(32)? as usize + 1;
-    let mut info = NrSystemInfo { types: 0, extensions: 0, sib9: None, truncated: false };
+    let mut info = NrSystemInfo {
+        types: 0,
+        extensions: 0,
+        sib9: None,
+        truncated: false,
+    };
     for index in 0..count {
         if b.bit()? {
             let extension = b.small()?;

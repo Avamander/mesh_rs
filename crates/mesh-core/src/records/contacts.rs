@@ -13,7 +13,6 @@ pub struct PathRecord {
     pub hops: Vec<u8>,
 }
 
-
 /// A contact record. Appended only on material change (new key/path/name) to preserve flash wear
 #[derive(Debug, PartialEq, Eq, Encode, RecordDecode)]
 pub struct ContactRecord {
@@ -58,7 +57,6 @@ pub struct ContactRecord {
     #[n(12)]
     pub sync_since: Option<u32>,
 }
-
 
 impl Record for ContactRecord {
     fn version(&self) -> u8 {
@@ -109,7 +107,6 @@ pub struct AdvertRecord {
     pub payload: Vec<u8>,
 }
 
-
 impl Record for AdvertRecord {
     fn version(&self) -> u8 {
         self.version
@@ -125,7 +122,6 @@ pub struct AclRecord {
     pub entries: Vec<AclEntryRecord>,
 }
 
-
 /// One permission grant: whose key, and what it may do
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
 pub struct AclEntryRecord {
@@ -134,7 +130,6 @@ pub struct AclEntryRecord {
     #[n(1)]
     pub perms: u8,
 }
-
 
 impl Record for AclRecord {
     fn version(&self) -> u8 {

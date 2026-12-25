@@ -1461,7 +1461,11 @@ impl State {
 
     /// Drop the pending status, telemetry and binary requests to `peer`
     pub fn drop_pending_reqs(&mut self, peer: &[u8; 32]) {
-        for table in [&mut self.pending_statuses, &mut self.pending_telemetry, &mut self.pending_binary] {
+        for table in [
+            &mut self.pending_statuses,
+            &mut self.pending_telemetry,
+            &mut self.pending_binary,
+        ] {
             table.retain(|e| &e.peer != peer);
         }
     }
@@ -1622,7 +1626,11 @@ impl State {
         let Some(since) = self.sessions.iter().find(|s| &s.client == client).map(|s| s.sync_since) else {
             return 0;
         };
-        let n = self.posts.iter().filter(|p| p.timestamp > since && &p.author != client).count();
+        let n = self
+            .posts
+            .iter()
+            .filter(|p| p.timestamp > since && &p.author != client)
+            .count();
         u8::try_from(n).unwrap_or(u8::MAX)
     }
 
