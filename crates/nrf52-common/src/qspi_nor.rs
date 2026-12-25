@@ -50,15 +50,12 @@ const SPIN_LIMIT: u32 = 100_000;
 /// `RDID` responses read from an unresponsive or undriven bus
 const NO_CHIP: [[u8; 3]; 2] = [[0x00; 3], [0xFF; 3]];
 
-/// `PSEL.CONNECT`: the bit that marks a pin as *not* connected to the peripheral
+/// `PSEL.CONNECT` bit, 1 for a pin that is not connected to the peripheral
 const PSEL_DISCONNECTED: u32 = 1 << 31;
-/// SCK delay, in units of 64 MHz clock periods
+/// Minimum CSN high time between commands (`SCKDELAY`), in 16 MHz periods of 62.5 ns
 const SCK_DELAY: u8 = 80;
 
-/// The part on one board's bus, with every parameter the driver needs.
-/// The pins go to
-/// [`Flash::new`] instead, since they are typed peripherals, and the wake routine reads PSEL
-/// numbers from the pins.
+/// Board-specific flash chip parameters (pins are passed separately to [`Flash::new`])
 #[derive(Clone, Copy)]
 pub struct Chip {
     /// The expected `RDID` response, checked by the self-test rather than the session path, since

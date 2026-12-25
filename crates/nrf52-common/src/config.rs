@@ -39,7 +39,7 @@ pub(crate) fn config_under_softdevice(lfclk: LfclkSource) -> embassy_nrf::config
 ///
 /// **Board-specific: only call this where the DC/DC inductors are fitted.** Setting `DCDCEN` without
 /// the LC filter leaves the output unstable.
-/// Once the SoftDevice owns the register, the call goes through the SoftDevice instead.
+/// While the SoftDevice is enabled, use [`enable_dcdc_via_softdevice`] instead.
 /// This sets REG1 only, and `DCDCEN0` controls the upstream HV regulator.
 pub(crate) fn enable_dcdc() {
     embassy_nrf::pac::POWER.dcdcen().write(|w| w.set_dcdcen(true));

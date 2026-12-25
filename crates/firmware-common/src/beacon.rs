@@ -74,8 +74,16 @@ impl Region {
     /// Airtime of the beacon frame in microseconds, with an implicit header and no PHY CRC
     #[must_use]
     pub fn airtime_us(&self) -> u64 {
-        mesh_core::airtime::lora_airtime_us(self.sf, self.bw_hz, self.cr_denom, self.preamble, self.len, false, false)
-            .map_or(0, u64::from)
+        mesh_core::airtime::lora_airtime_us(
+            self.sf,
+            self.bw_hz,
+            self.cr_denom,
+            self.preamble,
+            self.len,
+            false,
+            false,
+        )
+        .map_or(0, u64::from)
     }
 }
 
@@ -168,14 +176,12 @@ pub enum Reject {
 
 /// CRC-16 with polynomial 0x1021 and initial value 0, MSB first
 fn crc16(data: &[u8]) -> u16 {
-    let mut crc = 0u16;
-    for &byte in data {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
-        }
-    }
-    crc
+    data.iter().fold(0, |crc: u16, &byte| {
+        // Eight steps at once, where `x >> 4` is the part of the x^12 term that falls back into the byte
+        let mut x = (crc >> 8) ^ u16::from(byte);
+        x ^= x >> 4;
+        (crc << 8) ^ (x << 12) ^ (x << 5) ^ x
+    })
 }
 
 /// 24-bit little-endian two's complement value

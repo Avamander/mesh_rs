@@ -15,6 +15,19 @@ pub fn encode(bytes: &[u8]) -> String {
     s
 }
 
+/// Decode two hex digits (either case) per byte of `out`, returning `None` on a length mismatch or non-hex digit
+#[must_use]
+pub fn decode_into(hex: &[u8], out: &mut [u8]) -> Option<()> {
+    if hex.len() != 2 * out.len() {
+        return None;
+    }
+    for (byte, pair) in out.iter_mut().zip(hex.as_chunks::<2>().0) {
+        let nibble = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(())
+}
+
 /// Decode an even-length hex string into bytes, or `None` if empty, odd-length, or non-hex.
 /// Leading and trailing ASCII whitespace is trimmed first.
 #[must_use]

@@ -803,12 +803,6 @@ fn index_of(pages: &[Page], page: Page) -> Option<usize> {
 pub struct Info {
     pub node_name: &'static str,
     pub role: Role,
-    pub freq_hz: u32,
-    pub sf: u8,
-    pub bw_hz: u32,
-    /// Coding-rate denominator: 5 to 8 for rates 4/5 to 4/8
-    pub cr_denom: u8,
-    pub tx_power_dbm: i32,
     /// Node public key, of which the identity page shows the first three bytes, or the reason there is none
     pub address: Result<[u8; 32], IdentityFault>,
 }
@@ -831,6 +825,8 @@ pub struct Live {
     pub last_rx: Option<(i8, i8)>,
     pub tx_queue: u8,
     pub noise_floor: Option<i16>,
+    /// Radio settings, `None` before the radio has started
+    pub radio: Option<radio::Modulation>,
     /// Total TX airtime since boot, in microseconds, counted when each transmission starts.
     /// Queued packets are excluded.
     pub tx_airtime_us: u64,
@@ -908,6 +904,7 @@ pub fn gather(uptime_secs: u64) -> Live {
         last_rx: radio::last_rx_signal_on(PRIMARY),
         tx_queue: radio::tx_queue_len_on(PRIMARY),
         noise_floor: radio::noise_floor_dbm_on(PRIMARY),
+        radio: radio::modulation(),
         tx_airtime_us: engine::tx_airtime_us(),
         #[cfg(feature = "net")]
         link: netcfg::link(),
@@ -1014,7 +1011,7 @@ where
         Page::Recent => draw_recent(d, style, &mut cur, live)?,
         Page::Traffic => traffic_rows(d, style, &mut cur, live)?,
         Page::Radio => {
-            draw_radio(d, style, &mut cur, info, live)?;
+            draw_radio(d, style, &mut cur, live)?;
             if !listed.contains(&Page::Traffic) {
                 traffic_rows(d, style, &mut cur, live)?;
             }
@@ -1263,6 +1260,9 @@ where
     Ok(())
 }
 
+/// Text shown in place of the radio settings before the radio has started
+pub const RADIO_OFF: &str = "Radio not started";
+
 /// Draw the address, role, radio settings and firmware version below the node name, with the
 /// messages waiting for the phone in a second column beside a chat node's address.
 fn draw_identity<D, C>(d: &mut D, style: &Style<C>, cur: &mut Cursor, info: &Info, live: &Live) -> Result<(), D::Error>
@@ -1278,28 +1278,35 @@ where
     } else {
         let _ = write!(l, "{}  {}", role_word(info.role), address_text(&info.address));
     }
-    let tone = if info.address.is_ok() { Tone::Normal } else { Tone::Fault };
+    let tone = if info.address.is_ok() {
+        Tone::Normal
+    } else {
+        Tone::Fault
+    };
     row(d, style, cur, &l, tone)?;
     // Only a chat node with an identity serves a phone, and only its address row leaves the column room
     if info.role == Role::Chat && info.address.is_ok() {
         l.clear();
         let _ = write!(l, "recv: {}", live.recv_waiting);
-        let tone = if live.recv_waiting > 0 { Tone::Warning } else { Tone::Normal };
+        let tone = if live.recv_waiting > 0 {
+            Tone::Warning
+        } else {
+            Tone::Normal
+        };
         let at = cur.place.offset + Point::new(style.left + cur.band as i32 / 2, first);
         text(d, at, style.tone_style(tone), &l)?;
     }
     l.clear();
-    let _ = write!(
-        l,
-        "{}.{:03} MHz",
-        info.freq_hz / 1_000_000,
-        (info.freq_hz % 1_000_000) / 1000
-    );
-    row(d, style, cur, &l, Tone::Normal)?;
-    l.clear();
-    let _ = write!(l, "SF{} BW{}", u32::from(info.sf), BandwidthKhz(info.bw_hz));
-    row(d, style, cur, &l, Tone::Normal)?;
-    l.clear();
+    if let Some(radio) = &live.radio {
+        let _ = write!(l, "{}.{:03} MHz", radio.freq_khz / 1000, radio.freq_khz % 1000);
+        row(d, style, cur, &l, Tone::Normal)?;
+        l.clear();
+        let _ = write!(l, "SF{} BW{}", u32::from(radio.sf), BandwidthKhz(radio.bw_hz));
+        row(d, style, cur, &l, Tone::Normal)?;
+        l.clear();
+    } else {
+        row(d, style, cur, RADIO_OFF, Tone::Fault)?;
+    }
     let _ = write!(l, "fw {}", FIRMWARE_VERSION_NUMBER);
     row(d, style, cur, &l, Tone::Normal)
 }
@@ -1352,7 +1359,7 @@ where
     }
     let mut end: Line = Line::new();
     for advert in &live.recent {
-        if !fits(d, style, cur) {
+        if cur.rows_left(style) == 0 {
             break;
         }
         end.clear();
@@ -1373,12 +1380,6 @@ where
     Ok(())
 }
 
-/// Whether one more body row fits within the display height, including descenders
-fn fits<D: Dimensions, C: PixelColor>(d: &D, style: &Style<C>, cur: &Cursor) -> bool {
-    let descent = (style.body.character_size.height - style.body.baseline) as i32;
-    cur.place.offset.y + cur.y + descent <= d.bounding_box().size.height as i32
-}
-
 /// Format how long ago in one unit: seconds under a minute, then minutes, hours and days
 fn fmt_age(l: &mut Line, secs: u64) {
     let _ = if secs < 60 {
@@ -1393,20 +1394,23 @@ fn fmt_age(l: &mut Line, secs: u64) {
 }
 
 /// Draw radio settings, TX power and airtime
-fn draw_radio<D, C>(d: &mut D, style: &Style<C>, cur: &mut Cursor, info: &Info, live: &Live) -> Result<(), D::Error>
+fn draw_radio<D, C>(d: &mut D, style: &Style<C>, cur: &mut Cursor, live: &Live) -> Result<(), D::Error>
 where
     C: PixelColor,
     D: DrawTarget<Color = C>,
 {
+    let Some(radio) = &live.radio else {
+        return row(d, style, cur, RADIO_OFF, Tone::Fault);
+    };
     let mut l: Line = Line::new();
     let _ = write!(
         l,
         "{}.{:03} SF{} BW{} CR{}",
-        info.freq_hz / 1_000_000,
-        (info.freq_hz % 1_000_000) / 1000,
-        u32::from(info.sf),
-        BandwidthKhz(info.bw_hz),
-        u32::from(info.cr_denom)
+        radio.freq_khz / 1000,
+        radio.freq_khz % 1000,
+        u32::from(radio.sf),
+        BandwidthKhz(radio.bw_hz),
+        u32::from(radio.cr)
     );
     row(d, style, cur, &l, Tone::Normal)?;
     l.clear();
@@ -1414,7 +1418,7 @@ where
     let _ = write!(
         l,
         "TX {} dBm  Air {}.{} s",
-        info.tx_power_dbm,
+        radio.tx_power_dbm,
         air_ms / 1000,
         (air_ms % 1000) / 100
     );
@@ -1498,14 +1502,7 @@ where
     let mut l: Line = Line::new();
     match live.link.address {
         Some(a) => {
-            let _ = write!(
-                l,
-                "{}.{}.{}.{}",
-                u32::from(a[0]),
-                u32::from(a[1]),
-                u32::from(a[2]),
-                u32::from(a[3])
-            );
+            let _ = write!(l, "{}", crate::addr_fmt::Ipv4(a));
         }
         None => {
             let _ = write!(l, "No IP address");
@@ -1652,11 +1649,8 @@ pub fn long_press(page: Page, cmds: Option<&crate::CompanionCmdSender>) -> LongP
             }
         }
         Page::Identity => match cmds {
-            Some(cmds) => {
-                let _ = cmds.try_send(Command::AdvertiseLocal);
-                LongPress::Advert
-            }
-            None => LongPress::None,
+            Some(cmds) if cmds.try_send(Command::AdvertiseLocal).is_ok() => LongPress::Advert,
+            _ => LongPress::None,
         },
         Page::Ext(slot) => {
             if provider().long_press(slot) {
