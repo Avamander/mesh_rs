@@ -55,10 +55,23 @@ pub fn derived_transport_keys(regions: &[Region]) -> Vec<[u8; 16]> {
 /// HMAC-SHA256. `0x0000`/`0xFFFF` are remapped to `0x0001`/`0xFFFE`.
 #[must_use]
 pub fn calc_transport_code(key: &[u8; 16], payload_type: u8, payload: &[u8]) -> u16 {
+    transport_code_of(key, &transport_code_input(payload_type, payload))
+}
+
+/// HMAC input of a packet's transport code: the payload type byte followed by the payload.
+/// Built once for a packet that is checked against several keys.
+#[must_use]
+pub fn transport_code_input(payload_type: u8, payload: &[u8]) -> alloc::vec::Vec<u8> {
     let mut data = alloc::vec::Vec::with_capacity(1 + payload.len());
     data.push(payload_type);
     data.extend_from_slice(payload);
-    let digest = mac::hmac_sha256(key, &data);
+    data
+}
+
+/// Transport code under `key` for `input` from [`transport_code_input`]
+#[must_use]
+pub fn transport_code_of(key: &[u8; 16], input: &[u8]) -> u16 {
+    let digest = mac::hmac_sha256(key, input);
     match u16::from_le_bytes(digest[..2].try_into().unwrap()) {
         0 => 1,
         0xFFFF => 0xFFFE,

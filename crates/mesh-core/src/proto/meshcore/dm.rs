@@ -51,19 +51,17 @@ const GROUP_HMAC_KEY_LEN: usize = 16;
 /// AES-128-ECB encrypt (key `secret[..16]`) then prepend a 2-byte MAC keyed over
 /// `secret[..hmac_key_len]`, yielding `[mac(2) || ciphertext]`.
 fn seal(secret: &[u8; 32], hmac_key_len: usize, plaintext: &[u8]) -> Result<Vec<u8>, ProtoError> {
-    let ct = if plaintext.is_empty() {
-        Vec::new()
-    } else {
-        let mut pt = plaintext.to_vec();
-        pt.resize(pt.len().next_multiple_of(BLOCK_LEN), 0); // zero-pad to a block multiple
-        aes_ecb::encrypt_blocks_in_place(aes_key(secret), &mut pt)?;
-        pt
-    };
-    let tag = mac::tag2(&secret[..hmac_key_len], &ct);
-
-    let mut out = Vec::with_capacity(MAC_LEN + ct.len());
-    out.extend_from_slice(&tag);
-    out.extend_from_slice(&ct);
+    // The ciphertext is encrypted in the output buffer, after the bytes reserved for the MAC
+    let ct_len = plaintext.len().next_multiple_of(BLOCK_LEN);
+    let mut out = Vec::with_capacity(MAC_LEN + ct_len);
+    out.extend_from_slice(&[0; MAC_LEN]);
+    out.extend_from_slice(plaintext);
+    out.resize(MAC_LEN + ct_len, 0); // zero-pad to a block multiple
+    let (tag, ct) = out.split_at_mut(MAC_LEN);
+    if !ct.is_empty() {
+        aes_ecb::encrypt_blocks_in_place(aes_key(secret), ct)?;
+    }
+    tag.copy_from_slice(&mac::tag2(&secret[..hmac_key_len], ct));
     Ok(out)
 }
 

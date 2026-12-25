@@ -452,7 +452,8 @@ impl Frame {
         if self.route.has_transport_codes() != self.transport_codes.is_some() {
             return Err(ProtoError::BadHeader);
         }
-        let mut out = Vec::with_capacity(2 + self.path.hops().len() + extra.len() + payload.len());
+        let codes_len = if self.transport_codes.is_some() { 4 } else { 0 };
+        let mut out = Vec::with_capacity(2 + codes_len + self.path.hops().len() + extra.len() + payload.len());
         let hdr = (self.version << 6) | (self.payload_type << 2) | (self.route as u8);
         out.push(hdr);
         if let Some(tc) = self.transport_codes {

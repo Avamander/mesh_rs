@@ -178,7 +178,7 @@ fn replay_and_unix_time() {
 
     let mut b1 = Vec::new();
     b_proto.ingest_first(Frame::parse(&adv_t100).unwrap(), None, &mut b_state, 0, &mut b1);
-    // Bob's first advert from Alice: the signature verifies, she is learned new, DM secret cached
+    // Bob's first advert from Alice: signature verifies and Alice is added as a new contact without a DM secret
     assert!(matches!(
         deliver(&b1),
         Some(Event::Advert { public_key, is_new, .. })
@@ -186,7 +186,7 @@ fn replay_and_unix_time() {
     ));
     let c = b_state.contact(&alice.public_key()).expect("alice learned as contact");
     assert_eq!(c.last_advert_ts, 100);
-    assert!(c.shared_secret.is_some(), "DM secret cached on advert");
+    assert!(c.shared_secret.is_none());
 
     // Replay (ts 100 <= 100) dropped
     let mut b2 = Vec::new();

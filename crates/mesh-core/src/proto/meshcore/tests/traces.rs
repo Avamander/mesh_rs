@@ -252,6 +252,7 @@ fn discovery_surfaces_both_paths() {
         bob_id.clone(),
         Config {
             self_telemetry: Some(response::SelfTelemetry::from_battery_mv(3300)),
+            telemetry_modes: TelemetryModes::default().with_mode(TelemetryClass::Base, TelemetryMode::AllowAll),
             ..Config::default()
         },
     );
@@ -348,6 +349,7 @@ fn discovery_caches_missing_path() {
         bob_id,
         Config {
             self_telemetry: Some(response::SelfTelemetry::from_battery_mv(3300)),
+            telemetry_modes: TelemetryModes::default().with_mode(TelemetryClass::Base, TelemetryMode::AllowAll),
             ..Config::default()
         },
     );
@@ -398,6 +400,7 @@ fn discovery_claim_needs_tag() {
         bob_id.clone(),
         Config {
             self_telemetry: Some(response::SelfTelemetry::from_battery_mv(3300)),
+            telemetry_modes: TelemetryModes::default().with_mode(TelemetryClass::Base, TelemetryMode::AllowAll),
             ..Config::default()
         },
     );
