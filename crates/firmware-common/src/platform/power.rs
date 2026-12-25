@@ -451,9 +451,10 @@ pub fn hold_awake_long() -> LongAwake {
 /// Seconds after the last input for which the CPU runs at full speed behind a lit panel that needs no running clocks
 const PANEL_BUSY_SECS: u32 = 30;
 
+type CpuSpeedHook = BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>>;
+
 /// CPU clock switch, registered by a chip crate that has one. `true` requests full speed
-static CPU_SPEED_HOOK: BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn(bool)>>> =
-    BlockingMutex::new(Cell::new(None));
+static CPU_SPEED_HOOK: CpuSpeedHook = BlockingMutex::new(Cell::new(None));
 /// Whether the board runs the CPU slow except under a [`CpuHold`] or [`LinkHold`]
 static SLOW_CPU_BOARD: AtomicBool = AtomicBool::new(false);
 /// Number of active [`CpuHold`] guards

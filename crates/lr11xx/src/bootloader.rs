@@ -63,7 +63,7 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
     /// Writes up to [`CHUNK_BYTES`] of an encrypted image at `offset`, which the chip decrypts and programs in about
     /// 3.6 ms before BUSY falls.
     pub async fn write_flash_encrypted(&mut self, offset: u32, data: &[u8]) -> Result<()> {
-        debug_assert!(data.len() <= CHUNK_BYTES && data.len() % 4 == 0);
+        debug_assert!(data.len() <= CHUNK_BYTES && data.len().is_multiple_of(4));
         self.write_data(Opcode::BlWriteFlashEncrypted, &offset.to_be_bytes(), data)
             .await?;
         Ok(())
@@ -79,7 +79,7 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
 
     /// Sends up to [`CHUNK_BYTES`] of an encrypted image at `offset` to the image check of a chip in transceiver mode
     pub async fn check_image_chunk(&mut self, offset: u32, data: &[u8]) -> Result<()> {
-        debug_assert!(data.len() <= CHUNK_BYTES && data.len() % 4 == 0);
+        debug_assert!(data.len() <= CHUNK_BYTES && data.len().is_multiple_of(4));
         self.write_data(Opcode::CryptoCheckEncryptedFirmwareImage, &offset.to_be_bytes(), data)
             .await?;
         Ok(())
