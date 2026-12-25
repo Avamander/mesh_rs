@@ -90,22 +90,22 @@ impl RadioConfig {
     /// symbols themselves plus about half a symbol of post-processing on the SX126x and LR11xx.
     #[must_use]
     pub fn cad_us(self, symbols: u8) -> u64 {
-        self.symbol_us().saturating_mul(u64::from(symbols) * 2 + 1) / 2
+        self.symbol_us() * (u64::from(symbols) * 2 + 1) / 2
     }
 
     /// Timeout (ms) for a CAD of `symbols` symbols, after which the detector is treated as wedged
     #[must_use]
     pub fn cad_wait_ms(self, symbols: u8) -> u64 {
-        (self.symbol_us().saturating_mul(u64::from(symbols) + 1) / 1000 + 100).max(200)
+        (self.symbol_us() * (u64::from(symbols) + 1) / 1000 + 100).max(200)
     }
 
     /// Worst-case duration (µs) of a single-shot RX window of `window_symbols`: the window, a
     /// max-length (255-byte) frame still arriving at expiry, plus 2 s slack. Guards a wedged IRQ.
     #[must_use]
     pub fn rx_guard_us(self, window_symbols: u16) -> u64 {
-        let window_us = self.symbol_us().saturating_mul(u64::from(window_symbols));
+        let window_us = self.symbol_us() * u64::from(window_symbols);
         let max_frame_us = u64::from(self.airtime_us(255).unwrap_or(0));
-        window_us.saturating_add(max_frame_us).saturating_add(2_000_000)
+        window_us + max_frame_us + 2_000_000
     }
 
     /// True modulation width (Hz) for a nominal kHz bandwidth.
@@ -168,14 +168,6 @@ impl Modem {
     pub fn airtime_us(self, payload_len: usize) -> Result<u32, ProtoError> {
         match self {
             Modem::Lora(lora) => lora.airtime_us(payload_len),
-        }
-    }
-
-    /// Maximum single-frame payload size in bytes for this modem
-    #[must_use]
-    pub fn max_payload(self) -> usize {
-        match self {
-            Modem::Lora(_) => 255, // MeshCore LoRa single-frame limit
         }
     }
 }
