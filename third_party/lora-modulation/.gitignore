@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+
+crates/*/Cargo.lock
+crates/*/target
+
+*.local.toml
