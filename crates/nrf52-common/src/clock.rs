@@ -58,6 +58,7 @@ mod bits {
 
 /// Decode `RESETREAS`, which is cumulative until cleared so it can have several bits set at once.
 /// No bit set means the on-chip reset generator fired (power-on or brownout, indistinguishable).
+/// The fleet bootloader clears `RESETPIN` and `OFF`, so a pin reset and a GPIO wake also read as no bit set after it.
 /// A wake bit takes precedence over a reset bit, since leaving System OFF is itself a reset,
 /// and a lockup takes precedence over the other resets.
 fn decode(reas: u32) -> ResetCause {
