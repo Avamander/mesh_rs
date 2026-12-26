@@ -442,6 +442,8 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
     // Read when `reboot` arrives, since the maintenance task attaches after this loop may start
     engine.set_reboot_served(Some(crate::maintenance::reboot_served));
     engine.set_power_off_served(Some(crate::power::power_off_available));
+    #[cfg(feature = "rtc-wake")]
+    engine.set_wake_alarm_ready(Some(crate::power::wake_alarm_ready));
     engine.set_ota_dfu(Some(crate::dfu::ota_dfu_ready));
     engine.set_board_settings(Some(crate::vendor::run_remote_setting));
 

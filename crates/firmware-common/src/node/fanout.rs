@@ -203,6 +203,8 @@ impl EventTag {
             Event::ClockSet(_) => defmt::intern!("ClockSet"),
             Event::ClockReset => defmt::intern!("ClockReset"),
             Event::PowerOff => defmt::intern!("PowerOff"),
+            #[cfg(feature = "rtc-wake")]
+            Event::PowerOffFor(_) => defmt::intern!("PowerOffFor"),
             Event::Reboot => defmt::intern!("Reboot"),
             Event::OtaDfu(_) => defmt::intern!("OtaDfu"),
             Event::FemRxGainChanged(_) => defmt::intern!("FemRxGainChanged"),

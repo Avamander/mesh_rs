@@ -19,6 +19,8 @@ budget-psram = []
 budget-hidpi = []
 defmt = ["dep:defmt", "mesh-qos?/defmt"]
 crypto-hw-only = []
+# `poweroff <minutes>`, for a board whose RTC alarm wakes the MCU from its power-off.
+rtc-wake = ["meshcore"]
 # The stored record schemas and their mappings to engine state, shared by firmware flash and the host daemon.
 records = ["meshcore", "dep:minicbor", "dep:mesh-record-derive"]
 

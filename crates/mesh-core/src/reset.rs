@@ -32,6 +32,8 @@ pub enum ResetCause {
     WokeDebug,
     /// Woke from the deepest sleep on an NFC field
     WokeNfc,
+    /// Woke from the deepest sleep on the alarm of an external RTC
+    WokeAlarm,
     /// Some other reset the chip does not name, with RAM intact
     Warm,
 }
@@ -53,6 +55,7 @@ impl ResetCause {
             ResetCause::WokeDebug => 9,
             ResetCause::WokeNfc => 10,
             ResetCause::Warm => 11,
+            ResetCause::WokeAlarm => 12,
         }
     }
 
@@ -73,6 +76,7 @@ impl ResetCause {
             9 => Some(ResetCause::WokeDebug),
             10 => Some(ResetCause::WokeNfc),
             11 => Some(ResetCause::Warm),
+            12 => Some(ResetCause::WokeAlarm),
             _ => None,
         }
     }
@@ -93,6 +97,7 @@ impl ResetCause {
             ResetCause::WokeVoltage => "woke on voltage",
             ResetCause::WokeDebug => "woke on debugger",
             ResetCause::WokeNfc => "woke on NFC",
+            ResetCause::WokeAlarm => "woke on alarm",
             ResetCause::Warm => "warm reset",
         }
     }

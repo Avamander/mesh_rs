@@ -1027,6 +1027,11 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
         self.cfg.power_off_served = served;
     }
 
+    #[cfg(feature = "rtc-wake")]
+    fn set_wake_alarm_ready(&mut self, ready: Option<fn() -> bool>) {
+        self.cfg.wake_alarm_ready = ready;
+    }
+
     fn set_ota_dfu(&mut self, check: Option<crate::DfuCheck>) {
         self.cfg.ota_dfu = check;
     }

@@ -79,6 +79,10 @@ pub trait MeshProtocol: Sized {
     /// Install the board power-off check consulted by the `poweroff` CLI command
     fn set_power_off_served(&mut self, _served: Option<fn() -> bool>) {}
 
+    /// Install the RTC time check consulted by the `poweroff <minutes>` CLI command
+    #[cfg(feature = "rtc-wake")]
+    fn set_wake_alarm_ready(&mut self, _ready: Option<fn() -> bool>) {}
+
     /// Install the board check consulted by the `start ota` and `ota coded` CLI commands
     fn set_ota_dfu(&mut self, _check: Option<crate::DfuCheck>) {}
 

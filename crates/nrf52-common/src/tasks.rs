@@ -236,6 +236,10 @@ pub struct PowerOffHooks<S = firmware_common::power_off::NoHooks> {
 /// System OFF latches pad state, so every pin keeps the level set here.
 pub async fn power_off<S: PrepareHooks>(hooks: PowerOffHooks<S>) -> ! {
     firmware_common::power::serve_power_off().await;
+    // Only a rising VBUS wakes the chip, so a connected cable does not prevent System OFF
+    if crate::supply::bus_powered() {
+        defmt::info!("power off: USB power is connected, and reconnecting the cable starts the node");
+    }
 
     if let Some(hook) = hooks.before_prepare {
         hook().await;

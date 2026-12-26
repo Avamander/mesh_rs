@@ -1016,6 +1016,44 @@ pub fn power_off_available() -> bool {
     POWER_OFF_SERVED.load(Ordering::Relaxed)
 }
 
+/// Minutes until the wake alarm of a requested timed power-off
+#[cfg(feature = "rtc-wake")]
+static TIMED_POWER_OFF: Signal<CriticalSectionRawMutex, core::num::NonZeroU16> = Signal::new();
+/// Whether the RTC reported a valid time at its last read or write
+#[cfg(feature = "rtc-wake")]
+static WAKE_ALARM_READY: AtomicBool = AtomicBool::new(false);
+
+/// Request a power-off that ends after `minutes`.
+/// The RTC task sets the alarm and then calls [`request_power_off`].
+/// Returns `false` where no power-off task runs.
+#[cfg(feature = "rtc-wake")]
+pub fn request_timed_power_off(minutes: core::num::NonZeroU16) -> bool {
+    let served = power_off_available();
+    if served {
+        TIMED_POWER_OFF.signal(minutes);
+    }
+    served
+}
+
+/// Wait for a timed power-off request in the RTC task, and return its minutes
+#[cfg(feature = "rtc-wake")]
+pub fn wait_timed_power_off() -> impl Future<Output = core::num::NonZeroU16> {
+    TIMED_POWER_OFF.wait()
+}
+
+/// Publish whether the RTC has a valid time to compare an alarm with
+#[cfg(feature = "rtc-wake")]
+pub fn note_wake_alarm_ready(ready: bool) {
+    WAKE_ALARM_READY.store(ready, Ordering::Relaxed);
+}
+
+/// Whether the RTC has a valid time to compare an alarm with
+#[cfg(feature = "rtc-wake")]
+#[must_use]
+pub fn wake_alarm_ready() -> bool {
+    WAKE_ALARM_READY.load(Ordering::Relaxed)
+}
+
 /// Register the board power-off task to handle pending power-off requests.
 /// Without an `attach_power_off` call, power-off requests are rejected.
 pub fn attach_power_off() {
