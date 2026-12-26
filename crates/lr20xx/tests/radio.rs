@@ -211,6 +211,14 @@ fn phy_transmits_after_cold_start_and_retains_configuration_across_warm_sleep() 
     spi.command(&[1, 0x15, 8, 0, 0x28, 0, 0]); // TX_DONE | TIMEOUT
     spi.command(&[2, 0x0d, 0, 0, 0]);
     spi.query(&[1, 0x17], &[7, 1, 0, 8, 0, 0]);
+    spi.frame(&[1, 0x27, 2], &[]); // warm sleep
+    spi.frame(&[1, 0], &[]);
+    spi.command(&[1, 0x28, 0]);
+    spi.command(&[2, 6, 2]); // fallback Standby XOSC
+    spi.command(&[1, 0x28, 1]);
+    spi.command(&[2, 6, 1]); // fallback Standby RC, selected in standby
+    spi.command(&[1, 0x28, 0]);
+    spi.frame(&[1, 0x27, 2], &[]); // the chip was left awake, so a second sleep is sent
 
     let busy = Cell::new(false);
     let irq = Cell::new(true);
@@ -227,6 +235,10 @@ fn phy_transmits_after_cold_start_and_retains_configuration_across_warm_sleep() 
             .await
             .unwrap();
         phy.tx().await.unwrap();
+        phy.sleep(true).await.unwrap();
+        phy.set_xosc_standby(true).await.unwrap();
+        phy.set_xosc_standby(false).await.unwrap();
+        phy.sleep(true).await.unwrap();
     });
     spi.done();
 }

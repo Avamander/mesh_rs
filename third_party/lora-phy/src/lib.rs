@@ -203,11 +203,23 @@ where
         self.use_sync_word(self.sync_word).await
     }
 
-    /// Select the standby mode the chip enters after each operation, for chips that support the selection.
-    /// A sleeping chip is woken first, and a reception in progress continues.
+    /// Select the standby mode that the chip enters after each operation, for chips that support the selection.
+    /// A chip in standby, sleep or a receive duty cycle enters the selected mode at once, which ends the duty cycle.
+    /// Any other reception continues.
     pub async fn set_xosc_standby(&mut self, on: bool) -> Result<(), RadioError> {
         self.radio_kind.ensure_ready(self.radio_mode).await?;
-        self.radio_kind.set_xosc_standby(on).await
+        // `ensure_ready` wakes the chip into standby, also when a command below fails
+        if matches!(
+            self.radio_mode,
+            RadioMode::Sleep | RadioMode::Receive(RxMode::DutyCycle(_))
+        ) {
+            self.radio_mode = RadioMode::Standby;
+        }
+        self.radio_kind.set_xosc_standby(on).await?;
+        if self.radio_mode == RadioMode::Standby {
+            self.radio_kind.set_standby().await?;
+        }
+        Ok(())
     }
 
     /// Configure an FSK capture and receive continuously, for chips that support one.

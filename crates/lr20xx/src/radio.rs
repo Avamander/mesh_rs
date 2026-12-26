@@ -152,7 +152,8 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
     }
 
     /// Select the standby mode for `set_standby` and after each packet, [`Self::xosc_standby`] at runtime.
-    /// Writes only the fallback mode, so the chip changes its standby mode at the end of the next operation.
+    /// Writes only the fallback mode, so the chip changes its standby mode at the next `set_standby` or at the end of
+    /// the next operation.
     /// After an error the caller repeats the call.
     pub async fn set_standby_mode(&mut self, mode: sys::StandbyMode) -> Result<(), RadioError> {
         self.standby = mode;
