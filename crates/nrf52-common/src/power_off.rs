@@ -117,18 +117,23 @@ fn wait_released(pin: EarlyPin, pressed: Pressed) {
     }
 }
 
-/// Configure `pin` as an input whose sense level is the pressed one, which a System OFF chip wakes on
+/// Configure `pin` as an input whose sense level is the pressed one, which a System OFF chip wakes on.
+/// The pull settles the line before SENSE is enabled (nRF52840 PS v1.11 §6.9), since a line at the sense level sets its
+/// LATCH bit, and a bit that is set at System OFF entry wakes the chip at once.
 fn arm_sense(pin: EarlyPin, pressed: Pressed) {
-    pin.port.pin_cnf(pin.pin as usize).write(|w| {
-        w.set_dir(vals::Dir::Input);
-        w.set_input(vals::Input::Connect);
-        w.set_pull(match pressed {
-            Pressed::Low => vals::Pull::Pullup,
-            Pressed::High => vals::Pull::Pulldown,
+    let (pull, sense) = match pressed {
+        Pressed::Low => (vals::Pull::Pullup, vals::Sense::Low),
+        Pressed::High => (vals::Pull::Pulldown, vals::Sense::High),
+    };
+    let configure = |sense| {
+        pin.port.pin_cnf(pin.pin as usize).write(|w| {
+            w.set_dir(vals::Dir::Input);
+            w.set_input(vals::Input::Connect);
+            w.set_pull(pull);
+            w.set_sense(sense);
         });
-        w.set_sense(match pressed {
-            Pressed::Low => vals::Sense::Low,
-            Pressed::High => vals::Sense::High,
-        });
-    });
+    };
+    configure(vals::Sense::Disabled);
+    cortex_m::asm::delay(64_000);
+    configure(sense);
 }
