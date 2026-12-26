@@ -677,11 +677,11 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "firmware-build"
-version = "0.9.5"
+version = "0.9.6"
 
 [[package]]
 name = "firmware-common"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "critical-section",
  "defmt 1.2.0",
@@ -887,7 +887,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mesh-core"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "aes",
  "defmt 1.2.0",
@@ -898,6 +898,8 @@ dependencies = [
  "mesh-record-derive",
  "mesh-rs-sha512",
  "minicbor",
+ "portable-atomic",
+ "portable-atomic-util",
  "sha2",
  "subtle",
  "x25519-dalek",
@@ -905,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-lora-params"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "embedded-hal-async",
  "lora-phy",
@@ -913,14 +915,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-qos"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "defmt 1.2.0",
 ]
 
 [[package]]
 name = "mesh-record-derive"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -929,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-rs-sha512"
-version = "0.9.5"
+version = "0.9.6"
 
 [[package]]
 name = "minicbor"
@@ -968,7 +970,7 @@ checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 
 [[package]]
 name = "nrf-cc310"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "mesh-rs-sha512",
  "nrf-pac",
@@ -1046,6 +1048,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 dependencies = [
  "critical-section",
+]
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
 ]
 
 [[package]]

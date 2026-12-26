@@ -6,7 +6,6 @@
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
@@ -14,6 +13,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_sync::watch::{DynReceiver, Watch};
 use embassy_time::{Duration, Instant, Timer};
+use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 pub use mesh_core::power::{
     Cadence, DEFAULT_GNSS_FIX_INTERVAL_SECS, DEFAULT_SLEEP_LISTEN_SECS, FixedSupply, Idle, PowerMode, PowerPolicy,

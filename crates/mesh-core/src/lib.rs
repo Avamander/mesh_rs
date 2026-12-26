@@ -31,6 +31,7 @@ pub mod reset;
 pub mod schedule;
 pub mod sniff;
 pub mod sort;
+pub mod sync;
 pub mod text;
 pub mod types;
 pub mod tz;

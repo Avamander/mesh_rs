@@ -2,10 +2,9 @@
 //! node never interleave into a single set of numbers.
 //! A leaf module with no embedded-runtime dependency, so the host can run it.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Count of radios that one node's engine feeds.
 /// Two radios on different bands are transports of the same interface, sharing one identity, one contact table and one
@@ -280,7 +279,7 @@ static TX_SETTLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub(crate) fn note_tx_settled(transport: usize) {
     let _ = radio(transport)
         .tx_queued
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     TX_SETTLED.signal(());
 }
 

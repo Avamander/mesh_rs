@@ -7,12 +7,12 @@
 //! the request reaches the host before USB disconnects.
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use mesh_core::proto::meshcore::NodeSetting;
+use portable_atomic::{AtomicBool, Ordering};
 
 /// The switch state, which the installed driver was last called with
 static ON: AtomicBool = AtomicBool::new(true);

@@ -10,13 +10,12 @@
 //! Generating a new keypair while retaining the old store would advertise the previous owner's
 //! name and expose their contacts and messages.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use embassy_futures::join::join;
 use embassy_futures::select::{Either3, Either4, select3, select4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
+use portable_atomic::{AtomicBool, Ordering};
 
 use crate::identity_key::{self, StoredKey};
 

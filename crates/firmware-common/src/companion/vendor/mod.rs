@@ -7,7 +7,6 @@
 //! The module is independent of the companion server, so a repeater can link it directly.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -19,6 +18,7 @@ use mesh_core::proto::meshcore::companion::{
     CMD_RUN_CLI_COMMAND, ERR_CODE_UNSUPPORTED_CMD, RESP_CODE_CLI_REPLY, RESP_CODE_ERR,
 };
 use mesh_core::proto::meshcore::vendor as codec;
+use portable_atomic::{AtomicBool, Ordering};
 
 use crate::console::ConsoleCommand;
 use crate::link::Frame;

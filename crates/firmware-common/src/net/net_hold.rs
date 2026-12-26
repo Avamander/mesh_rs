@@ -7,10 +7,9 @@
 //! until release.
 //! Boards that never window the link leave it down, so the panel's claim is granted immediately.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use portable_atomic::{AtomicBool, Ordering};
 
 /// Raised while a screen holds RAM the link's controller would need
 static HELD: AtomicBool = AtomicBool::new(false);

@@ -6,11 +6,10 @@
 //!
 //! Without the `defmt-serial` feature nothing is queued, so the pump compiles on every board.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use mesh_core::proto::meshcore::companion::MAX_FRAME_SIZE;
 use mesh_core::proto::meshcore::companion::framing::{HEADER_LEN, SYNC_FROM_NODE, header};
 use mesh_core::proto::meshcore::vendor::{DEFMT_HEAD_LEN, defmt_head};
+use portable_atomic::{AtomicBool, Ordering};
 
 /// Length in bytes of a full log frame on the wire
 pub const FRAME_LEN: usize = HEADER_LEN + MAX_FRAME_SIZE;
@@ -77,12 +76,12 @@ pub use inert::{discard_open, wait};
 #[cfg(feature = "defmt-serial")]
 mod serial {
     use core::cell::RefCell;
-    use core::sync::atomic::{AtomicBool, Ordering};
 
     use critical_section::{Mutex, RestoreState};
     use defmt::Encoder;
     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
     use embassy_sync::signal::Signal;
+    use portable_atomic::{AtomicBool, Ordering};
 
     /// Room for a burst of frames while the pump serves companion traffic.
     /// A frame that does not fit is dropped whole, so a stalled host never blocks the task that logged it.

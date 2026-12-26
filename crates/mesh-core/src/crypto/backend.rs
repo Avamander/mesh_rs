@@ -11,7 +11,6 @@
 #![allow(unsafe_code)]
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(feature = "crypto-hw-only"))]
 use aes::Aes128;
@@ -23,6 +22,7 @@ use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
 use ed25519_dalek::{Sha512, Signature, VerifyingKey};
 #[cfg(not(feature = "crypto-hw-only"))]
 use hmac::{Hmac, Mac};
+use portable_atomic::{AtomicBool, Ordering};
 #[cfg(not(feature = "crypto-hw-only"))]
 use sha2::{Digest, Sha256};
 
@@ -236,7 +236,7 @@ pub(crate) fn active() -> &'static dyn CryptoBackend {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::AtomicUsize;
+    use portable_atomic::AtomicUsize;
 
     use super::*;
 

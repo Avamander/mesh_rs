@@ -37,6 +37,11 @@ x25519-dalek = { version = "3.0.0", default-features = false }
 defmt = { workspace = true, optional = true }
 minicbor = { version = "2", default-features = false, features = ["alloc", "derive"], optional = true }
 mesh-record-derive = { path = "../mesh-record-derive", optional = true }
+portable-atomic = { version = "1", default-features = false }
+
+# `alloc::sync::Arc` is absent on a target without pointer-width atomics
+[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]
+portable-atomic-util = { version = "0.2.8", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 sha2 = "0.11.0"

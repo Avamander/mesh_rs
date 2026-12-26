@@ -2,14 +2,15 @@
 //! forward step, node tables modified by filter admin commands, and opaque payloads returned
 //! through the engine for persistence by the driver.
 
+use alloc::boxed::Box;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
 
 use super::group::GroupChannel;
 use super::header::PayloadType;
 use super::transport::Region;
+use crate::sync::Arc;
 use crate::types::Instant;
 
 /// The region a flood packet arrived in, as named in a rule list
@@ -186,7 +187,9 @@ pub struct Opaque(Arc<dyn Any + Send + Sync>);
 impl Opaque {
     #[must_use]
     pub fn new<T: Any + Send + Sync>(value: T) -> Opaque {
-        Opaque(Arc::new(value))
+        // `portable_atomic_util::Arc` has no unsizing coercion, so the value is unsized as a `Box`
+        let value: Box<dyn Any + Send + Sync> = Box::new(value);
+        Opaque(Arc::from(value))
     }
 
     /// The payload as the type that made it, `None` for any other

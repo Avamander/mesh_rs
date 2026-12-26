@@ -1885,6 +1885,8 @@ dependencies = [
  "mesh-record-derive",
  "mesh-rs-sha512",
  "minicbor",
+ "portable-atomic",
+ "portable-atomic-util",
  "sha2",
  "subtle",
  "x25519-dalek",

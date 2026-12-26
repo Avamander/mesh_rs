@@ -1,10 +1,9 @@
 //! Radio self-diagnostics (chip mode, health, packet counters, config registers) for the SX126x, LR11xx and LR20xx.
 //! The readers use a separate SPI handle, and pure byte to struct decoders keep each chip's encodings testable.
 
-use core::sync::atomic::{AtomicU8, Ordering};
-
 use embedded_hal::digital::InputPin;
 use embedded_hal_async::spi::SpiDevice;
+use portable_atomic::{AtomicU8, Ordering};
 
 // The radio task owns its source concretely, so an unnameable, non-`Send` future is fine here
 #[allow(async_fn_in_trait)]
