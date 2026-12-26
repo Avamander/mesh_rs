@@ -29,9 +29,11 @@ budget-wio = ["mesh-core/budget-wio"]
 budget-psram = ["mesh-core/budget-psram"]
 
 store-internal = []
-# Store layout for a dedicated 8 MB QSPI part, instead of the 2 MB layout
+# Store layout for a dedicated 8 MB QSPI part
 store-qspi-8m = []
 store-agnss = []
+# NOR flash traits over a sector device, for a store on an SD card partition or in a file
+sector-store = []
 
 login = []
 
