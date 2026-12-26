@@ -250,8 +250,10 @@ fn status_without_stats() {
 #[test]
 fn status_with_qos_snapshot_is_valid_json() {
     let key = origin_key();
-    let mut snap = mesh_core::mesh_qos::QosSnapshot::default();
-    snap.chutil_permille = 125;
+    let mut snap = mesh_core::mesh_qos::QosSnapshot {
+        chutil_permille: 125,
+        ..Default::default()
+    };
     snap.classes[mesh_core::mesh_qos::QosClass::FloodAdvert.index()].shed_ceil = 4;
     let mut out = String::new();
     write_status(
@@ -273,11 +275,13 @@ fn status_with_qos_snapshot_is_valid_json() {
             qos: Some(snap),
             pacing: Some(mesh_observer::PacingStats {
                 alpha_pm: 1350,
-                lbt_cad_busy: 12,
-                lbt_preamble_busy: 5,
-                lbt_rssi_busy: 1,
-                lbt_forced: 2,
-                lbt_recoveries: 1,
+                lbt: Some(mesh_observer::LbtStats {
+                    cad_busy: 12,
+                    preamble_busy: 5,
+                    rssi_busy: 1,
+                    forced: 2,
+                    recoveries: 1,
+                }),
                 crc_drops: 34,
                 budget_deferred: 7,
                 oversized_drops: 3,
@@ -323,6 +327,41 @@ fn status_with_qos_snapshot_is_valid_json() {
     .unwrap();
     let val_no_pacing: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
     assert!(val_no_pacing["qos"].get("pacing").is_none());
+
+    // A radio that transmits without LBT has pacing counters and no `lbt_*` fields
+    out.clear();
+    write_status(
+        &mut out,
+        &Status {
+            origin: Origin {
+                name: "obs",
+                public_key: &key,
+            },
+            at: at(),
+            online: true,
+            model: "m",
+            firmware_version: "v",
+            radio: "r",
+            client_version: "c",
+            repeat: Some(true),
+            stats: Stats::default(),
+            position: None,
+            qos: Some(snap),
+            pacing: Some(mesh_observer::PacingStats {
+                alpha_pm: 1000,
+                lbt: None,
+                crc_drops: 34,
+                budget_deferred: 7,
+                oversized_drops: 3,
+            }),
+        },
+    )
+    .unwrap();
+    let val_no_lbt: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
+    assert_eq!(
+        val_no_lbt["qos"]["pacing"],
+        serde_json::json!({"alpha_pm": 1000, "crc_drops": 34, "budget_deferred": 7, "oversized_drops": 3})
+    );
 }
 
 /// `snr` is a number in a `neighbors` message, unlike the `SNR` string of a `packets` message

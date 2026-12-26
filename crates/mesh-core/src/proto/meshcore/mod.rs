@@ -296,6 +296,12 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         Some(self.qos.radio_config())
     }
 
+    /// Listen-before-talk mode and RSSI threshold in dBm
+    #[must_use]
+    pub fn lbt(&self) -> (LbtMode, i16) {
+        (self.cfg.lbt_mode, self.cfg.lbt_rssi_threshold)
+    }
+
     /// Update the repeater's transmit duty-cycle budget (ms per minute) used to scale QoS token rates
     pub fn set_qos_budget_ms_per_min(&mut self, budget_ms_per_min: u32) {
         self.cfg.max_airtime_per_minute_ms = budget_ms_per_min;

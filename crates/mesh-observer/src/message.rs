@@ -124,22 +124,30 @@ impl Stats {
     }
 }
 
+/// Listen-before-talk counters since boot
+#[cfg(feature = "repeater")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LbtStats {
+    /// Transmit consults held by a busy CAD scan
+    pub cad_busy: u32,
+    /// Transmit consults held by an active preamble or header wait
+    pub preamble_busy: u32,
+    /// Transmit consults held by high RSSI
+    pub rssi_busy: u32,
+    /// Transmits forced past the LBT force cap
+    pub forced: u32,
+    /// Receiver cold-recoveries performed at the LBT force cap before forcing
+    pub recoveries: u32,
+}
+
 /// Radio-loop pacing, listen-before-talk, and CRC-drop counters exported inside `"qos"."pacing"`
 #[cfg(feature = "repeater")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PacingStats {
     /// Current closed-loop AIMD contention multiplier in per-mille (`600..=2500`, where `1000` is `1.0x`)
     pub alpha_pm: u16,
-    /// Transmit consults held by a busy CAD scan
-    pub lbt_cad_busy: u32,
-    /// Transmit consults held by an active preamble or header wait
-    pub lbt_preamble_busy: u32,
-    /// Transmit consults held by high RSSI
-    pub lbt_rssi_busy: u32,
-    /// Transmits forced past the LBT force cap
-    pub lbt_forced: u32,
-    /// Receiver cold-recoveries performed at the LBT force cap before forcing
-    pub lbt_recoveries: u32,
+    /// Listen-before-talk counters, written as `lbt_*` fields and omitted when the radio transmits without LBT
+    pub lbt: Option<LbtStats>,
     /// Whole received frames dropped due to a CRC or header error
     pub crc_drops: u32,
     /// Frames deferred because the rolling duty-cycle budget was full
@@ -244,18 +252,18 @@ fn write_qos<W: Write>(w: &mut W, q: &mesh_core::mesh_qos::QosSnapshot, pacing: 
         q.chutil_permille,
     )?;
     if let Some(p) = pacing {
+        write!(w, ",\"pacing\":{{\"alpha_pm\":{}", p.alpha_pm)?;
+        if let Some(lbt) = &p.lbt {
+            write!(
+                w,
+                ",\"lbt_cad_busy\":{},\"lbt_preamble_busy\":{},\"lbt_rssi_busy\":{},\"lbt_forced\":{},\"lbt_recoveries\":{}",
+                lbt.cad_busy, lbt.preamble_busy, lbt.rssi_busy, lbt.forced, lbt.recoveries,
+            )?;
+        }
         write!(
             w,
-            ",\"pacing\":{{\"alpha_pm\":{},\"lbt_cad_busy\":{},\"lbt_preamble_busy\":{},\"lbt_rssi_busy\":{},\"lbt_forced\":{},\"lbt_recoveries\":{},\"crc_drops\":{},\"budget_deferred\":{},\"oversized_drops\":{}}}",
-            p.alpha_pm,
-            p.lbt_cad_busy,
-            p.lbt_preamble_busy,
-            p.lbt_rssi_busy,
-            p.lbt_forced,
-            p.lbt_recoveries,
-            p.crc_drops,
-            p.budget_deferred,
-            p.oversized_drops,
+            ",\"crc_drops\":{},\"budget_deferred\":{},\"oversized_drops\":{}}}",
+            p.crc_drops, p.budget_deferred, p.oversized_drops,
         )?;
     }
     w.write_str(",\"classes\":{")?;

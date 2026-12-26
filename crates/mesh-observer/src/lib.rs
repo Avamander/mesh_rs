@@ -36,7 +36,7 @@ pub mod topic;
 pub const CLIENT_VERSION: &str = concat!("mesh-rs/", env!("CARGO_PKG_VERSION"));
 
 #[cfg(feature = "repeater")]
-pub use message::PacingStats;
+pub use message::{LbtStats, PacingStats};
 pub use message::{
     Neighbor, NeighborStatus, Neighbors, Packet, Position, Stats, Status, write_neighbors, write_packet, write_status,
 };

@@ -29,6 +29,8 @@ struct TransportState {
     rx_crc_errors: AtomicU32,
     /// Outbound frames queued for this radio that it has not yet transmitted or dropped
     tx_queued: AtomicU32,
+    /// Whether the radio loop senses the channel before each transmit
+    lbt_enabled: AtomicBool,
     /// Channel-busy tallies
     lbt_rssi_busy: AtomicU32,
     lbt_preamble_busy: AtomicU32,
@@ -81,6 +83,7 @@ impl TransportState {
             rx_errors: AtomicU32::new(0),
             rx_crc_errors: AtomicU32::new(0),
             tx_queued: AtomicU32::new(0),
+            lbt_enabled: AtomicBool::new(false),
             lbt_rssi_busy: AtomicU32::new(0),
             lbt_preamble_busy: AtomicU32::new(0),
             lbt_forced: AtomicU32::new(0),
@@ -337,6 +340,21 @@ pub fn lbt_counts_on(transport: usize) -> LbtCounts {
     }
 }
 
+/// Listen-before-talk outcome counts on the node's radio of record since boot, `None` while it transmits without LBT
+#[must_use]
+pub fn enabled_lbt_counts() -> Option<LbtCounts> {
+    enabled_lbt_counts_on(PRIMARY)
+}
+
+/// Listen-before-talk outcome counts on one transport since boot, `None` while it transmits without LBT
+#[must_use]
+pub fn enabled_lbt_counts_on(transport: usize) -> Option<LbtCounts> {
+    radio(transport)
+        .lbt_enabled
+        .load(Ordering::Relaxed)
+        .then(|| lbt_counts_on(transport))
+}
+
 /// The ambient CAD calibration as last published by a radio loop
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CadState {
@@ -456,6 +474,11 @@ fn write_qdb(line: &mut impl core::fmt::Write, q: i8) {
     let sign = if q < 0 { "-" } else { "" };
     let q = i32::from(q).abs();
     let _ = write!(line, "{sign}{}.{:02}", q / 4, (q % 4) * 25);
+}
+
+/// Publish whether the radio loop senses the channel before each transmit
+pub(crate) fn note_lbt_enabled(transport: usize, enabled: bool) {
+    radio(transport).lbt_enabled.store(enabled, Ordering::Relaxed);
 }
 
 /// The gate held a frame back, for one or more of the three busy indications

@@ -41,9 +41,9 @@ use crate::power::PowerMode;
 use crate::radiodiag::{DiagCadence, radio_interest};
 use crate::radiodiag::{NoDiag, RadioDiagSource};
 use crate::transport::{
-    mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_forced, note_lbt_recovery,
-    note_noise_floor, note_rx, note_rx_error, note_rx_signal, note_sniff_guard_rearm, note_sniff_reinit, note_tx,
-    note_tx_queued_on, note_tx_settled, signal_asleep, signal_retune,
+    mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_enabled, note_lbt_forced,
+    note_lbt_recovery, note_noise_floor, note_rx, note_rx_error, note_rx_signal, note_sniff_guard_rearm,
+    note_sniff_reinit, note_tx, note_tx_queued_on, note_tx_settled, signal_asleep, signal_retune,
 };
 #[cfg(feature = "repeater")]
 use crate::transport::{note_pacing_state, note_qos_expired, note_qos_refund, note_qos_state};
@@ -55,10 +55,11 @@ use mesh_core::proto::meshcore::LbtMode;
 // The loop's counters and liveness gates are defined in a separate leaf module, but a board and the companion still
 // read them here.
 pub use crate::transport::{
-    LbtCounts, PRIMARY, PacketCounts, SniffGuardCounts, TRANSPORTS, await_retune_result, last_rx_signal,
-    last_rx_signal_on, lbt_counts, lbt_counts_on, noise_floor_dbm, noise_floor_dbm_on, packet_counts, packet_counts_on,
-    radio_ready, radio_ready_on, radio_serving, reset_retune_result, sniff_guard_counts, sniff_guard_counts_on,
-    tx_queue_len, tx_queue_len_on, wait_radio_asleep, wait_radio_asleep_on,
+    LbtCounts, PRIMARY, PacketCounts, SniffGuardCounts, TRANSPORTS, await_retune_result, enabled_lbt_counts,
+    enabled_lbt_counts_on, last_rx_signal, last_rx_signal_on, lbt_counts, lbt_counts_on, noise_floor_dbm,
+    noise_floor_dbm_on, packet_counts, packet_counts_on, radio_ready, radio_ready_on, radio_serving,
+    reset_retune_result, sniff_guard_counts, sniff_guard_counts_on, tx_queue_len, tx_queue_len_on, wait_radio_asleep,
+    wait_radio_asleep_on,
 };
 #[cfg(feature = "repeater")]
 pub use crate::transport::{PacingCounts, pacing_counts, pacing_counts_on};
@@ -499,6 +500,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
     // Paces the self-diagnostics chip reads by the UI's interest, and `NoDiag` boards never read
     let mut diag_cadence = DiagCadence::new();
     let mut gate = LbtGate::new();
+    note_lbt_enabled(transport, cfg.lbt_mode != LbtMode::None);
     let mut rx_arm = RxArmWatch::default();
     // Tracks how busy this environment is and tunes the CAD detPeak used by both the periodic probe and the
     // pre-transmit consult.
@@ -597,6 +599,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         }
                         cfg.lbt_mode = mode;
                         cfg.lbt_rssi_threshold = rssi_threshold;
+                        note_lbt_enabled(transport, mode != LbtMode::None);
                         // A build without hardware CAD runs the Cad choice as Rssi
                         if mode == LbtMode::Cad && !cfg!(feature = "hardware-cad") {
                             defmt::warn!("lbt: Cad selected on a build without CAD support, running Rssi instead");
