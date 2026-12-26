@@ -3,8 +3,16 @@
 //!
 //! The mock flash behaves like the real NOR where it matters: programming only clears bits
 //! (1 -> 0), erase works per 4 KiB sector, and a "power cut" tears a write partway through.
+//!
+//! With the `sector-store` feature the mock flash is `SectorFlash` over a card in RAM, and the power-cut tests
+//! also cut at each sector write.
 
 extern crate alloc;
+
+#[cfg(feature = "sector-store")]
+#[path = "../src/store/sector_flash.rs"]
+#[allow(dead_code)]
+mod sector_flash;
 
 #[path = "../src/store/records/mod.rs"]
 #[allow(dead_code)]
@@ -39,6 +47,7 @@ const IN_RESERVED: usize = RESERVED.end as usize - 4096;
 /// The store's flash, in RAM: byte reads, word writes that only clear bits, 4 KiB sector erases.
 /// `cut_after_writes` arms a power cut: that many writes succeed, the next lands only its first
 /// word and errors, everything after fails outright.
+#[cfg(not(feature = "sector-store"))]
 struct MockFlash {
     cells: Vec<u8>,
     cut_after_writes: Option<usize>,
@@ -50,6 +59,7 @@ struct MockFlash {
     erases: usize,
 }
 
+#[cfg(not(feature = "sector-store"))]
 impl MockFlash {
     fn blank() -> MockFlash {
         MockFlash {
@@ -74,6 +84,7 @@ impl ErrorType for MockFlash {
     type Error = MockError;
 }
 
+#[cfg(not(feature = "sector-store"))]
 impl ReadNorFlash for MockFlash {
     const READ_SIZE: usize = 1;
 
@@ -88,6 +99,7 @@ impl ReadNorFlash for MockFlash {
     }
 }
 
+#[cfg(not(feature = "sector-store"))]
 impl NorFlash for MockFlash {
     const WRITE_SIZE: usize = 4;
     const ERASE_SIZE: usize = 4096;
@@ -131,6 +143,181 @@ impl NorFlash for MockFlash {
 }
 
 impl MultiwriteNorFlash for MockFlash {}
+
+/// Outcome of the sector write on which the card loses power
+#[cfg(feature = "sector-store")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// The sector has its previous contents
+    Before,
+    /// The sector has its new contents
+    After,
+    /// The sector has its new contents, and the earlier writes since the last flush are discarded
+    Reordered,
+}
+
+/// The card under the adapter, in RAM: the flash span in 512-byte sectors, then the erase journal sector.
+/// `power` arms a power cut: that many sector writes succeed, the next has its [`Cut`] outcome and errors,
+/// and every later access fails.
+#[cfg(feature = "sector-store")]
+struct MockCard {
+    cells: Vec<u8>,
+    power: Option<(usize, Cut)>,
+    off: bool,
+    /// Offset and previous contents of each sector written since the last flush, oldest first
+    unflushed: Vec<(usize, [u8; sector_flash::SECTOR])>,
+}
+
+#[cfg(feature = "sector-store")]
+impl sector_flash::SectorDevice for MockCard {
+    type Error = MockError;
+
+    async fn read(&mut self, sector: u32, buf: &mut sector_flash::SectorBuf) -> Result<(), MockError> {
+        if self.off {
+            return Err(MockError);
+        }
+        let at = sector as usize * sector_flash::SECTOR;
+        buf.0.copy_from_slice(&self.cells[at..at + sector_flash::SECTOR]);
+        Ok(())
+    }
+
+    async fn write(&mut self, sector: u32, buf: &sector_flash::SectorBuf) -> Result<(), MockError> {
+        if self.off {
+            return Err(MockError);
+        }
+        let at = sector as usize * sector_flash::SECTOR;
+        match self.power {
+            Some((0, cut)) => {
+                self.off = true;
+                if cut == Cut::Reordered {
+                    for (at, old) in self.unflushed.drain(..).rev() {
+                        self.cells[at..at + sector_flash::SECTOR].copy_from_slice(&old);
+                    }
+                }
+                if cut != Cut::Before {
+                    self.cells[at..at + sector_flash::SECTOR].copy_from_slice(&buf.0);
+                }
+                return Err(MockError);
+            }
+            Some((left, cut)) => self.power = Some((left - 1, cut)),
+            None => {}
+        }
+        let mut old = [0u8; sector_flash::SECTOR];
+        old.copy_from_slice(&self.cells[at..at + sector_flash::SECTOR]);
+        self.unflushed.push((at, old));
+        self.cells[at..at + sector_flash::SECTOR].copy_from_slice(&buf.0);
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<(), MockError> {
+        if self.off {
+            return Err(MockError);
+        }
+        self.unflushed.clear();
+        Ok(())
+    }
+}
+
+/// The store's flash as `SectorFlash` over a [`MockCard`], with the fields and write-level power cuts of the NOR
+/// mock. `cells` and `power` are fields of the card.
+#[cfg(feature = "sector-store")]
+struct MockFlash {
+    flash: sector_flash::SectorFlash<MockCard>,
+    cut_after_writes: Option<usize>,
+    cut_after_erases: Option<usize>,
+    /// Number of successful erase calls
+    erases: usize,
+}
+
+#[cfg(feature = "sector-store")]
+impl MockFlash {
+    fn blank() -> MockFlash {
+        MockFlash::over(vec![0xFF; CHIP + sector_flash::SECTOR])
+    }
+
+    /// Open the adapter over a powered card with these contents, as a boot does
+    fn over(cells: Vec<u8>) -> MockFlash {
+        let card = MockCard {
+            cells,
+            power: None,
+            off: false,
+            unflushed: Vec::new(),
+        };
+        MockFlash {
+            flash: block_on(sector_flash::SectorFlash::open(card, CHIP as u32)).expect("the card opens"),
+            cut_after_writes: None,
+            cut_after_erases: None,
+            erases: 0,
+        }
+    }
+
+    /// Restore power and open the adapter again
+    fn power_cycle(mut self) -> MockFlash {
+        MockFlash::over(std::mem::take(&mut self.cells))
+    }
+}
+
+#[cfg(feature = "sector-store")]
+impl core::ops::Deref for MockFlash {
+    type Target = MockCard;
+
+    fn deref(&self) -> &MockCard {
+        self.flash.device()
+    }
+}
+
+#[cfg(feature = "sector-store")]
+impl core::ops::DerefMut for MockFlash {
+    fn deref_mut(&mut self) -> &mut MockCard {
+        self.flash.device_mut()
+    }
+}
+
+#[cfg(feature = "sector-store")]
+impl ReadNorFlash for MockFlash {
+    const READ_SIZE: usize = <sector_flash::SectorFlash<MockCard> as ReadNorFlash>::READ_SIZE;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), MockError> {
+        self.flash.read(offset, bytes).await.map_err(|_| MockError)
+    }
+
+    fn capacity(&self) -> usize {
+        self.flash.capacity()
+    }
+}
+
+#[cfg(feature = "sector-store")]
+impl NorFlash for MockFlash {
+    const WRITE_SIZE: usize = <sector_flash::SectorFlash<MockCard> as NorFlash>::WRITE_SIZE;
+    const ERASE_SIZE: usize = <sector_flash::SectorFlash<MockCard> as NorFlash>::ERASE_SIZE;
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), MockError> {
+        match &mut self.cut_after_writes {
+            Some(0) => {
+                // The torn write: one word lands, the rest of the record never does
+                let _ = self.flash.write(offset, &bytes[..4.min(bytes.len())]).await;
+                self.cut_after_writes = Some(usize::MAX);
+                return Err(MockError);
+            }
+            Some(n) if *n == usize::MAX => return Err(MockError),
+            Some(n) => *n -= 1,
+            None => {}
+        }
+        self.flash.write(offset, bytes).await.map_err(|_| MockError)
+    }
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), MockError> {
+        if let Some(n) = &mut self.cut_after_erases {
+            if *n == 0 {
+                return Err(MockError);
+            }
+            *n -= 1;
+        }
+        self.flash.erase(from, to).await.map_err(|_| MockError)?;
+        self.erases += 1;
+        Ok(())
+    }
+}
 
 /// Poll to completion, since nothing in the mock ever actually waits
 fn block_on<F: core::future::Future>(fut: F) -> F::Output {
@@ -182,7 +369,10 @@ fn blank_chip_needs_format() {
     block_on(stores.format(&mut flash)).expect("formats");
     assert_eq!(flash.cells[stray], 0xFF, "the format erases the stray byte");
     if cfg!(feature = "store-qspi-8m") {
-        assert_eq!(flash.erases, 2, "only the marker sector and the written block are erased");
+        assert_eq!(
+            flash.erases, 2,
+            "only the marker sector and the written block are erased"
+        );
     }
 }
 
@@ -592,6 +782,161 @@ fn format_cut_during_erase() {
 
     block_on(rebooted.format(&mut flash)).expect("the retry formats");
     assert_eq!(rebooted.state(), MountState::Mounted);
+}
+
+/// A power cut at each sector write of an `erase`, in each [`Cut`] outcome.
+/// The journal write is the first sector write, so the range is unerased after the next open only when that write
+/// is not on the card.
+#[cfg(feature = "sector-store")]
+#[test]
+fn cut_erase_completes_on_open() {
+    let (from, to) = (CONTACTS.start as usize, CONTACTS.start as usize + 2 * 4096);
+    for cut in [Cut::Before, Cut::After, Cut::Reordered] {
+        for at in 0.. {
+            let mut flash = MockFlash::blank();
+            // One byte past each end of the range as well, which the erase must leave
+            flash.cells[from - 1..=to].fill(0x5A);
+            flash.power = Some((at, cut));
+            let finished = block_on(flash.erase(from as u32, to as u32)).is_ok();
+
+            let flash = flash.power_cycle();
+            let journalled = finished || at > 0 || cut != Cut::Before;
+            let expected = if journalled { 0xFF } else { 0x5A };
+            assert!(
+                flash.cells[from..to].iter().all(|&b| b == expected),
+                "the range is partly erased after a {cut:?} cut at sector write {at}"
+            );
+            assert_eq!(
+                (flash.cells[from - 1], flash.cells[to]),
+                (0x5A, 0x5A),
+                "bytes outside the range changed after a {cut:?} cut at sector write {at}"
+            );
+            assert!(
+                flash.cells[CHIP..].iter().all(|&b| b == 0xFF),
+                "the journal names a range after the open that follows a {cut:?} cut at sector write {at}"
+            );
+            if finished {
+                break;
+            }
+        }
+    }
+}
+
+/// One store operation of the power-cut workload
+#[cfg(feature = "sector-store")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    /// Set config key 5 to 400 bytes of this value
+    Config(u8),
+    /// Push a history record of 16 bytes of this value
+    Push(u8),
+    AddContact,
+    RemoveContact,
+}
+
+/// Contact key written and removed by the power-cut workload
+#[cfg(feature = "sector-store")]
+const CUT_CONTACT: [u8; 8] = [0xB0; 8];
+
+/// Run `op`, returning whether the store acknowledged it
+#[cfg(feature = "sector-store")]
+fn run_op(stores: &mut Stores, flash: &mut MockFlash, op: Op) -> bool {
+    match op {
+        Op::Config(value) => block_on(stores.config_set(flash, 5, &[value; 400])).is_ok(),
+        Op::Push(value) => block_on(stores.queue_push(flash, QueuePart::History, &[value; 16])).is_ok(),
+        Op::AddContact => block_on(stores.contact_set(flash, contact_key(CUT_CONTACT), b"a contact")).is_ok(),
+        Op::RemoveContact => block_on(stores.contact_remove(flash, contact_key(CUT_CONTACT))).is_ok(),
+    }
+}
+
+/// A power cut at each sector write of a workload that takes the config map through two page migrations and their
+/// erases, in each [`Cut`] outcome.
+/// After the next open the store mounts through its read-only view, has every acknowledged record, has the
+/// operation in progress either applied or absent, and accepts a write.
+#[cfg(feature = "sector-store")]
+#[test]
+fn cut_at_each_sector_write_recovers() {
+    let mut ops = Vec::new();
+    for i in 0..80u8 {
+        ops.push(Op::Config(i));
+        match i {
+            20 => ops.push(Op::AddContact),
+            50 => ops.push(Op::RemoveContact),
+            _ if i % 10 == 3 => ops.push(Op::Push(i)),
+            _ => {}
+        }
+    }
+    let config_value = |op: &Op| match op {
+        Op::Config(value) => Some(vec![*value; 400]),
+        _ => None,
+    };
+    let (base, _) = formatted();
+
+    for cut in [Cut::Before, Cut::After, Cut::Reordered] {
+        for at in 0.. {
+            let mut flash = MockFlash::over(base.cells.clone());
+            let mut stores = block_on(Stores::mount(&mut flash)).expect("mounts");
+            flash.power = Some((at, cut));
+            let acked = ops
+                .iter()
+                .take_while(|&&op| run_op(&mut stores, &mut flash, op))
+                .count();
+            let (done, in_flight) = (&ops[..acked], ops.get(acked).copied());
+            let context = format!("after a {cut:?} cut at sector write {at} during {in_flight:?}");
+
+            let mut flash = flash.power_cycle();
+            let mut stores = block_on(Stores::mount(&mut flash)).expect("remounts");
+            assert_eq!(stores.state(), MountState::Mounted, "{context}");
+
+            let mut out = [0u8; ITEM_BUF];
+            let config = block_on(stores.config_get(&mut flash, 5, &mut out))
+                .expect("reads")
+                .map(|n| out[..n].to_vec());
+            let in_flight_config = in_flight.as_ref().and_then(config_value);
+            assert!(
+                config == done.iter().rev().find_map(config_value)
+                    || (in_flight_config.is_some() && config == in_flight_config),
+                "the config record is neither the acknowledged nor the interrupted value {context}"
+            );
+
+            let mut history = Vec::new();
+            block_on(stores.queue_for_each(&mut flash, QueuePart::History, |bytes| {
+                history.push(bytes[0]);
+                true
+            }))
+            .expect("iterates");
+            let mut pushed: Vec<u8> = done
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Push(value) => Some(*value),
+                    _ => None,
+                })
+                .collect();
+            if let (Some(Op::Push(value)), true) = (in_flight, history.len() > pushed.len()) {
+                pushed.push(value);
+            }
+            assert_eq!(history, pushed, "history {context}");
+
+            let contact = block_on(stores.contact_get(&mut flash, contact_key(CUT_CONTACT), &mut out))
+                .expect("reads")
+                .is_some();
+            let acked_contact = done.contains(&Op::AddContact) && !done.contains(&Op::RemoveContact);
+            assert!(
+                contact == acked_contact || matches!(in_flight, Some(Op::AddContact | Op::RemoveContact)),
+                "contact {context}"
+            );
+
+            block_on(stores.config_set(&mut flash, 5, b"after the cut")).expect("the store accepts a write");
+            let n = block_on(stores.config_get(&mut flash, 5, &mut out))
+                .expect("reads")
+                .expect("present");
+            assert_eq!(&out[..n], b"after the cut", "{context}");
+
+            if in_flight.is_none() {
+                break;
+            }
+        }
+    }
 }
 
 #[test]
