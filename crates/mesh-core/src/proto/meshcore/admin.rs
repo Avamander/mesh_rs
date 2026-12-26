@@ -296,17 +296,13 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 st.add_post(self.identity.public_key(), &text, self.unix_time, now);
                 String::from("OK")
             }
-            cli::AdminCommand::PowerOff => {
-                if !self.cfg.power_off_served.is_some_and(|served| served()) {
-                    return String::from("Error: this node cannot power off");
+            cli::AdminCommand::PowerOff => self.admin_power_off(Event::PowerOff, sender_ts, out),
+            #[cfg(feature = "rtc-wake")]
+            cli::AdminCommand::PowerOffFor(minutes) => {
+                if !self.cfg.wake_alarm_ready.is_some_and(|ready| ready()) {
+                    return String::from(cli::RTC_TIME_LOST);
                 }
-                out.push(Action::Deliver(Event::PowerOff));
-                // Stock firmware does not reply before power-off, so return an empty string on the local link
-                if sender_ts == 0 {
-                    String::new()
-                } else {
-                    String::from("OK")
-                }
+                self.admin_power_off(Event::PowerOffFor(minutes), sender_ts, out)
             }
             // Read back the board's power supply state, falling back to the self-telemetry battery
             // voltage (with sense lines reported as `n/a`).
@@ -535,6 +531,20 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             cli::AdminCommand::Extension(line) => self.apply_filter_cli(&line, st, out),
             cli::AdminCommand::UnknownSetting => String::from(cli::UNKNOWN_SETTING),
             cli::AdminCommand::Unknown => String::from(cli::UNKNOWN_COMMAND),
+        }
+    }
+
+    /// Deliver the power-off `event` where the board has a power-off path, and return the reply
+    fn admin_power_off(&self, event: Event, sender_ts: u32, out: &mut Vec<Action<Event>>) -> String {
+        if !self.cfg.power_off_served.is_some_and(|served| served()) {
+            return String::from(cli::POWER_OFF_UNSUPPORTED);
+        }
+        out.push(Action::Deliver(event));
+        // Stock firmware does not reply before power-off, so return an empty string on the local link
+        if sender_ts == 0 {
+            String::new()
+        } else {
+            String::from("OK")
         }
     }
 

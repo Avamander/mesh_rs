@@ -7,6 +7,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "rtc-wake")]
+use core::num::NonZeroU16;
 
 use super::NodeSetting;
 use super::config::{AdvertLocPolicy, LbtMode, TelemetryClass, TelemetryMode};
@@ -129,6 +131,9 @@ pub enum AdminCommand {
     Power,
     /// Power the node off (`poweroff`, `shutdown`): the host persists state and powers down
     PowerOff,
+    /// Power the node off with a wake alarm, set in minutes from now (`poweroff <minutes>`)
+    #[cfg(feature = "rtc-wake")]
+    PowerOffFor(NonZeroU16),
     /// Set the advertised latitude (`set lat <deg>`) in 1e-6 degrees, keeping the current longitude
     SetLat(i32),
     /// Set the advertised longitude (`set lon <deg>`) in 1e-6 degrees, keeping the current latitude
@@ -189,6 +194,11 @@ pub const UNKNOWN_SETTING: &str = "Error: unknown setting";
 pub const UNSUPPORTED: &str = "Error: unsupported";
 /// Reply to a console command requiring hardware or a feature absent on the current board
 pub const BOARD_UNSUPPORTED: &str = "Error: not supported on this board";
+/// The `poweroff` reply on a node without a power-off path
+pub const POWER_OFF_UNSUPPORTED: &str = "Error: this node cannot power off";
+/// The `poweroff <minutes>` reply while the RTC has no valid time to compare an alarm with
+#[cfg(feature = "rtc-wake")]
+pub const RTC_TIME_LOST: &str = "Error: real-time clock has no valid time, set the clock first";
 /// The reply to a value no [`Expect`] form describes
 pub const INVALID_VALUE: &str = "Error: invalid value";
 /// The `ota coded` reply on a board without the Nordic Secure bootloader
@@ -216,7 +226,13 @@ pub fn unrecognized(line: &str) -> &'static str {
 #[must_use]
 pub fn frame_cli_reply(line: &str, reply: Vec<u8>) -> Option<Vec<u8>> {
     let command = parse(line);
-    if reply.is_empty() && matches!(command, AdminCommand::PowerOff) {
+    let power_off = match command {
+        AdminCommand::PowerOff => true,
+        #[cfg(feature = "rtc-wake")]
+        AdminCommand::PowerOffFor(_) => true,
+        _ => false,
+    };
+    if reply.is_empty() && power_off {
         return None;
     }
     let Some(key) = line.trim_ascii().strip_prefix("get ") else {
@@ -440,6 +456,16 @@ const CAD_PROBE: Expect = Expect::Range {
     hi: 3600,
     unit: "seconds",
 };
+/// Minutes until the wake alarm of `poweroff <minutes>`.
+/// The alarm compares the day of the month but not the month, so the wait is shorter than the 28 days of February.
+#[cfg(feature = "rtc-wake")]
+const WAKE_MINUTES: Expect = Expect::Range {
+    lo: 1,
+    hi: WAKE_MINUTES_MAX as i32,
+    unit: "minutes",
+};
+#[cfg(feature = "rtc-wake")]
+const WAKE_MINUTES_MAX: u16 = 28 * 24 * 60 - 1;
 const RADIO_FORM: Expect = Expect::Form("freq,bw,sf,cr");
 
 #[cfg(feature = "repeater")]
@@ -568,7 +594,7 @@ pub fn parse(line: &str) -> AdminCommand {
             "" => AdminCommand::Rejected("Error: empty message"),
             text => AdminCommand::RoomPost(text.as_bytes().to_vec()),
         },
-        "poweroff" | "shutdown" => AdminCommand::PowerOff,
+        "poweroff" | "shutdown" => parse_power_off(rest.trim_ascii()),
         "power" => AdminCommand::Power,
         "clear" if rest.trim_ascii() == "stats" => AdminCommand::ClearStats,
         "ver" => AdminCommand::Ver,
@@ -605,6 +631,26 @@ pub fn parse(line: &str) -> AdminCommand {
         }
         _ => AdminCommand::Unknown,
     }
+}
+
+/// Parse the optional minutes argument of `poweroff`.
+/// Intentional divergence: upstream ignores the argument.
+fn parse_power_off(minutes: &str) -> AdminCommand {
+    if minutes.is_empty() {
+        return AdminCommand::PowerOff;
+    }
+    #[cfg(feature = "rtc-wake")]
+    let command = parse_u32(minutes)
+        .and_then(|minutes| u16::try_from(minutes).ok())
+        .filter(|&minutes| minutes <= WAKE_MINUTES_MAX)
+        .and_then(NonZeroU16::new)
+        .map_or(
+            AdminCommand::Invalid(Invalid::new("poweroff", WAKE_MINUTES)),
+            AdminCommand::PowerOffFor,
+        );
+    #[cfg(not(feature = "rtc-wake"))]
+    let command = AdminCommand::Rejected(BOARD_UNSUPPORTED);
+    command
 }
 
 /// Split the optional 3-char correlation prefix from a companion CLI line (a line over 4 bytes with `|` at byte 2).

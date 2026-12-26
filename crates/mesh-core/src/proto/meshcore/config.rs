@@ -603,6 +603,10 @@ pub struct Config {
     /// Callback checking whether the board has a power-off path, installed by the driver.
     /// When `None` (default) or returning `false`, `poweroff` returns an error.
     pub power_off_served: Option<fn() -> bool>,
+    /// Callback checking whether the RTC has a valid time for a wake alarm, installed by the driver.
+    /// When `None` (default) or returning `false`, `poweroff <minutes>` returns an error.
+    #[cfg(feature = "rtc-wake")]
+    pub wake_alarm_ready: Option<fn() -> bool>,
     /// Callback checking whether the board can reboot into BLE DFU, installed by the driver.
     /// When `None` (default), `ota coded` and `start ota` reply that the board does not support them.
     pub ota_dfu: Option<crate::DfuCheck>,
@@ -665,6 +669,8 @@ impl Default for Config {
             build_epoch: 0,
             reboot_served: None,
             power_off_served: None,
+            #[cfg(feature = "rtc-wake")]
+            wake_alarm_ready: None,
             ota_dfu: None,
             board_settings: None,
             start_ota: None,

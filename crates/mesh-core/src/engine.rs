@@ -244,6 +244,12 @@ impl<P: MeshProtocol> NodeEngine<P> {
         self.proto.set_power_off_served(served);
     }
 
+    /// See [`MeshProtocol::set_wake_alarm_ready`]: whether the RTC has a valid time for a wake alarm
+    #[cfg(feature = "rtc-wake")]
+    pub fn set_wake_alarm_ready(&mut self, ready: Option<fn() -> bool>) {
+        self.proto.set_wake_alarm_ready(ready);
+    }
+
     /// See [`MeshProtocol::set_ota_dfu`]: whether the board can reboot into BLE DFU
     pub fn set_ota_dfu(&mut self, check: Option<crate::DfuCheck>) {
         self.proto.set_ota_dfu(check);

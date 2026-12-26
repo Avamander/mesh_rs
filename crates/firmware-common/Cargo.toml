@@ -38,6 +38,9 @@ login = []
 # Repeater airtime QoS scheduling, telemetry and control channel wiring.
 repeater = ["mesh-core/repeater"]
 
+# Timed power-off, for a board whose RTC alarm wakes the MCU.
+rtc-wake = ["mesh-core/rtc-wake"]
+
 # Repeat mode of a companion node and its carrier change.
 client-repeat = ["mesh-core/client-repeat", "repeater"]
 

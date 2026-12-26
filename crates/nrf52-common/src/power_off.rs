@@ -37,8 +37,11 @@ pub fn system_off(wake: Option<(EarlyPin, Pressed)>) -> ! {
         // Going down while the button is held wakes the chip at once.
         wait_released(pin, pressed);
     }
-    if let Some(pin) = LEVEL_WAKE.lock(Cell::get) {
-        arm_level_change(pin);
+    match LEVEL_WAKE.lock(Cell::get) {
+        Some((pin, LevelWake::Change)) => arm_level_change(pin),
+        // A line that is low at entry wakes the chip at once
+        Some((pin, LevelWake::Low)) => arm_sense(pin, Pressed::Low),
+        None => {}
     }
     // LATCH is write-1-to-clear, cleared on both ports
     pac::P0.latch().write(|w| w.0 = 0xFFFF_FFFF);
@@ -70,13 +73,22 @@ pub fn system_off(wake: Option<(EarlyPin, Pressed)>) -> ! {
     }
 }
 
-/// A second wake pin, pulled down, that wakes the chip when its level changes from the level at System OFF entry
-static LEVEL_WAKE: Mutex<CriticalSectionRawMutex, Cell<Option<EarlyPin>>> = Mutex::new(Cell::new(None));
+/// Pull and wake condition of the second wake pin
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LevelWake {
+    /// Pull-down, with a wake when the level changes from the level at System OFF entry.
+    /// A line held high at entry wakes the chip when it falls, so a held line does not wake it at once.
+    Change,
+    /// Pull-up, with a wake while the line is low, for an open-drain interrupt output
+    Low,
+}
 
-/// Register a pulled-down input that wakes the chip from System OFF when its level changes from the level at entry.
-/// A line held high at entry wakes the chip when it falls, so a held line does not wake it at once.
-pub fn set_level_wake(pin: EarlyPin) {
-    LEVEL_WAKE.lock(|cell| cell.set(Some(pin)));
+/// Second wake pin, armed beside the wake button
+static LEVEL_WAKE: Mutex<CriticalSectionRawMutex, Cell<Option<(EarlyPin, LevelWake)>>> = Mutex::new(Cell::new(None));
+
+/// Register an input that wakes the chip from System OFF on `wake`
+pub fn set_level_wake(pin: EarlyPin, wake: LevelWake) {
+    LEVEL_WAKE.lock(|cell| cell.set(Some((pin, wake))));
 }
 
 /// Configure `pin` as a pulled-down input whose sense level is the opposite of the level it reads now

@@ -146,7 +146,13 @@ pub(super) fn apply_fem_change(ev: &Event) {
 
 /// Serves the admin CLI's power-off through the board's power-off path, which a board without one declines
 pub(super) fn apply_power_off(ev: &Event) {
-    if matches!(ev, Event::PowerOff) && !crate::power::request_power_off() {
+    let served = match ev {
+        Event::PowerOff => crate::power::request_power_off(),
+        #[cfg(feature = "rtc-wake")]
+        Event::PowerOffFor(minutes) => crate::power::request_timed_power_off(*minutes),
+        _ => return,
+    };
+    if !served {
         diag!("power-off: no board path");
     }
 }

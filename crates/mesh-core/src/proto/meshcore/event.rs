@@ -346,6 +346,11 @@ pub enum Event {
     /// [`Config::power_off_served`](super::Config::power_off_served) returned `true`.
     /// The host persists state and powers down. Internal signal.
     PowerOff,
+    /// The admin CLI requested a power-off with a wake alarm, set in minutes from now (`poweroff <minutes>`).
+    /// Emitted only when [`Config::wake_alarm_ready`](super::Config::wake_alarm_ready) also returned `true`.
+    /// Internal signal.
+    #[cfg(feature = "rtc-wake")]
+    PowerOffFor(core::num::NonZeroU16),
     /// The admin CLI requested a reboot (`reboot`), emitted only when
     /// [`Config::reboot_served`](super::Config::reboot_served) returned `true`. Internal signal.
     Reboot,
