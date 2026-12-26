@@ -73,9 +73,16 @@ pub struct Boot<X = ()> {
 }
 
 impl<X: BootExt> Boot<X> {
-    /// Boot data for a node without a readable store: nothing stored, and the default channels
+    /// Boot data for a node whose store cannot be opened, after calling [`BootExt::finish`] with `mounted` false
     #[must_use]
-    pub fn empty() -> Boot<X> {
+    pub fn unavailable() -> Boot<X> {
+        let mut boot = Boot::<X>::empty();
+        boot.ext.finish(false);
+        boot
+    }
+
+    /// Boot data with nothing stored and the default channels
+    fn empty() -> Boot<X> {
         Boot {
             stores: Err(()),
             health: Snapshot::default(),
