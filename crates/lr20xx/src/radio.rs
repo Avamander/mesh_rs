@@ -341,7 +341,7 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
         self.received = None;
         self.dev.load_patch().await?;
         self.dev.write(&sys::clear_errors_cmd()).await?;
-        // SIMO_OFF is the value after a reset, so send only SIMO_NORMAL, which `lr2021` names `Auto`.
+        // SIMO_OFF is the value after a reset, so send only SIMO_NORMAL, represented as `Auto` in `lr2021`.
         // SetRegMode is accepted in Standby RC only (DS §6.3.18).
         if self.config.reg_mode == RegMode::SimoNormal {
             self.dev.write(&sys::set_reg_mode_cmd(sys::SimoUsage::Auto)).await?;
