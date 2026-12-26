@@ -19,13 +19,17 @@
 use embassy_nrf::gpio::{AnyPin, Pin, Port};
 use embassy_nrf::qspi::{self, Frequency, Qspi, ReadOpcode, SpiMode, WriteOpcode};
 use embassy_nrf::{Peri, bind_interrupts, peripherals};
-use embassy_time::Instant;
+use embassy_time::{Duration, Instant, Timer};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
 
 /// Smallest erasable unit, and the granularity `NorFlash::erase` works in
 pub(crate) const SECTOR_SIZE: u32 = 4096;
+/// Unit of the block erase `0xD8`, used for the aligned part of a longer erase
+const BLOCK_SIZE: u32 = 64 * 1024;
+/// Time limit for one block erase, above the 3.5 s max of the MX25R1635F in Ultra Low Power mode
+const BLOCK_ERASE_LIMIT: Duration = Duration::from_secs(5);
 /// Max single-operation program size: a write past a page boundary wraps to the start of the page
 const PAGE_SIZE: usize = 256;
 
@@ -324,26 +328,22 @@ impl Flash {
         woken
     }
 
-    /// The `QE` bit for quad access to the part that answered `id`.
+    /// The `QE` bit for quad access to the part that returned `id`.
     /// `None` for a part other than the [`Chip`], whose status registers are never written.
     #[cfg(feature = "store-qspi-8m")]
     fn quad_enable(&self, id: [u8; 3]) -> Option<u8> {
         self.chip.quad_enable.filter(|_| id == self.chip.jedec_id)
     }
 
-    /// Set the non-volatile `QE` bit where it reads clear, leaving the other bits of status register 2 unchanged
+    /// Read-modify-write status register 2 to set the non-volatile `QE` bit when clear
     #[cfg(feature = "store-qspi-8m")]
     fn set_quad_enable(&self, r: embassy_nrf::pac::qspi::Qspi, bit: u8) -> Result<(), Error> {
         use embassy_nrf::pac::qspi::vals::Length;
 
-        let read = |opcode| {
-            instruction(r, opcode, Length::_2b)?;
-            Ok::<u8, Error>(r.cinstrdat0().read().0 as u8)
-        };
         let Some(sr2_opcode) = self.chip.sr2_opcode else {
             return Err(Error::QuadEnable);
         };
-        let sr2 = read(sr2_opcode)?;
+        let sr2 = read_status(r, sr2_opcode)?;
         if sr2 & bit != 0 {
             return Ok(());
         }
@@ -352,11 +352,11 @@ impl Flash {
         instruction(r, self.chip.sr2_write_opcode, Length::_2b)?;
         // The write is self-timed, 30 ms at most on the GD25Q64E
         for _ in 0..SPIN_LIMIT {
-            if read(READ_STATUS)? & STATUS_WIP == 0 {
+            if read_status(r, READ_STATUS)? & STATUS_WIP == 0 {
                 break;
             }
         }
-        if read(sr2_opcode)? & bit == 0 {
+        if read_status(r, sr2_opcode)? & bit == 0 {
             return Err(Error::QuadEnable);
         }
         Ok(())
@@ -391,6 +391,12 @@ fn instruction(
         w.set_lfstop(false);
     });
     wait_ready(r)
+}
+
+/// Read the status register selected by `opcode`, which the part also returns during an erase or program
+fn read_status(r: embassy_nrf::pac::qspi::Qspi, opcode: u8) -> Result<u8, Error> {
+    instruction(r, opcode, embassy_nrf::pac::qspi::vals::Length::_2b)?;
+    Ok(r.cinstrdat0().read().0 as u8)
 }
 
 /// Word-aligned staging buffer, because EasyDMA panics on an unaligned one
@@ -437,7 +443,7 @@ impl Session<'_> {
         if protection_clear(&chip, sr[0], sr2) {
             return Ok(Unprotect::AlreadyClear);
         }
-        // Clear CMP and leave QE unchanged, with the next instruction waiting for the self-timed write
+        // Mask `CMP` out of `sr2` so `QE` is written back, and the next instruction waits for the self-timed write
         #[cfg(feature = "store-qspi-8m")]
         if let Some(bit) = chip.cmp_bit
             && sr2 & bit != 0
@@ -457,17 +463,46 @@ impl Session<'_> {
         };
         self.qspi.custom_instruction(WRITE_STATUS, payload, &mut []).await?;
         // WRSR is self-timed, so let it finish before reading back whether the clear took
-        for _ in 0..SPIN_LIMIT {
-            self.qspi.custom_instruction(READ_STATUS, &[], &mut sr).await?;
-            if sr[0] & STATUS_WIP == 0 {
-                break;
-            }
-        }
+        self.wait_idle().await?;
+        self.qspi.custom_instruction(READ_STATUS, &[], &mut sr).await?;
         let sr2 = self.read_sr2(chip.sr2_opcode).await?;
         if protection_clear(&chip, sr[0], sr2) {
             Ok(Unprotect::Cleared)
         } else {
             Ok(Unprotect::Stuck)
+        }
+    }
+
+    /// Erase the 64 KiB block at `at`, which must be a multiple of [`BLOCK_SIZE`], and wait for its end.
+    /// embassy-nrf erases 4 KiB sectors only, so the `ERASESTART` task is started through the registers.
+    async fn erase_block(&mut self, at: u32) -> Result<(), Error> {
+        use embassy_nrf::pac;
+        use pac::qspi::vals::Len;
+
+        // The bounded wait below must not include an earlier erase or program
+        self.wait_idle().await?;
+        let r = pac::QSPI;
+        r.erase().ptr().write_value(at);
+        r.erase().len().write(|w| w.set_len(Len::_64kb));
+        r.events_ready().write_value(0);
+        r.tasks_erasestart().write_value(1);
+        // READY reports the start of the erase, and the part's WIP bit its end
+        wait_ready(r)?;
+        self.wait_idle().await
+    }
+
+    /// Wait until the part has finished its erase or program, for at most [`BLOCK_ERASE_LIMIT`].
+    /// `Qspi::custom_instruction` sets `WIPWAIT`, which has no time limit, so the status is read with `WIPWAIT` clear.
+    async fn wait_idle(&mut self) -> Result<(), Error> {
+        let deadline = Instant::now() + BLOCK_ERASE_LIMIT;
+        loop {
+            if read_status(embassy_nrf::pac::QSPI, READ_STATUS)? & STATUS_WIP == 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Unresponsive);
+            }
+            Timer::after_millis(1).await;
         }
     }
 
@@ -618,8 +653,15 @@ impl NorFlash for Session<'_> {
         if !from.is_multiple_of(SECTOR_SIZE) || !to.is_multiple_of(SECTOR_SIZE) {
             return Err(Error::NotAligned);
         }
-        for sector in (from..to).step_by(SECTOR_SIZE as usize) {
-            self.qspi.erase(sector).await?;
+        let mut at = from;
+        while at < to {
+            if at.is_multiple_of(BLOCK_SIZE) && to - at >= BLOCK_SIZE {
+                self.erase_block(at).await?;
+                at += BLOCK_SIZE;
+            } else {
+                self.qspi.erase(at).await?;
+                at += SECTOR_SIZE;
+            }
         }
         Ok(())
     }

@@ -46,6 +46,8 @@ struct MockFlash {
     /// A shared counter would let `cut_after_writes = Some(0)` fail the first erase,
     /// so a mid-format cut would never reach a write.
     cut_after_erases: Option<usize>,
+    /// Number of successful erase calls
+    erases: usize,
 }
 
 impl MockFlash {
@@ -54,6 +56,7 @@ impl MockFlash {
             cells: vec![0xFF; CHIP],
             cut_after_writes: None,
             cut_after_erases: None,
+            erases: 0,
         }
     }
 }
@@ -122,6 +125,7 @@ impl NorFlash for MockFlash {
             *n -= 1;
         }
         self.cells[from as usize..to as usize].fill(0xFF);
+        self.erases += 1;
         Ok(())
     }
 }
@@ -159,6 +163,9 @@ fn unknown_layout() -> u16 {
 #[test]
 fn blank_chip_needs_format() {
     let mut flash = MockFlash::blank();
+    // The mount reads only the start of each sector, so it reports a chip with this byte as blank
+    let stray = ARCHIVE.end as usize - 1;
+    flash.cells[stray] = 0x00;
     let mut stores = block_on(Stores::mount(&mut flash)).expect("mounts");
     assert_eq!(stores.state(), MountState::NeedsFormat(ChipContents::Blank));
 
@@ -171,6 +178,12 @@ fn blank_chip_needs_format() {
         block_on(stores.config_get(&mut flash, 0, &mut out)),
         Err(StoreError::NotMounted)
     ));
+
+    block_on(stores.format(&mut flash)).expect("formats");
+    assert_eq!(flash.cells[stray], 0xFF, "the format erases the stray byte");
+    if cfg!(feature = "store-qspi-8m") {
+        assert_eq!(flash.erases, 2, "only the marker sector and the written block are erased");
+    }
 }
 
 #[test]
@@ -549,6 +562,10 @@ fn format_cut_during_erase() {
     block_on(stores.format(&mut flash)).expect("formats");
     block_on(stores.config_set(&mut flash, 1, b"a setting worth losing")).expect("stores");
     assert_eq!(stores.state(), MountState::Mounted, "ours, and working");
+
+    // Data in the partitions after config, since the 8 MB layout erases only blocks that are not blank
+    flash.cells[IN_CONTACTS..IN_CONTACTS + 0x20].fill(0x00);
+    flash.cells[IN_HISTORY..IN_HISTORY + 0x20].fill(0x00);
 
     // Re-format it, cutting the power partway through the erases, far enough in that the config
     // partition (which holds the layout record) is already gone.

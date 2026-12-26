@@ -183,7 +183,7 @@ pub const ACTIVE: Layout = QSPI_2M;
 #[cfg(all(feature = "store-internal", feature = "store-qspi-8m"))]
 compile_error!("a build has one store layout, so enable either store-internal or store-qspi-8m, not both");
 #[cfg(all(feature = "store-agnss", feature = "store-qspi-8m"))]
-compile_error!("the store-qspi-8m layout has no assistance partition, which store-agnss needs");
+compile_error!("the store-qspi-8m layout does not include an assistance partition, which store-agnss needs");
 
 // Flat aliases of the active layout
 pub const CONFIG: Partition = ACTIVE.config;
@@ -577,7 +577,7 @@ impl Stores {
             if part.is_empty() {
                 continue;
             }
-            flash.erase(part.start, part.end).await.map_err(StoreError::Flash)?;
+            erase_partition(flash, part).await.map_err(StoreError::Flash)?;
         }
         // Wipe remaining reserved region so foreign data doesn't linger
         if wipe_reserved {
@@ -1121,6 +1121,56 @@ impl Stores {
             MountState::NeedsFormat(_) => Err(StoreError::NotMounted),
         }
     }
+}
+
+/// Erase `part`
+#[cfg(not(feature = "store-qspi-8m"))]
+fn erase_partition<F: NorFlash>(flash: &mut F, part: Partition) -> impl Future<Output = Result<(), F::Error>> {
+    flash.erase(part.start, part.end)
+}
+
+/// Erase the 64 KiB blocks of `part` that do not read blank, logging the progress of a partition larger than 1 MiB.
+/// An erase takes about 4 s per MiB, and reading a blank MiB takes 0.07 s in quad mode at 32 MHz.
+#[cfg(feature = "store-qspi-8m")]
+async fn erase_partition<F: NorFlash>(flash: &mut F, part: Partition) -> Result<(), F::Error> {
+    const BLOCK: u32 = 64 * 1024;
+    const LOG_STEP: u32 = 1024 * 1024;
+
+    let total_kb = (part.end - part.start) / 1024;
+    let logged = part.end - part.start > LOG_STEP;
+    if logged {
+        defmt::info!("storage: erasing {=u32} KB, which can take several minutes", total_kb);
+    }
+    let mut from = part.start;
+    while from < part.end {
+        // Split at the block boundaries of the part, so the flash driver can use its block erase
+        let to = ((from / BLOCK + 1) * BLOCK).min(part.end);
+        if !is_blank(flash, from, to).await? {
+            flash.erase(from, to).await?;
+        }
+        if logged && (to.is_multiple_of(LOG_STEP) || to == part.end) {
+            defmt::info!(
+                "storage: erased {=u32} of {=u32} KB",
+                (to - part.start) / 1024,
+                total_kb
+            );
+        }
+        from = to;
+    }
+    Ok(())
+}
+
+/// Whether every byte of the sector-aligned range `from..to` reads erased
+#[cfg(feature = "store-qspi-8m")]
+async fn is_blank<F: NorFlash>(flash: &mut F, from: u32, to: u32) -> Result<bool, F::Error> {
+    let mut buf = [0u8; 256];
+    for at in (from..to).step_by(buf.len()) {
+        flash.read(at, &mut buf).await?;
+        if buf.iter().any(|&b| b != 0xFF) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Classifies a chip without the meshcore-rs marker by reading only
