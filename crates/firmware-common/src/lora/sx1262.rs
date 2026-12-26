@@ -12,7 +12,6 @@
 use alloc::boxed::Box;
 use core::future::Future;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_time::Delay;
 use embedded_hal::digital::OutputPin;
@@ -25,6 +24,7 @@ use lora_phy::mod_traits::InterfaceVariant;
 use lora_phy::sx126x::{Config as Sx126xConfig, Sx126x, Sx1262, TcxoCtrlVoltage};
 use mesh_core::RadioConfig;
 use mesh_core::proto::meshcore::NodeSetting;
+use portable_atomic::{AtomicBool, Ordering};
 
 use crate::BoardConfig;
 use crate::radio::{RadioSched, SharedSpiDev, TxPath, build_sched};

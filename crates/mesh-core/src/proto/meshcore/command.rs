@@ -3,9 +3,8 @@
 //! Applications issue [`Command`] values, which the `build` dispatcher passes to the corresponding
 //! per-command frame builder.
 
-use alloc::sync::Arc;
-
 use super::*;
+use crate::sync::Arc;
 
 /// Framing and correlation options for a text message send
 #[derive(Clone, Copy)]

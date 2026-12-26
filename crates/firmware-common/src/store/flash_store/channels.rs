@@ -2,13 +2,12 @@
 
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use portable_atomic::AtomicU64;
+use portable_atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::{ExtBytes, ExtSlot, ExtWrite, KeyWrite, MountState, QueuePart, SingleKey};
 use crate::records;

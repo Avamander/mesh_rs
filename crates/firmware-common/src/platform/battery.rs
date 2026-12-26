@@ -80,7 +80,7 @@ impl Gauge {
             // Clear the estimate so a subsequently detected cell starts with a fresh reading
             self.est = None;
             self.reported = None;
-            ESTIMATE.store(pack(ema, 0), core::sync::atomic::Ordering::Relaxed);
+            ESTIMATE.store(pack(ema, 0), portable_atomic::Ordering::Relaxed);
             return None;
         }
 
@@ -113,8 +113,8 @@ impl Gauge {
         self.reported = Some(percent);
 
         // Diagnostic values for the battery console command
-        ESTIMATE.store(pack(ema, self.est.unwrap_or(0)), core::sync::atomic::Ordering::Relaxed);
-        CURVE.store(pack_curve(self.curve), core::sync::atomic::Ordering::Relaxed);
+        ESTIMATE.store(pack(ema, self.est.unwrap_or(0)), portable_atomic::Ordering::Relaxed);
+        CURVE.store(pack_curve(self.curve), portable_atomic::Ordering::Relaxed);
 
         Some(Reading {
             mv: ema.clamp(0, i32::from(u16::MAX)) as u16,
@@ -135,21 +135,21 @@ fn step_toward(from: u8, to: u8) -> u8 {
 /// Latest published cell voltage for companion queries, including on boards without a display.
 /// Zero stands for no reading, which [`latest_mv`] reports as `None`.
 /// Companion clients derive their own charge percentage.
-static LATEST_MV: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+static LATEST_MV: portable_atomic::AtomicU16 = portable_atomic::AtomicU16::new(0);
 
 /// Publish millivolts, clamped to the `u16` range to prevent wraparound.
 /// A sample at or below zero counts as no reading.
 pub fn publish(mv: i32) {
     LATEST_MV.store(
         mv.clamp(0, i32::from(u16::MAX)) as u16,
-        core::sync::atomic::Ordering::Relaxed,
+        portable_atomic::Ordering::Relaxed,
     );
 }
 
 /// Latest published cell voltage in millivolts
 #[must_use]
 pub fn latest_mv() -> Option<u16> {
-    let mv = LATEST_MV.load(core::sync::atomic::Ordering::Relaxed);
+    let mv = LATEST_MV.load(portable_atomic::Ordering::Relaxed);
     (mv != 0).then_some(mv)
 }
 
@@ -187,9 +187,9 @@ pub fn level_changed() -> impl Future<Output = ()> {
 /// `ESTIMATE` similarly packs filtered terminal voltage and the resting estimate.
 /// `CURVE` stores chemistry and voltage limits.
 /// Each word is read atomically, and the three words do not form a single synchronized snapshot.
-static PROBE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static ESTIMATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static CURVE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static PROBE: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+static ESTIMATE: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+static CURVE: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
 
 /// Pack two millivolt readings into 16-bit fields, clamping each to prevent wraparound
 fn pack(hi: i32, lo: i32) -> u32 {
@@ -220,7 +220,7 @@ fn unpack_curve(word: u32) -> Option<Curve> {
 
 /// Record pin voltage and divider-scaled cell voltage before user calibration
 pub fn note_probe(pin_mv: i32, cell_mv: i32) {
-    PROBE.store(pack(pin_mv, cell_mv), core::sync::atomic::Ordering::Relaxed);
+    PROBE.store(pack(pin_mv, cell_mv), portable_atomic::Ordering::Relaxed);
 }
 
 /// Battery diagnostic values read from the shared atomic records
@@ -248,7 +248,7 @@ impl Snapshot {
 /// The latest diagnostic values, or `None` before any estimate is recorded
 #[must_use]
 pub fn snapshot() -> Option<Snapshot> {
-    use core::sync::atomic::Ordering::Relaxed;
+    use portable_atomic::Ordering::Relaxed;
 
     let estimate = ESTIMATE.load(Relaxed);
     // Zero means no voltage estimate has been recorded
@@ -275,24 +275,24 @@ const MULTIPLIER_MAX_MILLI: u16 = 2000;
 
 /// Active calibration factor in thousandths, applied to each gauge sample.
 /// Initialized to the default and optionally restored from persistent settings at boot.
-static MULTIPLIER_MILLI: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(MULTIPLIER_DEFAULT_MILLI);
+static MULTIPLIER_MILLI: portable_atomic::AtomicU16 = portable_atomic::AtomicU16::new(MULTIPLIER_DEFAULT_MILLI);
 
 /// Current calibration factor in thousandths
 #[must_use]
 pub fn multiplier_milli() -> u16 {
-    MULTIPLIER_MILLI.load(core::sync::atomic::Ordering::Relaxed)
+    MULTIPLIER_MILLI.load(portable_atomic::Ordering::Relaxed)
 }
 
 /// Clamp the calibration factor to its supported range and return the stored value
 pub fn set_multiplier_milli(milli: u16) -> u16 {
     let milli = clamp_multiplier(milli);
-    MULTIPLIER_MILLI.store(milli, core::sync::atomic::Ordering::Relaxed);
+    MULTIPLIER_MILLI.store(milli, portable_atomic::Ordering::Relaxed);
     milli
 }
 
 /// Restore the default calibration factor
 pub fn reset_multiplier() {
-    MULTIPLIER_MILLI.store(MULTIPLIER_DEFAULT_MILLI, core::sync::atomic::Ordering::Relaxed);
+    MULTIPLIER_MILLI.store(MULTIPLIER_DEFAULT_MILLI, portable_atomic::Ordering::Relaxed);
 }
 
 /// Restore an optional persisted calibration factor, clamped to the current limits.
@@ -310,7 +310,7 @@ pub fn restore_adc_cal(milli: Option<u16>) {
 pub fn calibrate_full() -> Option<u16> {
     let s = snapshot()?;
     let milli = full_cal_milli(i32::from(s.curve.full_mv), i32::from(s.cell_mv))?;
-    MULTIPLIER_MILLI.store(milli, core::sync::atomic::Ordering::Relaxed);
+    MULTIPLIER_MILLI.store(milli, portable_atomic::Ordering::Relaxed);
     Some(milli)
 }
 
@@ -348,7 +348,7 @@ const CHARGER_FLOAT_MARGIN_MV: u16 = 200;
 /// This is a voltage-based heuristic, not a direct measurement of the power source.
 #[must_use]
 pub fn on_cell_certain() -> bool {
-    use core::sync::atomic::Ordering::Relaxed;
+    use portable_atomic::Ordering::Relaxed;
 
     let estimate = ESTIMATE.load(Relaxed);
     let est_mv = estimate as u16;

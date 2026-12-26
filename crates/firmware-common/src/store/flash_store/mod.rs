@@ -5,11 +5,10 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
+use portable_atomic::{AtomicU32, Ordering};
 use sequential_storage::cache::Cache;
 use sequential_storage::map::{MapConfig, MapStorage};
 use sequential_storage::queue::{QueueConfig, QueueStorage};

@@ -1,7 +1,6 @@
 //! LoRa PHY operations on the low-frequency RF path
 
 use core::ops::RangeInclusive;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embedded_hal_async::{delay::DelayNs, digital::Wait, spi::SpiDevice};
 use lora_phy::{
@@ -16,6 +15,7 @@ use lr2021::{
     cmd::{cmd_common as rf, cmd_lora as lora, cmd_system as sys},
     status::{self, Intr},
 };
+use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::Lr20xx;
 

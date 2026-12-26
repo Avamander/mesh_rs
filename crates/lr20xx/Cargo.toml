@@ -11,6 +11,7 @@ embedded-hal-async.workspace = true
 embassy-time.workspace = true
 lora-phy.workspace = true
 lr2021 = { version = "=0.15.0", default-features = false }
+portable-atomic = { version = "1", default-features = false }
 
 [dev-dependencies]
 embedded-hal.workspace = true

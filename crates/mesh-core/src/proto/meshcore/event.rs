@@ -3,10 +3,10 @@
 //! events.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 
 use super::config::{AdvertLocPolicy, TelemetryModes};
 use super::*;
+use crate::sync::Arc;
 
 /// Read-only projection of a known contact for app-facing snapshots (no secret material).
 /// Built from [`ContactInfo`](state::ContactInfo) in response to [`Command::GetContacts`].

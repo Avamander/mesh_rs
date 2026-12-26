@@ -4,7 +4,6 @@
 //! identity page. Companion hosts share one signing copy of the active key.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -12,6 +11,7 @@ use embassy_sync::signal::Signal;
 use mesh_core::proto::meshcore::NodeSetting;
 use mesh_core::proto::meshcore::identity::Identity;
 pub use mesh_core::proto::meshcore::identity::SigningKey;
+use portable_atomic::{AtomicBool, Ordering};
 
 /// Contents of the identity record, and the part of it a card backup stores
 #[derive(Clone, Copy, PartialEq, Eq)]

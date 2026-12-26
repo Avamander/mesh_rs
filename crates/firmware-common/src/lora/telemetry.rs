@@ -7,10 +7,10 @@
 
 use core::cell::Cell;
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use portable_atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use crate::noise::CadTune;
 use crate::radiodiag::{ChipRegs, ChipStatus};

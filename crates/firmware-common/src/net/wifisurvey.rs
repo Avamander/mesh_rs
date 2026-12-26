@@ -11,11 +11,11 @@
 //! measured noise-floor increase.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// The 2.4 GHz channels a pass can cover: 1 through 13 always, plus 14 when the JP pref enables it,
 /// which is the width every pass table is sized to.

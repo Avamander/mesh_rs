@@ -5,11 +5,11 @@
 //! A node ships with the feature off, so a node with nothing stored keeps it hidden until an operator turns it on.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use portable_atomic::{AtomicU32, Ordering};
 
 use crate::records::{DiscoveryRecord, RECORD_VERSION};
 

@@ -5,11 +5,11 @@
 //! Scans also work without saved credentials so the panel can configure a network.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::netcfg::Ssid;
 
