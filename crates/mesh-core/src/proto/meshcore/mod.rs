@@ -201,7 +201,7 @@ pub struct MeshCoreProto<F: PacketFilter = NoFilter> {
     /// Rolling value placed in reply uniqueness blobs (login replies, extra-less PATH returns) so
     /// successive identical replies do not collide under packet-hash dedup.
     reply_seq: u32,
-    /// PRNG for the random uniqueness blob in status or telemetry requests, seeded from the
+    /// PRNG for the uniqueness blob of status and telemetry requests and the discovery probe tag, seeded from the
     /// driver's random source via [`MeshProtocol::seed_entropy`].
     blob_rng: crate::schedule::Rng,
     /// Last timestamp issued to a reply, login, or sent text, so later stamps advance monotonically

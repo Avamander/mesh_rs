@@ -506,8 +506,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         now: Instant,
         out: &mut Vec<Action<Event>>,
     ) -> Result<(), ProtoError> {
-        let tag = self.reply_seq.to_le_bytes();
-        self.reply_seq = self.reply_seq.wrapping_add(1);
+        // A random tag does not repeat after a restart, so a reply to an earlier probe is not accepted
+        let tag = self.blob_rng.next_u32().to_le_bytes();
         let mut payload = Vec::with_capacity(10);
         payload.push(CTL_TYPE_NODE_DISCOVER_REQ); // prefix_only bit clear
         payload.push(1 << Role::Repeater.as_u8()); // filter: discover repeaters

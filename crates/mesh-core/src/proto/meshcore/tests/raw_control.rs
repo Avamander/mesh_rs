@@ -415,6 +415,15 @@ fn discover_nodes_learns_resp() {
     assert_eq!(&req.payload[6..10], &0u32.to_le_bytes(), "since = 0");
     let tag: [u8; 4] = req.payload[2..6].try_into().unwrap();
 
+    // The same probe after a restart has another tag
+    let (mut restarted, mut fresh) = MeshCoreProto::new(ident(1, Role::Chat), Config::default());
+    restarted.seed_entropy(0x9E37_79B9_7F4A_7C15);
+    let mut again = Vec::new();
+    restarted
+        .build(Command::DiscoverNodes, &mut fresh, 0, &mut again)
+        .unwrap();
+    assert_ne!(Frame::parse(&reply_bytes(&again)).unwrap().payload[2..6], tag);
+
     // A repeater responds with our tag: learned as a neighbour, SNR = our reception (3 dB = 12 qdb)
     let responder = ident(9, Role::Repeater);
     let meta = RxMeta {
