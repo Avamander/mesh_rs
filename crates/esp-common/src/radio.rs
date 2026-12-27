@@ -100,8 +100,8 @@ static RADIO_BUSY: StaticCell<Mutex<CriticalSectionRawMutex, WaitPin>> = StaticC
 ///
 /// The board passes in the cell that holds its SPI device, because a `static` cannot be generic and each board defines
 /// its own device type (a handle on a shared bus, or an exclusive device on a dedicated bus).
-/// The pins' `reset` is NRST or a board function that cycles the module's supply.
-/// The pins' `rf_switch_rx` is the receive-enable line that a module adds to the DIO2 antenna switch, and
+/// `pins.reset` is NRST or a board function that cycles the module supply.
+/// `pins.rf_switch_rx` is the receive-enable line that a module adds to the DIO2 antenna switch, and
 /// `rf_switch_tx` is the transmit-side line driven by an external front end, either `None` when DIO2 is the entire
 /// front end.
 pub async fn build<S: embedded_hal_async::spi::SpiDevice + 'static, CTRL: OutputPin>(

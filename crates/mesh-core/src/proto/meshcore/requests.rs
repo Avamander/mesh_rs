@@ -499,7 +499,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     /// Broadcast an active node-discovery probe: a zero-hop CONTROL request (`control byte | filter=repeaters | tag |
     /// since=0`) that nearby repeaters respond to, with each reply recorded as a neighbour.
-    /// The tag is a rolling counter, so a reply to an earlier probe does not match.
+    /// The tag is drawn from `blob_rng`, so a reply to an earlier probe or an earlier boot does not match.
     /// A `since` of 0 requests a response from every matching node.
     pub(super) fn originate_node_discover(
         &mut self,

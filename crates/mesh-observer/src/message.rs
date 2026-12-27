@@ -30,7 +30,7 @@ pub struct Packet<'a> {
 
 /// Write a `packets` message.
 ///
-/// `SNR`, `RSSI` and `score` are written only for [`Direction::Rx`], even if set for a transmitted frame.
+/// `SNR`, `RSSI`, `score` and `freq_err` are written only for [`Direction::Rx`], even if set for a transmitted frame.
 /// `path` is written only for a direct route with at least one hop.
 ///
 /// # Errors

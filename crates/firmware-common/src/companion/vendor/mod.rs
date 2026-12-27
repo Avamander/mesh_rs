@@ -894,8 +894,7 @@ fn storage_report() {
     }
 }
 
-/// Report the radio loop's duty-cycle sniff guard tallies: how many idle waits hit the guard with
-/// the chip silent throughout, and how many of those escalated to a cold re-init.
+/// Report traffic, channel, and standby mode lines for each radio transport
 fn radio_report() {
     for transport in 0..crate::transport::TRANSPORTS {
         let mut traffic = LogLine::new();

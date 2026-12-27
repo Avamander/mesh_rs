@@ -83,6 +83,22 @@ fn config_wifi() {
             config_comment(format_args!("wifi.pwd set"));
         }
     });
+    #[cfg(feature = "tcp-companion")]
+    {
+        use crate::addr_fmt::Ipv4;
+
+        // The allowed network precedes the switch, so a replay restricts clients before the companion listens
+        if let Some(net) = crate::netcfg::tcp_allow() {
+            config_line(format_args!(
+                "set wifi.companion.allow {} {}",
+                Ipv4(net.addr),
+                Ipv4(net.mask)
+            ));
+        }
+        if crate::netcfg::tcp_companion_enabled() {
+            config_line(format_args!("set wifi.companion on"));
+        }
+    }
 }
 
 fn config_power() {

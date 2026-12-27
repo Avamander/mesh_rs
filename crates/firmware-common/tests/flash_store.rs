@@ -813,7 +813,7 @@ fn cut_erase_completes_on_open() {
             );
             assert!(
                 flash.cells[CHIP..].iter().all(|&b| b == 0xFF),
-                "the journal names a range after the open that follows a {cut:?} cut at sector write {at}"
+                "the journal is not cleared after the open that follows a {cut:?} cut at sector write {at}"
             );
             if finished {
                 break;

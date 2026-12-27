@@ -299,7 +299,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             cli::AdminCommand::PowerOff => self.admin_power_off(Event::PowerOff, sender_ts, out),
             #[cfg(feature = "rtc-wake")]
             cli::AdminCommand::PowerOffFor(minutes) => {
-                if !self.cfg.wake_alarm_ready.is_some_and(|ready| ready()) {
+                // Setting the clock does not help on a board without a power-off path
+                let served = self.cfg.power_off_served.is_some_and(|served| served());
+                if served && !self.cfg.wake_alarm_ready.is_some_and(|ready| ready()) {
                     return String::from(cli::RTC_TIME_LOST);
                 }
                 self.admin_power_off(Event::PowerOffFor(minutes), sender_ts, out)

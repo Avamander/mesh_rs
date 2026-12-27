@@ -793,7 +793,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         match cad_probe(&mut state, ambient.offset(), CONSULT_CAD_SYMBOLS).await {
                             Ok(busy) => {
                                 gate.note_cad(busy);
-                                // The gate's CAD scanned this channel at this detPeak, so when a probe was due it counts
+                                // The gate CAD scanned the channel at this detPeak, so when a probe is due it counts
                                 // as that probe, and it is the sample taken during traffic.
                                 note_cad_tune::<H>(
                                     primary,
@@ -806,7 +806,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         }
                     } else if sniff.is_some() && effective == LbtMode::Rssi && RS::AVAILABLE {
                         // Sniffing pauses the noise sampler, so window evidence has aged out.
-                        // On a chip whose gate runs carrier sense the consult is one fresh reading with the receiver up.
+                        // When the gate uses carrier sense, the consult is one fresh reading with the receiver up.
                         // An arm failure does not produce fresh evidence, so the gate fails open.
                         let armed = match state
                             .lora

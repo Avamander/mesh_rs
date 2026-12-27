@@ -196,9 +196,9 @@ pub const UNSUPPORTED: &str = "Error: unsupported";
 pub const BOARD_UNSUPPORTED: &str = "Error: not supported on this board";
 /// The `poweroff` reply on a node without a power-off path
 pub const POWER_OFF_UNSUPPORTED: &str = "Error: this node cannot power off";
-/// The `poweroff <minutes>` reply while the RTC has no valid time to compare an alarm with
+/// The `poweroff <minutes>` reply when the RTC time is not set
 #[cfg(feature = "rtc-wake")]
-pub const RTC_TIME_LOST: &str = "Error: real-time clock has no valid time, set the clock first";
+pub const RTC_TIME_LOST: &str = "Error: real-time clock is not set. Set the clock first.";
 /// The reply to a value no [`Expect`] form describes
 pub const INVALID_VALUE: &str = "Error: invalid value";
 /// The `ota coded` reply on a board without the Nordic Secure bootloader

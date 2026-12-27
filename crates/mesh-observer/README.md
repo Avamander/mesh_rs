@@ -21,7 +21,7 @@ The default template is `meshcore/{iata}/{device}/{type}`.
 
 | Type        | Writer            | Content                                                                     |
 |-------------|-------------------|-----------------------------------------------------------------------------|
-| `packets`   | `write_packet`    | One received or sent packet: raw bytes, route, path, SNR, RSSI and score    |
+| `packets`   | `write_packet`    | One received or sent packet: raw bytes, route, path, SNR, RSSI, score and `freq_err` |
 | `status`    | `write_status`    | Observer name, model, firmware, radio settings, statistics and position     |
 | `neighbors` | `write_neighbors` | Zero-hop neighbours with their SNR, age and region scopes                   |
 

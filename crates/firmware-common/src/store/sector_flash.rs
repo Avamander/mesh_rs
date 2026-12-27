@@ -271,6 +271,9 @@ impl<D: SectorDevice> NorFlash for SectorFlash<D> {
     async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         self.check(offset, bytes.len(), WRITE_SIZE)?;
         self.finish_erase().await?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
         let mut done = 0;
         while done < bytes.len() {
             let at = offset + done as u32;
