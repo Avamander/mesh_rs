@@ -105,10 +105,11 @@ pub fn internal_vec<T>(capacity: usize) -> Option<alloc::vec::Vec<T>> {
 
 /// Return a `Vec` with `capacity` reserved in a region matching `caps`, or `None` when no matching region can fit it
 fn vec_with_caps<T>(caps: EnumSet<MemoryCapability>, capacity: usize) -> Option<alloc::vec::Vec<T>> {
-    if capacity == 0 {
+    let layout = core::alloc::Layout::array::<T>(capacity).ok()?;
+    // The allocator requires a nonzero size, which a capacity of 0 or a zero-sized `T` does not have
+    if layout.size() == 0 {
         return Some(alloc::vec::Vec::new());
     }
-    let layout = core::alloc::Layout::array::<T>(capacity).ok()?;
     // SAFETY: `alloc_caps` calls the same global allocator that a plain `Vec` allocation uses, filtered to `caps`, and
     // a null return is checked below.
     let ptr = unsafe { esp_alloc::HEAP.alloc_caps(caps, layout) };
@@ -126,14 +127,36 @@ fn vec_with_caps<T>(caps: EnumSet<MemoryCapability>, capacity: usize) -> Option<
     Some(unsafe { alloc::vec::Vec::from_raw_parts(ptr.as_ptr(), 0, capacity) })
 }
 
-/// `value` in the mapped PSRAM region as an otherwise ordinary `Box`, or `None` where the region has no room.
-///
-/// The value crosses the caller's frame on its way in, so this suits state that is built small or already built.
-/// A large value built inside the call goes through [`external_box_with`].
-#[cfg(feature = "psram")]
+/// Return a `Vec` with `capacity` reserved in PSRAM with the `psram` feature and from the global allocator without it,
+/// or `None` when the allocation does not fit.
+/// The global allocator fills internal memory first, then PSRAM on a board that maps it as heap overflow.
 #[must_use]
-pub fn external_box<T>(value: T) -> Option<alloc::boxed::Box<T>> {
-    external_box_with(move || value)
+pub fn placed_vec<T>(capacity: usize) -> Option<alloc::vec::Vec<T>> {
+    if cfg!(feature = "psram") {
+        return external_vec(capacity);
+    }
+    let mut buf = alloc::vec::Vec::new();
+    buf.try_reserve_exact(capacity).ok()?;
+    Some(buf)
+}
+
+/// Same as [`placed_vec`], initialized with `len` zero bytes
+#[must_use]
+pub fn placed_zeroed(len: usize) -> Option<alloc::vec::Vec<u8>> {
+    let mut buf = placed_vec(len)?;
+    buf.resize(len, 0);
+    Some(buf)
+}
+
+/// Box the result of `make` in PSRAM with the `psram` feature and in internal memory without it, or return `None` when
+/// that region cannot fit the allocation.
+#[must_use]
+pub fn placed_box_with<T>(make: impl FnOnce() -> T) -> Option<alloc::boxed::Box<T>> {
+    if cfg!(feature = "psram") {
+        external_box_with(make)
+    } else {
+        internal_box_with(make)
+    }
 }
 
 /// Box the result of `make` in the mapped PSRAM region, or return `None` when the region cannot fit the allocation.
@@ -181,12 +204,15 @@ pub fn internal_box_with<T>(make: impl FnOnce() -> T) -> Option<alloc::boxed::Bo
     box_with_caps(MemoryCapability::Internal.into(), make)
 }
 
-/// Claim `layout` in external memory, returning null where the external region has no room.
+/// Allocate `layout` in external memory, returning null for a zero size or when the external region cannot fit it.
 /// The block is freed through the global allocator.
 #[cfg(feature = "psram")]
 #[must_use]
 pub fn external_alloc(layout: core::alloc::Layout) -> *mut u8 {
-    // SAFETY: `alloc_caps` is the global allocator filtered to the External region, and callers check the null return
+    if layout.size() == 0 {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `layout` is not zero-sized, and `alloc_caps` is the global allocator filtered to the External region
     let ptr = unsafe { esp_alloc::HEAP.alloc_caps(MemoryCapability::External.into(), layout) };
     crate::heap::track(ptr, layout.size());
     ptr
@@ -235,22 +261,14 @@ pub fn external_thread<const SIZE: usize>(name: &'static str) -> Option<esp_rtos
 /// A flash operation runs with the cache off, which makes external memory unreadable.
 /// A future that invokes those operations only inside child futures boxed in internal memory can call `offloaded`.
 pub async fn offloaded<F: core::future::Future>(make: impl FnOnce() -> F) -> F::Output {
-    #[cfg(feature = "psram")]
-    let boxed = external_box_with(make);
-    #[cfg(not(feature = "psram"))]
-    let boxed = internal_box_with(make);
-    let boxed = boxed.expect("task claim failed at boot");
+    let boxed = placed_box_with(make).expect("task claim failed at boot");
     alloc::boxed::Box::into_pin(boxed).await
 }
 
 /// Box a closure result at boot in PSRAM when available or internal RAM otherwise, keeping large state off the boot
 /// stack.
 pub fn boot_box<T>(make: impl FnOnce() -> T) -> alloc::boxed::Box<T> {
-    #[cfg(feature = "psram")]
-    let boxed = external_box_with(make);
-    #[cfg(not(feature = "psram"))]
-    let boxed = internal_box_with(make);
-    boxed.expect("boot claim failed")
+    placed_box_with(make).expect("boot claim failed")
 }
 
 /// Same as [`offloaded`], allocated in internal heap on every board so DMA descriptors and cache-off flash operations

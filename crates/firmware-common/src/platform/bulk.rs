@@ -19,7 +19,11 @@ pub type Claim = fn(Layout) -> *mut u8;
 static BULK_ALLOC: BlockingMutex<CriticalSectionRawMutex, Cell<Option<Claim>>> = BlockingMutex::new(Cell::new(None));
 
 /// Register the bulk allocator used by [`bulk_vec`] on boards with external memory
-pub fn install_bulk_alloc(claim: Claim) {
+///
+/// # Safety
+/// For every non-zero layout `claim` must return null or an unused block of that layout, which the global allocator
+/// frees.
+pub unsafe fn install_bulk_alloc(claim: Claim) {
     BULK_ALLOC.lock(|cell| cell.set(Some(claim)));
 }
 
@@ -33,11 +37,28 @@ pub fn bulk_vec<T>(capacity: usize) -> Vec<T> {
         .and_then(|layout| BULK_ALLOC.lock(Cell::get).map(|claim| claim(layout)))
         .and_then(|ptr| NonNull::new(ptr.cast::<T>()));
     if let Some(ptr) = claimed {
-        // SAFETY: `ptr` was allocated with `Layout::array::<T>(capacity)` from the global allocator's
-        // heap, matching how `Vec` frees it, and length 0 requires no initialized elements.
+        // SAFETY: by the contract of `install_bulk_alloc`, `ptr` is a block of `Layout::array::<T>(capacity)` that the
+        // global allocator frees, as `Vec` does, and length 0 requires no initialized elements.
         return unsafe { Vec::from_raw_parts(ptr.as_ptr(), 0, capacity) };
     }
     let mut fallback = Vec::new();
     let _ = fallback.try_reserve_exact(capacity);
     fallback
+}
+
+/// Clear `buf` and reserve `capacity` elements, returning `false` when `buf` has capacity below `capacity`.
+///
+/// A buffer that is too small is freed and claimed again from the allocator registered via [`install_bulk_alloc`].
+/// On a board without a registered allocator it grows through the global allocator.
+#[must_use]
+pub fn bulk_reserve<T>(buf: &mut Vec<T>, capacity: usize) -> bool {
+    buf.clear();
+    if buf.capacity() < capacity {
+        if BULK_ALLOC.lock(Cell::get).is_none() {
+            return buf.try_reserve_exact(capacity).is_ok();
+        }
+        *buf = Vec::new();
+        *buf = bulk_vec(capacity);
+    }
+    buf.capacity() >= capacity
 }
