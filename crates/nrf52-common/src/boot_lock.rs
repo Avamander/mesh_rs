@@ -19,7 +19,7 @@ use embassy_nrf::pac;
 use embassy_nrf::pac::lpcomp::vals;
 use firmware_common::battery::Curve;
 
-use crate::gpio_early::{EarlyPin, Pressed, drive_high};
+use crate::gpio_early::{EarlyPin, Pressed, drive_high, drive_low};
 
 /// Supply voltage in millivolts used as the LPCOMP VDD reference on nRF52 boards
 const VDD_MV: u32 = 3300;
@@ -42,6 +42,8 @@ pub struct BootLock {
     pub divider_milli: u16,
     /// Pin that switches the divider across the cell, driven high during System OFF
     pub gate: Option<EarlyPin>,
+    /// Supply enables, and signal lines to the parts they supply, driven low before System OFF
+    pub low_pins: &'static [EarlyPin],
 }
 
 impl BootLock {
@@ -135,6 +137,9 @@ pub async fn check(lock: &BootLock, cell_mv: i32, wake: Option<(EarlyPin, Presse
     }
     // Wait for the console to send the log line before the core stops
     embassy_time::Timer::after_millis(250).await;
+    for pin in lock.low_pins {
+        drive_low(*pin);
+    }
     crate::power_off::system_off(wake)
 }
 

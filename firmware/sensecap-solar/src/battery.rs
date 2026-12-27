@@ -20,4 +20,5 @@ pub const BOOT_LOCK: BootLock = BootLock {
     ain: 7,
     divider_milli: PLUS_DIVIDER_MILLI,
     gate: None,
+    low_pins: &[],
 };

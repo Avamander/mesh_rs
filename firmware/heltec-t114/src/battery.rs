@@ -36,4 +36,5 @@ pub const BOOT_LOCK: BootLock = BootLock {
     ain: 2,
     divider_milli: DIVIDER_MILLI,
     gate: Some(EarlyPin::new(pac::P0, 6)),
+    low_pins: &[],
 };
