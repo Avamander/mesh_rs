@@ -191,6 +191,7 @@ pub fn hal_config(board: &Board, stack: Stack) -> Config {
 #[must_use]
 pub fn before_hal(board: &Board, stack: Stack) -> Config {
     dfu_if_button_held(board);
+    crate::clock::capture_gpio_wake();
     // An `svc` call without an installed SoftDevice triggers a hard fault.
     // Boards that require a SoftDevice record the panic message and reboot into DFU.
     if board.requires_softdevice && stack == Stack::Absent {

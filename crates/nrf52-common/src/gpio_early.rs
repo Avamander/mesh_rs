@@ -33,6 +33,11 @@ impl EarlyPin {
     }
 }
 
+/// Whether any `LATCH` bit is set, which before HAL initialization means that a pin woke the chip from System OFF
+pub(crate) fn any_latched() -> bool {
+    (pac::P0.latch().read().0 | pac::P1.latch().read().0) != 0
+}
+
 /// Pin level that means the button is down.
 /// A board wires one or the other and the pull follows it:
 /// a line that reads low when pressed has a pull-up, and a line that reads high when pressed has a pull-down.

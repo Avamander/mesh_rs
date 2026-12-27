@@ -19,6 +19,8 @@ use crate::retained;
 static RESET_REASON: AtomicU32 = AtomicU32::new(0);
 /// Whether [`capture_reset_reason`] already read and cleared `RESETREAS` during boot
 static CAPTURED: AtomicBool = AtomicBool::new(false);
+/// Whether a pin woke the chip from System OFF, stored by [`capture_gpio_wake`]
+static GPIO_WAKE: AtomicBool = AtomicBool::new(false);
 static WARM_BOOTS: AtomicU16 = AtomicU16::new(0);
 
 /// `POWER.RESETREAS` as read at boot, for logging the raw bits
@@ -27,10 +29,16 @@ pub(crate) fn reset_reason() -> u32 {
     RESET_REASON.load(Ordering::Relaxed)
 }
 
-/// Cause of the last board reset, decoded from the same read
+/// Cause of the last board reset, decoded from the captured `RESETREAS` value and GPIO `LATCH` registers
 #[must_use]
 pub fn reset_cause() -> ResetCause {
-    decode(reset_reason())
+    decode(reset_reason(), GPIO_WAKE.load(Ordering::Relaxed))
+}
+
+/// Store whether a pin woke the chip from System OFF.
+/// Called before HAL initialization, which clears `LATCH`.
+pub(crate) fn capture_gpio_wake() {
+    GPIO_WAKE.store(crate::gpio_early::any_latched(), Ordering::Relaxed);
 }
 
 /// Warm-boot count since the last cold start, restored during boot
@@ -57,15 +65,16 @@ mod bits {
 
 /// Decode `RESETREAS`, which is cumulative until cleared so it can have several bits set at once.
 /// No bit set means the on-chip reset generator fired (power-on or brownout, indistinguishable).
-/// The fleet bootloader clears `RESETPIN` and `OFF`, so a pin reset and a GPIO wake also read as no bit set after it.
+/// The fleet bootloader clears `RESETPIN` and `OFF`, so a pin reset also reads as no bit set after it.
+/// `gpio_wake` reports a GPIO wake from `LATCH`, which the bootloader does not clear.
 /// A wake bit takes precedence over a reset bit, since leaving System OFF is itself a reset,
 /// and a lockup takes precedence over the other resets.
-fn decode(reas: u32) -> ResetCause {
+fn decode(reas: u32, gpio_wake: bool) -> ResetCause {
     let set = |bit: u32| reas & bit != 0;
-    if reas == 0 {
-        ResetCause::PowerOn
-    } else if set(bits::OFF) {
+    if gpio_wake || set(bits::OFF) {
         ResetCause::WokeButton
+    } else if reas == 0 {
+        ResetCause::PowerOn
     } else if set(bits::VBUS) {
         ResetCause::WokePlugged
     } else if set(bits::LPCOMP) {
@@ -97,7 +106,7 @@ pub(crate) fn restore(build_epoch: u32) -> BootFacts {
     };
     RESET_REASON.store(reset_reason, Ordering::Relaxed);
     // The register is cleared here, so publish the decoded cause now, as read back from the power module
-    firmware_common::power::note_reset_cause(decode(reset_reason));
+    firmware_common::power::note_reset_cause(reset_cause());
 
     let facts = clock_persist::restore(retained::load(), build_epoch);
     WARM_BOOTS.store(facts.warm_boots, Ordering::Relaxed);
