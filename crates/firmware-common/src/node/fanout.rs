@@ -193,6 +193,7 @@ impl EventTag {
             Event::Advert { .. } => defmt::intern!("Advert"),
             Event::ContactsFull => defmt::intern!("ContactsFull"),
             Event::ContactEvicted { .. } => defmt::intern!("ContactEvicted"),
+            Event::ContactsDeleted { .. } => defmt::intern!("ContactsDeleted"),
             Event::ContactDemoted { .. } => defmt::intern!("ContactDemoted"),
             Event::ContactStored { .. } => defmt::intern!("ContactStored"),
             Event::RegionsChanged(_) => defmt::intern!("RegionsChanged"),

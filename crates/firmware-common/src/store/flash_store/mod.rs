@@ -876,16 +876,39 @@ impl Stores {
             }
         })
         .await?;
+        self.forget_contacts(flash, weakest.iter().map(|entry| entry.prefix))
+            .await
+    }
 
+    /// Deletes the contacts under `prefixes` that no client asked to remove, and returns how many were deleted.
+    /// Each one is logged and reported through [`wait_contacts_deleted`].
+    pub async fn forget_contacts<F: NorFlash + MultiwriteNorFlash>(
+        &mut self,
+        flash: &mut F,
+        prefixes: impl Iterator<Item = [u8; 8]>,
+    ) -> Result<u32, StoreError<F::Error>> {
         let mut freed = 0;
         let mut outcome = Ok(());
-        for entry in &weakest {
-            match self.contact_delete(flash, entry.prefix).await {
-                Ok(()) => freed += 1,
-                Err(err) => {
-                    outcome = Err(err);
-                    break;
-                }
+        for prefix in prefixes {
+            // Read before the delete, since the map key has only the first 8 bytes of the public key
+            let contact = self.contact_name(flash, prefix).await;
+            if let Err(err) = self.contact_delete(flash, prefix).await {
+                outcome = Err(err);
+                break;
+            }
+            freed += 1;
+            if let Some((public_key, name)) = contact {
+                defmt::info!(
+                    "storage: deleted contact {=str} ({=[u8]:02x})",
+                    core::str::from_utf8(&name).unwrap_or("?"),
+                    prefix
+                );
+                note_contact_deleted(public_key);
+            } else {
+                defmt::warn!(
+                    "storage: deleted unreadable contact {=[u8]:02x}, connected apps are not told",
+                    prefix
+                );
             }
         }
         self.note_contacts_stored(0, freed);
@@ -893,6 +916,18 @@ impl Stores {
             note_contacts_swept();
         }
         outcome.map(|()| freed)
+    }
+
+    /// Public key and name of a stored contact, `None` if its record is absent or unreadable
+    async fn contact_name<F: NorFlash + MultiwriteNorFlash>(
+        &mut self,
+        flash: &mut F,
+        prefix: [u8; 8],
+    ) -> Option<([u8; 32], Vec<u8>)> {
+        let mut buf = [0u8; ITEM_BUF];
+        let len = self.contact_get(flash, contact_key(prefix), &mut buf).await.ok()??;
+        let record = records::from_slice::<records::ContactRecord>(buf.get(..len)?).ok()?;
+        Some((record.public_key, record.name))
     }
 
     /// Appends a queue record, erasing oldest pages on full

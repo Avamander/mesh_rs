@@ -1287,7 +1287,7 @@ fn walk_folds_interleaved() {
     assert_eq!(
         evicted_contacts,
         [[0xA3u8; 8]],
-        "carol is queued for a deferred ContactRemove"
+        "carol is queued for a deferred ContactPrune"
     );
     assert_eq!(held, 3, "the partition held three contacts before the prune");
 }

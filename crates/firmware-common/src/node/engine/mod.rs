@@ -523,7 +523,10 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                 crate::vendor::wait_cli(),
                 crate::channel_scan::wait_action(),
                 crate::readings::wait_changed(),
-                crate::ambient::wait_changed(crate::ambient::Method::Tower),
+                select(
+                    crate::ambient::wait_changed(crate::ambient::Method::Tower),
+                    crate::flash_store::wait_contacts_deleted(),
+                ),
             ),
         )
         .await;
@@ -665,7 +668,14 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
                 }
             }
             // The tower turn and wake time below are recomputed from the changed rotation
-            Either3::Third(Either4::Fourth(())) => {}
+            Either3::Third(Either4::Fourth(Either::First(()))) => {}
+            Either3::Third(Either4::Fourth(Either::Second(mut public_keys))) => {
+                // A contact back in the table was received again after the delete, and its record is written again
+                public_keys.retain(|key| state.borrow().contact(key).is_none());
+                if !public_keys.is_empty() {
+                    outputs.push(Output::Deliver(Event::ContactsDeleted { public_keys }));
+                }
+            }
             // A published reading changed or was withdrawn, or the power source changed.
             // The telemetry is refreshed at once, so the next reply has the change and the history has its time.
             Either3::Third(Either4::Third(())) => {
@@ -1363,7 +1373,7 @@ const CONTACTS_ROOM_TIMEOUT_MS: u64 = 500;
 /// Events of a step that wait for room on a full companion queue instead of being dropped
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hold {
-    /// Contact-list chunks, each one part of a listing reply
+    /// Contact-list chunks, each one part of a listing reply, and deleted contacts, which are reported once
     Contacts,
     /// Every companion event, since the step answers an app command the app waits on
     Replies,
@@ -1460,7 +1470,8 @@ fn dispatch<F: PacketFilter, H: EngineHooks, const U: usize>(
         let mut room = event_sinks.companion.map_or(usize::MAX, |c| c.room());
         outputs.iter().position(|out| match out {
             Output::Deliver(ev) if !is_fault(ev) => {
-                let waits = hold == Hold::Replies || matches!(ev, Event::Contacts { .. });
+                let waits =
+                    hold == Hold::Replies || matches!(ev, Event::Contacts { .. } | Event::ContactsDeleted { .. });
                 if room == 0 && waits {
                     return true;
                 }
@@ -1490,8 +1501,8 @@ fn dispatch<F: PacketFilter, H: EngineHooks, const U: usize>(
             }
             Output::ArmTimer(t) => *next_wake = Some(t),
             // Engine-to-driver faults are captured for the caller instead of being fanned out.
-            // Every other event fans out to attached consumers, dropping on a full queue rather than stalling, except a
-            // contact-list chunk, which the stop above holds back for dispatch_all.
+            // Every other event fans out to attached consumers and is dropped on a full queue instead of stalling.
+            // The stop above holds back the events of `Hold::Contacts` for dispatch_all.
             Output::Deliver(Event::AdvertBlobFault(f)) => faults.advert = Some(f),
             Output::Deliver(Event::AdvertKeyFault(f)) => faults.advert_key = Some(f),
             Output::Deliver(Event::ContactFault(f)) => faults.contact = Some(f),

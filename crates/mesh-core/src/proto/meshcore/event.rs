@@ -304,6 +304,9 @@ pub enum Event {
     /// expiry TTL.
     /// The driver deletes the record and its persist fingerprint, and the client drops it.
     ContactEvicted { public_key: [u8; 32] },
+    /// Contacts deleted from flash by the driver to free space, which the client drops.
+    /// Their records are already gone, so nothing is persisted.
+    ContactsDeleted { public_keys: Vec<[u8; 32]> },
     /// A contact lost its resident RAM slot due to capacity or TTL, but is still stored in flash
     /// (unlike [`ContactEvicted`](Self::ContactEvicted)). A subsequent DM faults it back in.
     /// Internal.

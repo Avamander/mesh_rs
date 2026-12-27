@@ -174,6 +174,15 @@ async fn append<F: NorFlash + MultiwriteNorFlash>(
             stores.note_contacts_stored(0, 1);
             stores.contact_delete(session, *prefix).await
         }
+        StorageWrite::ContactPrune(prefixes) => {
+            let freed = stores.forget_contacts(session, prefixes.iter().copied()).await?;
+            defmt::info!(
+                "storage: deleted {=u32} contacts over the limit of {=usize}",
+                freed,
+                crate::flash_store::STORED_CONTACTS
+            );
+            Ok(())
+        }
         StorageWrite::AdvertBlob { prefix, record } => {
             let n = records::to_slice(record, &mut buf).map_err(|_| StoreError::TooBig)?;
             stores.contact_set(session, advert_key(*prefix), &buf[..n]).await
@@ -231,8 +240,7 @@ async fn sweep_contacts<F: NorFlash + MultiwriteNorFlash>(stores: &mut Stores, s
         Ok(0) => 0,
         Ok(freed) => {
             defmt::info!(
-                "storage: the contact store is full, {=u32} of the least recently active contacts \
-                 that were not held in memory have been forgotten",
+                "storage: contact store full, deleted the {=u32} least recently active contacts",
                 freed
             );
             freed

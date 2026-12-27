@@ -278,8 +278,8 @@ async fn read_contacts_partition<F: NorFlash + MultiwriteNorFlash, X: BootExt>(
             .map(|i| records::record_prefix(&contacts[i])),
     );
     // Deferred prune of the contacts past the flash cap
-    for prefix in evicted_contacts {
-        crate::flash_store::persist(StorageWrite::ContactRemove(prefix));
+    if !evicted_contacts.is_empty() {
+        crate::flash_store::persist(StorageWrite::ContactPrune(evicted_contacts));
     }
     // The scan yields flash order, while consumers expect ascending slot order
     mesh_core::sort::by_key_asc(&mut channels, |c| c.index);

@@ -319,6 +319,39 @@ pub fn contacts_swept() -> u32 {
     CONTACTS_SWEPT.load(Ordering::Relaxed)
 }
 
+/// Deleted contacts awaiting the engine task, past which further ones are logged but not reported.
+/// A sweep adds [`CONTACT_EVICT_BATCH`](super::CONTACT_EVICT_BATCH) keys at most, and only a boot prune adds more.
+const CONTACTS_DELETED_CAP: usize = 64;
+
+/// Public keys of contacts deleted by the storage task to free space, until the engine task takes them
+static CONTACTS_DELETED: Mutex<CriticalSectionRawMutex, RefCell<Vec<[u8; 32]>>> = Mutex::new(RefCell::new(Vec::new()));
+
+/// Raised when a key is added to `CONTACTS_DELETED`
+static CONTACTS_DELETED_QUEUED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Report a contact deleted to free space
+pub(crate) fn note_contact_deleted(public_key: [u8; 32]) {
+    let queued = CONTACTS_DELETED.lock(|deleted| {
+        let mut deleted = deleted.borrow_mut();
+        let room = deleted.len() < CONTACTS_DELETED_CAP;
+        if room {
+            deleted.push(public_key);
+        }
+        room
+    });
+    if queued {
+        CONTACTS_DELETED_QUEUED.signal(());
+    } else {
+        defmt::warn!("storage: too many contacts deleted at once, connected apps are not told about this one");
+    }
+}
+
+/// Wait for contacts deleted to free space and take their public keys
+pub async fn wait_contacts_deleted() -> Vec<[u8; 32]> {
+    CONTACTS_DELETED_QUEUED.wait().await;
+    CONTACTS_DELETED.lock(|deleted| core::mem::take(&mut *deleted.borrow_mut()))
+}
+
 /// Sequence stamp of the newest enumeration, distinguishing pages from abandoned enumerations
 static CONTACT_ENUM_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -504,6 +537,8 @@ pub enum StorageWrite {
     Contact(crate::records::ContactRecord),
     /// Contact eviction
     ContactRemove([u8; 8]),
+    /// Contacts ranked below the stored-contact limit at boot, deleted in one write
+    ContactPrune(Vec<[u8; 8]>),
     /// Advert blob change
     AdvertBlob {
         prefix: [u8; 8],
