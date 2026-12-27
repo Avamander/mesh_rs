@@ -76,11 +76,7 @@ impl<S: Read + Write, R: FnMut(&mut [u8])> WebSocket<S, R> {
         }
         io.flush().await.map_err(|e| HandshakeError::Io(e.kind()))?;
 
-        let mut digest = Sha1::new();
-        digest.update(key);
-        digest.update(GUID);
-        let mut accept = [0u8; 28];
-        base64(&digest.finalize(), &mut accept);
+        let accept = accept_key(&key);
 
         let mut line = Line::default();
         let mut total = 0usize;
@@ -320,6 +316,17 @@ fn trim(bytes: &[u8]) -> &[u8] {
         .rposition(|b| !b.is_ascii_whitespace())
         .map_or(start, |e| e + 1);
     bytes.get(start..end).unwrap_or(&[])
+}
+
+/// `Sec-WebSocket-Accept` value for the `Sec-WebSocket-Key` value `key` (RFC 6455 section 4.2.2)
+#[must_use]
+pub fn accept_key(key: &[u8; 24]) -> [u8; 28] {
+    let mut digest = Sha1::new();
+    digest.update(key);
+    digest.update(GUID);
+    let mut accept = [0u8; 28];
+    base64(&digest.finalize(), &mut accept);
+    accept
 }
 
 /// Encode `input` as padded base64 (RFC 4648 section 4) into `out`, whose length must be `4 * ceil(input.len() / 3)`

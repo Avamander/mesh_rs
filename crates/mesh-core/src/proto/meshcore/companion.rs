@@ -2,6 +2,7 @@
 //! byte-stream framing of the link.
 
 pub mod framing;
+pub mod ws;
 
 /// Binary request types: sensor telemetry gated by the inverse permission mask in its first
 /// reserved byte, a sensor min/max/avg series summary (read-only or above), and the server's access
