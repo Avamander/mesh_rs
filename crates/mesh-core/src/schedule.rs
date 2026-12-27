@@ -329,8 +329,24 @@ pub struct QueuedFrame {
     pub pacing: TxPacing,
     pub qos: OutQos,
     pub budget_deferred: bool,
+    /// Whether the hold of a `TxPacing::Hold` frame starts only when the frame ahead of it completes.
+    /// A `bool` fits in the struct padding, whereas `Option<u64>` for `ready_at_ms` would add 8 bytes per frame.
+    pub hold_pending: bool,
     pub airtime_us: u32,
     pub frame: Vec<u8>,
+}
+
+#[cfg(feature = "repeater")]
+impl QueuedFrame {
+    /// Release deadline, `None` while the hold has not started
+    #[must_use]
+    pub fn ready_at(&self) -> Option<u64> {
+        (!self.hold_pending).then_some(self.ready_at_ms)
+    }
+
+    fn is_ready(&self, now_ms: u64) -> bool {
+        self.ready_at().is_some_and(|at| at <= now_ms)
+    }
 }
 
 /// Expired or oversized flood frame removed from [`QosTxQueue`].
@@ -421,9 +437,7 @@ impl QosTxQueue {
         };
         let drop_head = scheduler_active && item.qos.band.drop_head_on_full();
         let q = &mut self.bands[idx];
-        if !q.is_empty() && matches!(item.pacing, TxPacing::Hold { .. }) {
-            item.ready_at_ms = u64::MAX;
-        }
+        item.hold_pending = !q.is_empty() && matches!(item.pacing, TxPacing::Hold { .. });
         if q.len() >= cap {
             if drop_head {
                 let evicted = q.pop_front();
@@ -490,7 +504,7 @@ impl QosTxQueue {
         }
     }
 
-    /// Pop the highest-priority frame ready at `now_ms` (`ready_at_ms <= now_ms`), purging stale floods first.
+    /// Pop the highest-priority frame ready at `now_ms`, purging stale floods first.
     /// Serves `Local`, `DirectControl`, and `DirectData` strictly before flood bands, and uses ADRR
     /// with fewer-hops-first tie-breaking across ready flood bands.
     /// A `TxPacing::Hold` frame never overtakes an earlier entry in its band.
@@ -523,7 +537,7 @@ impl QosTxQueue {
         // Check for any flood band with a ready frame
         let mut any_ready = false;
         for (slot, &band_idx) in FLOOD_BANDS.iter().enumerate() {
-            if self.bands[band_idx].iter().any(|f| f.ready_at_ms <= now_ms) {
+            if self.bands[band_idx].iter().any(|f| f.is_ready(now_ms)) {
                 any_ready = true;
             } else {
                 // Idle flood bands do not accumulate unbounded ADRR credit
@@ -618,7 +632,7 @@ impl QosTxQueue {
         // Check for any flood band with a ready frame
         let mut any_ready = false;
         for (slot, &band_idx) in FLOOD_BANDS.iter().enumerate() {
-            if self.bands[band_idx].iter().any(|f| f.ready_at_ms <= now_ms) {
+            if self.bands[band_idx].iter().any(|f| f.is_ready(now_ms)) {
                 any_ready = true;
             } else {
                 self.flood_deficit_us[slot] = 0;
@@ -724,14 +738,13 @@ impl QosTxQueue {
         }
     }
 
-    /// Earliest armed `ready_at_ms` across all queued frames, or `None` when none is armed
+    /// Earliest release deadline across all queued frames, or `None` when no queued frame has a deadline
     #[must_use]
     pub fn next_ready_ms(&self) -> Option<u64> {
         self.bands
             .iter()
             .flat_map(|q| q.iter())
-            .map(|f| f.ready_at_ms)
-            .filter(|&t| t != u64::MAX)
+            .filter_map(QueuedFrame::ready_at)
             .min()
     }
 
@@ -796,14 +809,15 @@ impl QosTxQueue {
     }
 }
 
-/// Arm an unarmed `TxPacing::Hold` frame sitting at the front of `q` relative to `now_ms`
+/// Start the pending hold of a `TxPacing::Hold` frame at the front of `q` at `now_ms`
 #[cfg(feature = "repeater")]
 fn arm_front_hold(q: &mut VecDeque<QueuedFrame>, now_ms: u64) {
     if let Some(front) = q.front_mut()
-        && front.ready_at_ms == u64::MAX
+        && front.hold_pending
         && let TxPacing::Hold { ms } = front.pacing
     {
         front.ready_at_ms = now_ms.saturating_add(u64::from(ms));
+        front.hold_pending = false;
     }
 }
 
@@ -816,7 +830,7 @@ fn pick_fifo_ready(q: &VecDeque<QueuedFrame>, now_ms: u64) -> Option<usize> {
         if matches!(f.pacing, TxPacing::Hold { .. }) && i > 0 {
             continue;
         }
-        if f.ready_at_ms <= now_ms {
+        if f.is_ready(now_ms) {
             return Some(i);
         }
     }
@@ -828,7 +842,7 @@ fn pick_fifo_ready(q: &VecDeque<QueuedFrame>, now_ms: u64) -> Option<usize> {
 fn pick_flood_ready(q: &VecDeque<QueuedFrame>, now_ms: u64) -> Option<usize> {
     let mut best: Option<(usize, u8, u64)> = None;
     for (i, f) in q.iter().enumerate() {
-        if f.ready_at_ms > now_ms {
+        if !f.is_ready(now_ms) {
             continue;
         }
         let key = (f.qos.hops, f.enqueued_ms);

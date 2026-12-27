@@ -731,8 +731,8 @@ fn trace_relay_uses_bulk_qos_band() {
         Input::RawRx {
             frame: &raw,
             meta: Some(RxMeta {
-                rssi_dbm: -70,
-                snr_db: 5.0,
+                rssi_dbm: Some(-70),
+                snr_db: Some(5.0),
                 freq_err_hz: None,
             }),
             now: 100,

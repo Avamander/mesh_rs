@@ -17,7 +17,7 @@ use mesh_core::proto::meshcore::{
 
 use crate::flash_store::StorageWrite;
 use mesh_core::{CadReadback, ChannelReadback, Input, NodeEngine, Output, SupplyReadback};
-use portable_atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use portable_atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::transport::{PRIMARY, TRANSPORTS};
 use crate::{
@@ -1575,8 +1575,8 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// Last clock source reported to the engine, or [`u8::MAX`] before the first update
-static STAMPED_SOURCE: AtomicU8 = AtomicU8::new(u8::MAX);
+/// Last clock source reported to the engine, `None` before the first update
+static STAMPED_SOURCE: Mutex<CriticalSectionRawMutex, Cell<Option<ClockSource>>> = Mutex::new(Cell::new(None));
 
 /// Updates the engine's wall clock (base epoch + uptime) and returns the monotonic timestamp in milliseconds from a
 /// single read to avoid skew.
@@ -1586,7 +1586,7 @@ fn stamp_clocks<F: PacketFilter>(engine: &mut Engine<F>, cfg: &BoardConfig) -> u
     let uptime_secs = u32::try_from(now / 1000).unwrap_or(u32::MAX);
     engine.set_wall_clock(wall_epoch_base(cfg.build_epoch).saturating_add(uptime_secs));
     let source = clock_source();
-    if STAMPED_SOURCE.swap(source as u8, Ordering::Relaxed) != source as u8 {
+    if STAMPED_SOURCE.lock(|last| last.replace(Some(source))) != Some(source) {
         engine.set_clock_tier(source.tier());
     }
     now

@@ -330,8 +330,8 @@ fn zero_hop_repeater_neighbour() {
     assert!(frame.path.is_empty(), "precondition: received zero-hop");
 
     let meta = RxMeta {
-        rssi_dbm: -80,
-        snr_db: 2.5,
+        rssi_dbm: Some(-80),
+        snr_db: Some(2.5),
         freq_err_hz: None,
     };
     let mut b_out = Vec::new();
@@ -341,7 +341,7 @@ fn zero_hop_repeater_neighbour() {
     let n = b_state.neighbours();
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].public_key, rptr.public_key());
-    assert_eq!(n[0].snr_qdb, 10, "2.5 dB in quarter-dB");
+    assert_eq!(n[0].snr_qdb, Some(10), "2.5 dB in quarter-dB");
     assert_eq!(n[0].heard_ts, 1000, "our wall clock at reception");
 
     // Advert-path cache: an empty (zero-hop) path stamped with our clock

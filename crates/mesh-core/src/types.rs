@@ -12,11 +12,11 @@ pub type Millis = u64;
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct TransportId(pub u16);
 
-/// Link-layer receive metadata captured by the PHY/transport
+/// Link-layer receive metadata captured by the PHY/transport, each reading `None` when it was not measured
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct RxMeta {
-    pub rssi_dbm: i16,
-    pub snr_db: f32,
+    pub rssi_dbm: Option<i16>,
+    pub snr_db: Option<f32>,
     /// Carrier frequency error in Hz, `None` when the radio does not measure it or the read failed
     pub freq_err_hz: Option<i32>,
 }

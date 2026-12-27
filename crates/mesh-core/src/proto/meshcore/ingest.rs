@@ -30,8 +30,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             st.stats.note_rx(
                 pkt.route.is_flood(),
                 rx_air_us,
-                meta.map(|m| m.rssi_dbm),
-                meta.map(|m| (m.snr_db * 4.0) as i16),
+                meta.and_then(|m| m.rssi_dbm),
+                meta.and_then(|m| m.snr_db).map(|db| (db * 4.0) as i16),
             );
         }
 
@@ -304,7 +304,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             out.push(Action::Deliver(Event::AdvertKeyFault(AdvertKeyFault {
                 public_key: adv.public_key,
                 frame,
-                snr_qdb: meta.map(|m| Self::companion_snr_qdb(Some(m))),
+                received: meta.is_some(),
+                snr_qdb: Self::rx_snr_qdb(meta),
             })));
             return true;
         }
@@ -319,15 +320,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             // Cache the arrival path and record zero-hop repeaters as direct neighbours.
             // Only over-the-air adverts update these tables, since imported or re-shared adverts are not first-hand
             // paths.
-            if let Some(meta) = meta {
+            if meta.is_some() {
                 st.upsert_advert_path(adv.public_key, pkt.path.clone(), self.unix_time);
                 if pkt.path.hop_count() == 0 && adv.role() == Role::Repeater && pkt.transport_codes != Some([0, 0]) {
-                    st.upsert_neighbour(
-                        adv.public_key,
-                        adv.timestamp,
-                        self.unix_time,
-                        Self::companion_snr_qdb(Some(meta)),
-                    );
+                    st.upsert_neighbour(adv.public_key, adv.timestamp, self.unix_time, Self::rx_snr_qdb(meta));
                 }
             }
             // Auto-add filter for a newcomer: an enabled role within the hop limit.
@@ -372,7 +368,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 flags,
                 out_path,
                 route: Self::rx_route(pkt),
-                snr: Self::companion_snr_qdb(meta),
+                snr: Self::rx_snr_qdb(meta),
             }));
             if matches!(stored, Some(AdvertStore::Full)) {
                 out.push(Action::Deliver(Event::ContactsFull));
@@ -386,17 +382,17 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         RxRoute::of(pkt.route, &pkt.path)
     }
 
-    /// Companion SNR byte for a received frame: receive SNR in quarter-dB (dB * 4), 0 when RX metadata is absent.
-    /// Out of line, since the saturating float cast is 56 B at each of 10 sites on thumbv7em.
+    /// Receive SNR of a frame in quarter-dB (dB * 4) saturated to `i8`, `None` when it was not measured.
+    /// Out of line, since the saturating float cast is 56 B at each of 11 sites on thumbv7em.
     #[inline(never)]
-    pub(super) fn companion_snr_qdb(meta: Option<&RxMeta>) -> i8 {
-        (meta.map_or(0.0, |m| m.snr_db) * 4.0) as i8
+    pub(super) fn rx_snr_qdb(meta: Option<&RxMeta>) -> Option<i8> {
+        meta.and_then(|m| m.snr_db).map(|db| (db * 4.0) as i8)
     }
 
-    /// Companion RSSI byte for a received frame: receive RSSI in dBm saturated to `i8`, 0 when RX
-    /// metadata is absent.
-    pub(super) fn companion_rssi_dbm(meta: Option<&RxMeta>) -> i8 {
-        meta.map_or(0, |m| i8::try_from(m.rssi_dbm).unwrap_or(i8::MIN))
+    /// Receive RSSI of a frame in dBm saturated to `i8`, `None` when it was not measured
+    pub(super) fn rx_rssi_dbm(meta: Option<&RxMeta>) -> Option<i8> {
+        meta.and_then(|m| m.rssi_dbm)
+            .map(|dbm| i8::try_from(dbm).unwrap_or(i8::MIN))
     }
 
     /// Dispatch a decrypted `RESPONSE` body from `from` (arriving bare or as a `PATH` extra) against pending requests
@@ -675,7 +671,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         scope: transport::RxScope,
     ) {
         let route = Self::rx_route(pkt);
-        let snr = Self::companion_snr_qdb(meta);
+        let snr = Self::rx_snr_qdb(meta);
         match msg.txt_type {
             txt::TxtType::Plain => out.push(Action::Deliver(Event::Text {
                 from,
@@ -1016,8 +1012,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     out.push(Action::Deliver(Event::Control {
                         ctrl_type,
                         data: data.to_vec(),
-                        snr: Self::companion_snr_qdb(meta),
-                        rssi: Self::companion_rssi_dbm(meta),
+                        snr: Self::rx_snr_qdb(meta),
+                        rssi: Self::rx_rssi_dbm(meta),
                         path_len: pkt.path.path_len_byte(),
                     }));
                 }
@@ -1057,7 +1053,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                             name: msg.name,
                             timestamp: msg.timestamp,
                             text: msg.text,
-                            snr: Self::companion_snr_qdb(meta),
+                            snr: Self::rx_snr_qdb(meta),
                             route: Self::rx_route(pkt),
                             token: None, // mesh-received, not our own loopback
                             scope,
@@ -1089,7 +1085,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                             channel_hash: data.channel_hash,
                             data_type: data.data_type,
                             data: data.data,
-                            snr: Self::companion_snr_qdb(meta),
+                            snr: Self::rx_snr_qdb(meta),
                             route: Self::rx_route(pkt),
                             token: None, // mesh-received, not our own loopback
                         }));
@@ -1104,8 +1100,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 for_us = true; // consumed here, never forwarded
                 out.push(Action::Deliver(Event::RawCustom {
                     payload: pkt.payload.clone(),
-                    snr: Self::companion_snr_qdb(meta),
-                    rssi: Self::companion_rssi_dbm(meta),
+                    snr: Self::rx_snr_qdb(meta),
+                    rssi: Self::rx_rssi_dbm(meta),
                 }));
             }
             _ => {}

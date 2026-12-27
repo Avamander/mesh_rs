@@ -386,14 +386,14 @@ fn neighbour_snr_is_number() {
             Neighbor {
                 public_key: &[0xAAu8; 4],
                 // 8.5 dB
-                snr_quarter_db: 34,
+                snr_quarter_db: Some(34),
                 heard_secs_ago: 120,
                 scopes: "*,Europe",
                 status: NeighborStatus::Responded,
             },
             Neighbor {
                 public_key: &[0xBBu8; 4],
-                snr_quarter_db: -20,
+                snr_quarter_db: Some(-20),
                 heard_secs_ago: 3_600,
                 scopes: "",
                 status: NeighborStatus::Timeout,
@@ -463,7 +463,7 @@ fn scope_names_are_escaped() {
         },
         [Neighbor {
             public_key: &[0x01],
-            snr_quarter_db: 0,
+            snr_quarter_db: Some(0),
             heard_secs_ago: 0,
             scopes: "back\\slash",
             status: NeighborStatus::SendFailed,

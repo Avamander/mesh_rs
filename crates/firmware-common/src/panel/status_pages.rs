@@ -856,8 +856,8 @@ pub struct RecentAdvert {
     pub at_secs: u32,
     /// Route the advert frame took to the local node
     pub route: RxRoute,
-    /// Receive SNR in quarter-dB
-    pub snr: i8,
+    /// Receive SNR in quarter-dB, `None` when it was not measured
+    pub snr: Option<i8>,
 }
 
 impl RecentAdvert {
@@ -874,7 +874,7 @@ static RECENT: Mutex<CriticalSectionRawMutex, RefCell<heapless::Vec<RecentAdvert
 
 /// Note a received advert for the Recent page.
 /// A contact advertising again moves to the top, and the oldest entry is dropped once the list is full.
-pub fn note_advert(public_key: &[u8; 32], name: &ContactName, at_secs: u32, route: RxRoute, snr: i8) {
+pub fn note_advert(public_key: &[u8; 32], name: &ContactName, at_secs: u32, route: RxRoute, snr: Option<i8>) {
     let key = engine::key_prefix(public_key);
     RECENT.lock(|recent| {
         let mut recent = recent.borrow_mut();
@@ -1363,7 +1363,9 @@ where
             break;
         }
         end.clear();
-        let _ = write!(end, "{:+}dB ", i32::from(advert.snr) / 4);
+        if let Some(snr) = advert.snr {
+            let _ = write!(end, "{:+}dB ", i32::from(snr) / 4);
+        }
         let _ = match advert.route {
             RxRoute::Flood { hops, .. } => write!(end, "{hops}hop "),
             RxRoute::Direct => write!(end, "dir "),

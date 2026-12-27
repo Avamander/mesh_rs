@@ -9,7 +9,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::Instant;
 use mesh_core::proto::meshcore::TimeTier;
 use mesh_core::proto::meshcore::reader::Reader;
-use portable_atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use portable_atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Notifies checkpoint writers whenever the clock changes
 static CLOCK_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -42,8 +42,8 @@ struct Shared {
 }
 
 /// When this firmware was built, the lower bound for any clock reading on this node.
-/// Zero until the engine records it.
-static BUILD_EPOCH: AtomicU32 = AtomicU32::new(0);
+/// `None` until the engine records it.
+static BUILD_EPOCH: Mutex<CriticalSectionRawMutex, Cell<Option<u32>>> = Mutex::new(Cell::new(None));
 
 /// Current [`ClockSource`] encoded as a `u8`
 static CLOCK_SOURCE: AtomicU8 = AtomicU8::new(ClockSource::Unset as u8);
@@ -51,15 +51,15 @@ static CLOCK_SOURCE: AtomicU8 = AtomicU8::new(ClockSource::Unset as u8);
 /// Set by `gps sync`, so the receiver's next time report is written whatever the drift
 static GNSS_SYNC: AtomicBool = AtomicBool::new(false);
 
-/// [`AmbientOrigin`] of the [`ClockSource::Ambient`] clock as a `u8`.
-/// Zero when the clock is not `Ambient` or was claimed through [`claim`] without an origin.
-static AMBIENT_ORIGIN: AtomicU8 = AtomicU8::new(0);
+/// Origin of the [`ClockSource::Ambient`] clock.
+/// `None` when the clock is not `Ambient` or was claimed through [`claim`] without an origin.
+static AMBIENT_ORIGIN: Mutex<CriticalSectionRawMutex, Cell<Option<AmbientOrigin>>> = Mutex::new(Cell::new(None));
 
 /// Latest [`Correction::Seed`] or [`Correction::Step`] written to the clock, `None` until the first write
 static LAST_CORRECTION: Mutex<CriticalSectionRawMutex, Cell<Option<LastCorrection>>> = Mutex::new(Cell::new(None));
 
-/// MCU counter behind [`uptime_secs`] as a `u8`, zero until the chip crate records it
-static TIMEBASE: AtomicU8 = AtomicU8::new(0);
+/// MCU counter behind [`uptime_secs`], `None` until the chip crate records it
+static TIMEBASE: Mutex<CriticalSectionRawMutex, Cell<Option<Timebase>>> = Mutex::new(Cell::new(None));
 
 /// One write of the wall clock
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,30 +74,24 @@ pub struct LastCorrection {
 
 /// MCU counter and oscillator behind monotonic uptime
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Timebase {
     /// nRF52 RTC on the 32.768 kHz crystal oscillator (LFXO)
-    NrfRtcLfxo = 1,
+    NrfRtcLfxo,
     /// nRF52 RTC on the 32.768 kHz RC oscillator (LFRC)
-    NrfRtcLfrc = 2,
+    NrfRtcLfrc,
     /// ESP32 SYSTIMER on the 40 MHz crystal (XTAL_CLK)
-    EspSystimerXtal = 3,
+    EspSystimerXtal,
 }
 
 /// Record the MCU counter behind uptime, once at boot by the chip crate
 pub fn note_timebase(timebase: Timebase) {
-    TIMEBASE.store(timebase as u8, Ordering::Relaxed);
+    TIMEBASE.lock(|cell| cell.set(Some(timebase)));
 }
 
 /// MCU counter behind uptime, `None` on a chip crate that does not record it
 #[must_use]
 pub fn timebase() -> Option<Timebase> {
-    match TIMEBASE.load(Ordering::Relaxed) {
-        1 => Some(Timebase::NrfRtcLfxo),
-        2 => Some(Timebase::NrfRtcLfrc),
-        3 => Some(Timebase::EspSystimerXtal),
-        _ => None,
-    }
+    TIMEBASE.lock(Cell::get)
 }
 
 /// Latest clock write, `None` before the first seed
@@ -108,35 +102,22 @@ pub fn last_correction() -> Option<LastCorrection> {
 
 /// Origin of a [`ClockSource::Ambient`] time
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum AmbientOrigin {
     /// External RTC calendar read at boot
-    Rtc = 1,
+    Rtc,
     /// GNSS receiver time before a fix
-    Receiver = 2,
+    Receiver,
     /// Clock tower reply over the mesh
-    Tower = 3,
+    Tower,
     /// Cellular system information broadcast
-    Cell = 4,
+    Cell,
     /// 802.11 Time Advertisement element in an access point beacon
-    Wifi = 5,
+    Wifi,
     /// LoRaWAN Class B beacon
-    Beacon = 6,
+    Beacon,
 }
 
 impl AmbientOrigin {
-    fn from_u8(raw: u8) -> Option<AmbientOrigin> {
-        match raw {
-            1 => Some(AmbientOrigin::Rtc),
-            2 => Some(AmbientOrigin::Receiver),
-            3 => Some(AmbientOrigin::Tower),
-            4 => Some(AmbientOrigin::Cell),
-            5 => Some(AmbientOrigin::Wifi),
-            6 => Some(AmbientOrigin::Beacon),
-            _ => None,
-        }
-    }
-
     /// Origin name for logs and the console
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -283,11 +264,11 @@ pub fn uptime_secs() -> u32 {
 /// the active source past [`STEP_THRESHOLD_SECS`] (and at any drift on [`request_gnss_sync`]).
 /// Below the threshold the clock slews toward `now_unix` only while its own uncertainty exceeds one second.
 pub fn claim(now_unix: u32, source: ClockSource) -> Correction {
-    claim_from(now_unix, source, 0)
+    claim_from(now_unix, source, None)
 }
 
-/// [`claim`] that records `origin` as the [`AmbientOrigin`] byte when it writes the clock
-fn claim_from(now_unix: u32, source: ClockSource, origin: u8) -> Correction {
+/// [`claim`] that records `origin` when it writes the clock
+fn claim_from(now_unix: u32, source: ClockSource, origin: Option<AmbientOrigin>) -> Correction {
     apply(Offer::whole_second(now_unix, source), source, origin, false).correction()
 }
 
@@ -295,16 +276,16 @@ fn claim_from(now_unix: u32, source: ClockSource, origin: u8) -> Correction {
 /// Source priority is that of [`claim`], a difference past [`STEP_THRESHOLD_SECS`] steps the clock, and a smaller
 /// difference slews it when `phase.sigma_us` is below the clock's current phase uncertainty.
 pub fn observe_phase(phase: Phase, source: ClockSource) -> PhaseCorrection {
-    apply(Offer::phase(phase), source, 0, false)
+    apply(Offer::phase(phase), source, None, false)
 }
 
 /// [`observe_phase`] for a [`ClockSource::Ambient`] time from `origin`
 pub fn observe_ambient_phase(phase: Phase, origin: AmbientOrigin) -> PhaseCorrection {
-    apply(Offer::phase(phase), ClockSource::Ambient, origin as u8, false)
+    apply(Offer::phase(phase), ClockSource::Ambient, Some(origin), false)
 }
 
 /// Apply `offer` under the source-priority rules, or unconditionally when `set` is true
-fn apply(offer: Offer, source: ClockSource, origin: u8, set: bool) -> PhaseCorrection {
+fn apply(offer: Offer, source: ClockSource, origin: Option<AmbientOrigin>, set: bool) -> PhaseCorrection {
     let forced = !set && source == ClockSource::Gnss && GNSS_SYNC.swap(false, Ordering::Relaxed);
     with_state(|state, uptime_us| {
         let held = clock_source();
@@ -344,7 +325,7 @@ pub fn claim_receiver_time(now_unix: u32) -> Correction {
 /// Claim `now_unix` as [`ClockSource::Ambient`] from `origin`.
 /// `origin` becomes the clock's origin only when the claim writes the clock.
 pub fn claim_ambient(now_unix: u32, origin: AmbientOrigin) -> Correction {
-    claim_from(now_unix, ClockSource::Ambient, origin as u8)
+    claim_from(now_unix, ClockSource::Ambient, Some(origin))
 }
 
 /// Claim `now_unix` through [`claim_ambient`].
@@ -358,7 +339,7 @@ pub fn claim_or_confirm_ambient(now_unix: u32, origin: AmbientOrigin) -> bool {
 #[must_use]
 pub fn ambient_origin() -> Option<AmbientOrigin> {
     match clock_source() {
-        ClockSource::Ambient => AmbientOrigin::from_u8(AMBIENT_ORIGIN.load(Ordering::Relaxed)),
+        ClockSource::Ambient => AMBIENT_ORIGIN.lock(Cell::get),
         _ => None,
     }
 }
@@ -377,19 +358,25 @@ pub fn gnss_sync_pending() -> bool {
 /// Set the wall clock without applying source-priority rules.
 /// The write is recorded as a [`Correction::Step`] when `source` is the current source, else as a [`Correction::Seed`].
 pub fn set_wall_clock_unix(now_unix: u32, source: ClockSource) {
-    apply(Offer::whole_second(now_unix, source), source, 0, true);
+    apply(Offer::whole_second(now_unix, source), source, None, true);
 }
 
-/// Store the source, origin byte and [`LastCorrection`] of a clock write, then signal the waiters.
+/// Store the source, origin and [`LastCorrection`] of a clock write, then signal the waiters.
 /// All three are stored before the change signals, so a woken waiter reads the new origin.
-fn announce(source: ClockSource, origin: u8, kind: Correction, delta_secs: Option<i64>, uptime_secs: u32) {
+fn announce(
+    source: ClockSource,
+    origin: Option<AmbientOrigin>,
+    kind: Correction,
+    delta_secs: Option<i64>,
+    uptime_secs: u32,
+) {
     let correction = LastCorrection {
         kind,
         delta_secs,
         uptime_secs,
     };
     LAST_CORRECTION.lock(|cell| cell.set(Some(correction)));
-    AMBIENT_ORIGIN.store(origin, Ordering::Relaxed);
+    AMBIENT_ORIGIN.lock(|cell| cell.set(origin));
     CLOCK_SOURCE.store(source as u8, Ordering::Release);
     CLOCK_CHANGED.signal(());
     CLOCK_CHANGED_AID.signal(());
@@ -440,13 +427,13 @@ pub fn offer_ambient_to_rtc() -> bool {
 
 /// Record when this firmware was built, as the settings are restored and as the engine starts
 pub fn note_build_epoch(epoch: u32) {
-    BUILD_EPOCH.store(epoch, Ordering::Relaxed);
+    BUILD_EPOCH.lock(|cell| cell.set(Some(epoch)));
 }
 
 /// When this firmware was built, or `None` before [`note_build_epoch`]
 #[must_use]
 pub fn build_epoch() -> Option<u32> {
-    Some(BUILD_EPOCH.load(Ordering::Relaxed)).filter(|&epoch| epoch != 0)
+    BUILD_EPOCH.lock(Cell::get)
 }
 
 /// The Unix time at uptime zero, the build epoch while no source has set the clock
@@ -939,8 +926,8 @@ impl Learned {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PairAnchor {
     source: ClockSource,
-    /// [`AmbientOrigin`] byte of an [`ClockSource::Ambient`] observation, else zero
-    origin: u8,
+    /// Origin of a [`ClockSource::Ambient`] observation, `None` for the other sources
+    origin: Option<AmbientOrigin>,
     phase: Phase,
 }
 
@@ -1053,7 +1040,7 @@ impl Estimator {
     /// The rate is `(uptime elapsed - reference elapsed) / reference elapsed` with a sigma of the two phase sigmas
     /// over the reference elapsed, formed once that sigma is below the valid estimate uncertainty or the free-running
     /// uncertainty.
-    fn feed_phase(&mut self, phase: Phase, source: ClockSource, origin: u8, ctx: &Ctx) -> bool {
+    fn feed_phase(&mut self, phase: Phase, source: ClockSource, origin: Option<AmbientOrigin>, ctx: &Ctx) -> bool {
         if !pairs(source, origin) {
             return false;
         }
@@ -1140,12 +1127,12 @@ impl Estimator {
 /// Whether two times from `source` and `origin` measure the timebase rate.
 /// A manual or restored time, an external RTC, a receiver before its fix and a clock tower reply are not paired,
 /// since none of them states an uncertainty against UTC.
-fn pairs(source: ClockSource, origin: u8) -> bool {
+fn pairs(source: ClockSource, origin: Option<AmbientOrigin>) -> bool {
     match source {
         ClockSource::App | ClockSource::Network | ClockSource::Gnss => true,
         // Beacon pairs are formed by the beacon source and fed as `RateReference::Beacon`
         ClockSource::Ambient => !matches!(
-            AmbientOrigin::from_u8(origin),
+            origin,
             None | Some(AmbientOrigin::Rtc | AmbientOrigin::Receiver | AmbientOrigin::Tower | AmbientOrigin::Beacon)
         ),
         ClockSource::Unset | ClockSource::Manual | ClockSource::Restored => false,
@@ -1189,7 +1176,7 @@ impl State {
         held: ClockSource,
         offer: Offer,
         source: ClockSource,
-        origin: u8,
+        origin: Option<AmbientOrigin>,
         set: bool,
         forced: bool,
     ) -> (PhaseCorrection, Option<i64>) {
@@ -1297,7 +1284,7 @@ pub fn reset_for_test() {
     });
     CLOCK_SOURCE.store(ClockSource::Unset as u8, Ordering::Relaxed);
     GNSS_SYNC.store(false, Ordering::Relaxed);
-    AMBIENT_ORIGIN.store(0, Ordering::Relaxed);
+    AMBIENT_ORIGIN.lock(|cell| cell.set(None));
     LAST_CORRECTION.lock(|cell| cell.set(None));
     RTC_LOST.store(false, Ordering::Relaxed);
     SYNCED_SINCE_BOOT.store(false, Ordering::Relaxed);
@@ -1584,11 +1571,11 @@ mod tests {
                 assert!(estimator.feed_rate(rate, RateReference::GnssPps, &ctx(0)));
             }
             let before = estimator.learned;
-            assert!(!estimator.feed_phase(app_phase(0), ClockSource::App, 0, &ctx(0)));
-            assert!(!estimator.feed_phase(app_phase(3_600), ClockSource::App, 0, &ctx(3_600)));
+            assert!(!estimator.feed_phase(app_phase(0), ClockSource::App, None, &ctx(0)));
+            assert!(!estimator.feed_phase(app_phase(3_600), ClockSource::App, None, &ctx(3_600)));
             assert_eq!(estimator.learned, before, "an hour apart");
             assert_eq!(
-                estimator.feed_phase(app_phase(86_400), ClockSource::App, 0, &ctx(86_400)),
+                estimator.feed_phase(app_phase(86_400), ClockSource::App, None, &ctx(86_400)),
                 formed.is_some(),
                 "a day apart with {held:?}"
             );
@@ -1627,7 +1614,7 @@ mod tests {
             };
             let before = estimator.learned;
             assert_eq!(
-                estimator.feed_phase(phase, ClockSource::Network, 0, &ctx(secs(uptime_us))),
+                estimator.feed_phase(phase, ClockSource::Network, None, &ctx(secs(uptime_us))),
                 formed.is_some(),
                 "{hours} h"
             );

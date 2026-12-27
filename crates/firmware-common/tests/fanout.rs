@@ -30,7 +30,7 @@ fn ev(tag: u32) -> Event {
         flags: 0,
         out_path: None,
         route: mesh_core::proto::meshcore::RxRoute::Direct,
-        snr: 0,
+        snr: None,
     }
 }
 

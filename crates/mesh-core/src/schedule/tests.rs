@@ -359,6 +359,7 @@ fn qos_queue_preempts_delayed_flood_for_direct() {
                 admitted: true,
             },
             budget_deferred: false,
+            hold_pending: false,
             airtime_us: 1_000_000,
             frame: vec![0xAA],
         },
@@ -378,6 +379,7 @@ fn qos_queue_preempts_delayed_flood_for_direct() {
                 admitted: true,
             },
             budget_deferred: false,
+            hold_pending: false,
             airtime_us: 300_000,
             frame: vec![0xDD],
         },
@@ -421,6 +423,7 @@ fn qos_queue_hop_ordering_and_drop_head() {
                     admitted: true,
                 },
                 budget_deferred: false,
+                hold_pending: false,
                 airtime_us: 1_000_000,
                 frame: vec![i],
             },
@@ -462,6 +465,7 @@ fn qos_queue_stale_ttl_expires_and_reports() {
                 admitted: true,
             },
             budget_deferred: false,
+            hold_pending: false,
             airtime_us: 400_000,
             frame: vec![1],
         },
@@ -509,6 +513,7 @@ fn qos_queue_adrr_balances_flood_bands() {
                     admitted: true,
                 },
                 budget_deferred: false,
+                hold_pending: false,
                 airtime_us: 600_000,
                 frame: vec![0x10 + i],
             },
@@ -528,6 +533,7 @@ fn qos_queue_adrr_balances_flood_bands() {
                     admitted: true,
                 },
                 budget_deferred: false,
+                hold_pending: false,
                 airtime_us: 600_000,
                 frame: vec![0x20 + i],
             },
@@ -600,6 +606,7 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
                 pacing: TxPacing::Relay { after_ms: 600 },
                 qos: qos_first,
                 budget_deferred: false,
+                hold_pending: false,
                 airtime_us: 200_000,
                 frame: vec![1],
             },
@@ -613,6 +620,7 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
                 pacing: TxPacing::Hold { ms: 300 },
                 qos: qos_extra,
                 budget_deferred: false,
+                hold_pending: false,
                 airtime_us: 200_000,
                 frame: vec![2],
             },
@@ -626,6 +634,7 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
                 pacing: TxPacing::Hold { ms: 300 },
                 qos: qos_extra,
                 budget_deferred: false,
+                hold_pending: false,
                 airtime_us: 200_000,
                 frame: vec![3],
             },
@@ -666,6 +675,7 @@ fn make_queued_frame(band: TxBand, ready_at_ms: u64, airtime_us: u32, admitted: 
             admitted,
         },
         budget_deferred: false,
+        hold_pending: false,
         airtime_us,
         frame: alloc::vec![byte],
     }
@@ -793,7 +803,7 @@ fn redraw_floods_after_neighbor_tx_skips_budget_deferred_and_hold() {
     let normal = make_queued_frame(TxBand::FloodInteractive, 1_500, 460_000, true, 0x01);
     let mut deferred = make_queued_frame(TxBand::FloodGroup, 61_000, 500_000, true, 0x02);
     deferred.budget_deferred = true;
-    let mut held = make_queued_frame(TxBand::FloodAdvert, u64::MAX, 500_000, true, 0x03);
+    let mut held = make_queued_frame(TxBand::FloodAdvert, 3_000, 500_000, true, 0x03);
     held.pacing = TxPacing::Hold { ms: 300 };
 
     let _ = q.push(normal, true);
@@ -807,7 +817,7 @@ fn redraw_floods_after_neighbor_tx_skips_budget_deferred_and_hold() {
     let f3 = frames.iter().find(|f| f.frame == alloc::vec![0x03]).unwrap();
     assert!(f1.ready_at_ms >= 2_000, "normal flood redrawn from now_ms");
     assert_eq!(f2.ready_at_ms, 61_000, "budget_deferred flood kept its wake time");
-    assert_eq!(f3.ready_at_ms, u64::MAX, "TxPacing::Hold flood untouched");
+    assert_eq!(f3.ready_at_ms, 3_000, "TxPacing::Hold flood untouched");
 }
 
 #[cfg(feature = "repeater")]

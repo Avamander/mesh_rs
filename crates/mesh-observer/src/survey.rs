@@ -97,7 +97,7 @@ pub struct Entry {
     status: Option<NeighborStatus>,
     phase: Phase,
     heard_ts: u32,
-    snr_qdb: i8,
+    snr_qdb: Option<i8>,
 }
 
 impl Entry {
@@ -344,7 +344,7 @@ impl Survey {
         self.entries.iter().filter_map(move |e| {
             Some(Neighbor {
                 public_key: &e.key,
-                snr_quarter_db: i16::from(e.snr_qdb),
+                snr_quarter_db: e.snr_qdb.map(i16::from),
                 heard_secs_ago: now_secs.saturating_sub(e.heard_ts),
                 scopes: e.scopes.as_str(),
                 status: e.status?,
@@ -362,7 +362,7 @@ mod tests {
             public_key: [id; 32],
             advert_ts: heard_ts,
             heard_ts,
-            snr_qdb,
+            snr_qdb: Some(snr_qdb),
         }
     }
 

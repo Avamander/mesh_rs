@@ -294,8 +294,8 @@ pub enum Event {
         out_path: Option<Box<Path>>,
         /// Receive route of the advert frame
         route: RxRoute,
-        /// Receive SNR in quarter-dB, `0` for an advert without RX metadata
-        snr: i8,
+        /// Receive SNR in quarter-dB, `None` when it was not measured
+        snr: Option<i8>,
     },
     /// The contact table is full and a new advert was dropped (overwrite-oldest off).
     /// Follows the dropped contact's [`Event::Advert`], so a client can add the peer itself.
@@ -398,13 +398,13 @@ pub enum Event {
     /// channel. Emitted once per first-seen packet.
     UnknownChannelRx { hash: u8 },
     /// A decrypted plain text DM (`TXT_TYPE_PLAIN`) addressed to the local node.
-    /// `snr` is the receive SNR in quarter-dB.
+    /// `snr` is the receive SNR in quarter-dB, `None` when unmeasured.
     Text {
         from: [u8; 32],
         timestamp: u32,
         text: Vec<u8>,
         route: RxRoute,
-        snr: i8,
+        snr: Option<i8>,
         /// Resolved transport scope of the frame
         scope: transport::RxScope,
     },
@@ -413,8 +413,8 @@ pub enum Event {
         from: [u8; 32],
         timestamp: u32,
         text: Vec<u8>,
-        /// Receive SNR in quarter-dB
-        snr: i8,
+        /// Receive SNR in quarter-dB, `None` when it was not measured
+        snr: Option<i8>,
         route: RxRoute,
     },
     /// A decrypted CLI command DM (`TXT_TYPE_CLI_COMMAND`) delivered when the sender is not authorized to execute
@@ -424,8 +424,8 @@ pub enum Event {
         from: [u8; 32],
         timestamp: u32,
         text: Vec<u8>,
-        /// Receive SNR in quarter-dB
-        snr: i8,
+        /// Receive SNR in quarter-dB, `None` when it was not measured
+        snr: Option<i8>,
         route: RxRoute,
     },
     /// A decrypted signed message (`TXT_TYPE_SIGNED_PLAIN`, e.g. a room-server post push).
@@ -437,7 +437,7 @@ pub enum Event {
         sender_prefix: [u8; 4],
         text: Vec<u8>,
         route: RxRoute,
-        snr: i8,
+        snr: Option<i8>,
         /// Resolved transport scope of the frame (see [`Text`](Self::Text))
         scope: transport::RxScope,
     },
@@ -558,7 +558,7 @@ pub enum Event {
         name: Vec<u8>,
         timestamp: u32,
         text: Vec<u8>,
-        snr: i8,
+        snr: Option<i8>,
         route: RxRoute,
         token: Option<u64>,
         /// Resolved transport scope of the frame (see [`Text`](Self::Text)), or unscoped for
@@ -574,43 +574,48 @@ pub enum Event {
         channel_hash: u8,
         data_type: u16,
         data: Vec<u8>,
-        snr: i8,
+        snr: Option<i8>,
         route: RxRoute,
         token: Option<u64>,
     },
     /// `TRACE` route-diagnostic packet that reached the local node as its endpoint.
     /// `tag` and `auth_code` identify the trace, `hops` holds the requested hop hashes back to back (each `1 << (flags
     /// & 3)` bytes), `path_snrs` contains per-hop SNR values (`SNR_dB * 4` as `i8`), and `snr` is the local node's
-    /// receive SNR.
+    /// receive SNR, `None` when unmeasured.
     Trace {
         tag: u32,
         auth_code: u32,
         flags: u8,
         hops: Vec<u8>,
         path_snrs: Vec<i8>,
-        snr: i8,
+        snr: Option<i8>,
     },
     /// Zero-hop `CONTROL`/discovery packet that reached the local node (DIRECT, high marker bit set, empty path,
     /// plaintext).
-    /// `ctrl_type` is `payload[0]`, `data` is the remainder, `snr` is in quarter-dB, `rssi` is in dBm, and `path_len`
-    /// is the wire path-length byte.
+    /// `ctrl_type` is `payload[0]`, `data` is the remainder, and `path_len` is the wire path-length byte.
+    /// `snr` is in quarter-dB and `rssi` is in dBm, each `None` when unmeasured.
     Control {
         ctrl_type: u8,
         data: Vec<u8>,
-        snr: i8,
-        rssi: i8,
+        snr: Option<i8>,
+        rssi: Option<i8>,
         path_len: u8,
     },
     /// `RAW_CUSTOM` packet received via DIRECT routing: opaque application bytes delivered
-    /// uninterpreted and never forwarded. `snr` is in quarter-dB and `rssi` is in dBm.
-    RawCustom { payload: Vec<u8>, snr: i8, rssi: i8 },
+    /// uninterpreted and never forwarded.
+    /// `snr` is in quarter-dB and `rssi` is in dBm, each `None` when unmeasured.
+    RawCustom {
+        payload: Vec<u8>,
+        snr: Option<i8>,
+        rssi: Option<i8>,
+    },
     /// Raw diagnostic copy of every received frame before parsing and deduplication (`PUSH_CODE_LOG_RX_DATA`).
-    /// `snr` is in quarter-dB, `rssi` is in dBm, and `freq_err_hz` is the carrier frequency error in Hz, `None` when
-    /// unmeasured.
+    /// `snr` is in quarter-dB, `rssi` is in dBm, and `freq_err_hz` is the carrier frequency error in Hz, each `None`
+    /// when unmeasured.
     RawRxLog {
         frame: HexBytes,
-        snr: i8,
-        rssi: i8,
+        snr: Option<i8>,
+        rssi: Option<i8>,
         freq_err_hz: Option<i32>,
     },
     /// Observed repeater rebroadcast of a local channel post.
@@ -774,7 +779,9 @@ pub struct AdvertKeyFault {
     pub public_key: [u8; 32],
     /// Original frame bytes to re-process once the record is fetched
     pub frame: Vec<u8>,
-    /// Receive SNR in quarter-dB, or `None` for an imported advert
+    /// Whether the advert was received over the air rather than imported
+    pub received: bool,
+    /// Receive SNR in quarter-dB, `None` when it was not measured
     pub snr_qdb: Option<i8>,
 }
 

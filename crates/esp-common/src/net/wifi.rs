@@ -615,7 +615,8 @@ async fn scan_dwelling(controller: &mut WifiController<'_>, min: EspDuration, ma
                     rssi: info.signal_strength,
                     security: security(info.auth_method),
                     bssid: info.bssid,
-                    channel: info.channel,
+                    // The driver reports a channel the scan omitted as 0
+                    channel: Some(info.channel).filter(|&channel| channel != 0),
                 });
             }
             defmt::info!("wifi: scan found {=usize} access points", aps.len());

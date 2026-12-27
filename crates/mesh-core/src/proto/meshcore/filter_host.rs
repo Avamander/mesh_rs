@@ -39,7 +39,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             hash_size: pkt.path.hash_size(),
             path: pkt.path.hops(),
             payload_len: pkt.payload.len(),
-            snr_qdb: meta.map(|m| (m.snr_db * 4.0) as i16),
+            snr_qdb: meta.and_then(|m| m.snr_db).map(|db| (db * 4.0) as i16),
             chan_hash: pkt.payload.first().copied().filter(|_| group),
             scope,
             // An advert opens with the advertiser's public key

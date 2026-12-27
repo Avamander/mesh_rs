@@ -918,6 +918,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// Format the direct-neighbour table for `neighbors`: `id:secs_ago:snr` lines (4-byte hex id,
     /// SNR in raw quarter-dB as every MeshCore firmware prints it), newest first, `-none-` when
     /// empty. Cut on a neighbour boundary at the frame budget.
+    /// The upstream line format has no text for an unmeasured SNR, so it is printed as 0.
     fn format_neighbours(&self, st: &State) -> String {
         const BUDGET: usize = 134;
         let mut list: Vec<&Neighbour> = st.neighbours().iter().collect();
@@ -928,7 +929,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             let line = alloc::format!(
                 "{}:{secs_ago}:{}",
                 crate::hex::encode(&n.public_key[..4]),
-                i32::from(n.snr_qdb)
+                i32::from(n.snr_qdb.unwrap_or(0))
             );
             if !s.is_empty() && s.len() + 1 + line.len() > BUDGET {
                 break;

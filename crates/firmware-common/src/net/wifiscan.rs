@@ -41,8 +41,8 @@ pub struct Ap {
     /// One SSID is often served by several access points, and association is accepted or rejected per BSSID and not
     /// per SSID.
     pub bssid: [u8; 6],
-    /// The primary channel the access point beacons on, 1 through 14, zero when the scan omitted it
-    pub channel: u8,
+    /// The primary channel the access point beacons on, 1 through 14, `None` when the scan omitted it
+    pub channel: Option<u8>,
 }
 
 /// The access points one scan found, capped at [`WIFI_SCAN_CAP`]

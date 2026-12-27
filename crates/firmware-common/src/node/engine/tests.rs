@@ -61,7 +61,7 @@ fn advert(pk: [u8; 32]) -> Event {
         flags: 0,
         out_path: None,
         route: mesh_core::proto::meshcore::RxRoute::Direct,
-        snr: 0,
+        snr: None,
     }
 }
 
@@ -477,7 +477,7 @@ fn dm_from(pk: [u8; 32]) -> Event {
         timestamp: 0,
         text: Vec::new(),
         route: mesh_core::proto::meshcore::RxRoute::Flood { hops: 0, hash_size: 1 },
-        snr: 0,
+        snr: None,
         scope: RxScope::Unscoped,
     }
 }

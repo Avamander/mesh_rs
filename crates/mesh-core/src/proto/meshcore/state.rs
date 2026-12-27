@@ -506,8 +506,8 @@ pub struct Neighbour {
     /// Local node's wall clock (Unix seconds) at its last advert: the eviction key and the basis for the
     /// "seconds ago" a GET_NEIGHBOURS reply reports.
     pub heard_ts: u32,
-    /// Receive SNR in quarter-dB (SNR * 4), as the wire reports it
-    pub snr_qdb: i8,
+    /// Receive SNR in quarter-dB (SNR * 4), `None` when it was not measured
+    pub snr_qdb: Option<i8>,
 }
 
 /// The path a contact's advert last arrived over, cached for CMD_GET_ADVERT_PATH. RAM-only
@@ -1087,7 +1087,7 @@ impl State {
 
     /// Record a direct neighbour (a received zero-hop repeater advert): refresh the existing entry,
     /// else take a free slot, else evict the one with the oldest advert when the table is full.
-    pub fn upsert_neighbour(&mut self, public_key: [u8; 32], advert_ts: u32, heard_ts: u32, snr_qdb: i8) {
+    pub fn upsert_neighbour(&mut self, public_key: [u8; 32], advert_ts: u32, heard_ts: u32, snr_qdb: Option<i8>) {
         let entry = Neighbour {
             public_key,
             advert_ts,

@@ -9,12 +9,14 @@ pub mod wifi;
 #[cfg(feature = "wifi-time")]
 pub mod wifi_time;
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::cell::Cell;
 
 use embassy_futures::select::{Either, select};
 use embassy_net::raw::{IpProtocol, IpVersion, PacketMetadata as RawPacketMetadata, RawSocket};
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{Config, DhcpConfig, HardwareAddress, IpAddress, IpEndpoint};
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Instant, Timer, WithTimeout, with_deadline};
 use embedded_hal::digital::OutputPin;
 use firmware_common::addr_fmt::Ipv4;
@@ -137,17 +139,15 @@ pub async fn resolve(stack: Stack<'static>, host: &str) -> Option<IpAddress> {
     }
 }
 
-/// The station MAC a link reports after the stack is built, split across two words, zero until set.
+/// The station MAC a link reports after the stack is built, `None` until set.
 /// embassy-net copies the hardware address when the stack is created and never refreshes it, so a
 /// coprocessor that reports its address over its RPC leaves `Stack::hardware_address` at zero.
-static STATION_MAC_HI: AtomicU32 = AtomicU32::new(0);
-static STATION_MAC_LO: AtomicU32 = AtomicU32::new(0);
+static STATION_MAC: Mutex<CriticalSectionRawMutex, Cell<Option<[u8; 6]>>> = Mutex::new(Cell::new(None));
 
 /// Record the station MAC once a link reports it, for the paths the stack's cached address does not
 /// reach. Set once at association, long before it is read.
 pub fn set_station_mac(mac: [u8; 6]) {
-    STATION_MAC_HI.store(u32::from_be_bytes([mac[0], mac[1], mac[2], mac[3]]), Ordering::Relaxed);
-    STATION_MAC_LO.store(u32::from_be_bytes([mac[4], mac[5], 0, 0]), Ordering::Relaxed);
+    STATION_MAC.lock(|cell| cell.set(Some(mac)));
 }
 
 /// The MAC to identify this station with, the stack's own where it is set and the link-reported
@@ -161,15 +161,10 @@ fn station_mac(stack: Stack<'static>) -> Option<[u8; 6]> {
         )]
         _ => None,
     };
-    if let Some(mac) = cached {
-        if mac != [0; 6] {
-            return Some(mac);
-        }
-    }
-    let hi = STATION_MAC_HI.load(Ordering::Relaxed).to_be_bytes();
-    let lo = STATION_MAC_LO.load(Ordering::Relaxed).to_be_bytes();
-    let mac = [hi[0], hi[1], hi[2], hi[3], lo[0], lo[1]];
-    (mac != [0; 6]).then_some(mac)
+    // embassy-net reports an address the link had not set as all zeros
+    cached
+        .filter(|mac| *mac != [0; 6])
+        .or_else(|| STATION_MAC.lock(Cell::get))
 }
 
 /// Request NTP servers (option 42) and timezone options (100, 101, and 2) via DHCPINFORM,

@@ -39,48 +39,6 @@ pub enum ResetCause {
 }
 
 impl ResetCause {
-    /// Encoded byte value for this reset cause
-    #[must_use]
-    pub const fn as_u8(self) -> u8 {
-        match self {
-            ResetCause::PowerOn => 0,
-            ResetCause::Brownout => 1,
-            ResetCause::Pin => 2,
-            ResetCause::Watchdog => 3,
-            ResetCause::Soft => 4,
-            ResetCause::Lockup => 5,
-            ResetCause::WokeButton => 6,
-            ResetCause::WokePlugged => 7,
-            ResetCause::WokeVoltage => 8,
-            ResetCause::WokeDebug => 9,
-            ResetCause::WokeNfc => 10,
-            ResetCause::Warm => 11,
-            ResetCause::WokeAlarm => 12,
-        }
-    }
-
-    /// Decode a reset cause from a byte, returning `None` for unknown values (such as an
-    /// uninitialized state byte on boards that do not decode a reset register).
-    #[must_use]
-    pub const fn from_u8(byte: u8) -> Option<ResetCause> {
-        match byte {
-            0 => Some(ResetCause::PowerOn),
-            1 => Some(ResetCause::Brownout),
-            2 => Some(ResetCause::Pin),
-            3 => Some(ResetCause::Watchdog),
-            4 => Some(ResetCause::Soft),
-            5 => Some(ResetCause::Lockup),
-            6 => Some(ResetCause::WokeButton),
-            7 => Some(ResetCause::WokePlugged),
-            8 => Some(ResetCause::WokeVoltage),
-            9 => Some(ResetCause::WokeDebug),
-            10 => Some(ResetCause::WokeNfc),
-            11 => Some(ResetCause::Warm),
-            12 => Some(ResetCause::WokeAlarm),
-            _ => None,
-        }
-    }
-
     /// The cause in words for a status row or a boot line, shared so a panel and a console show
     /// the same text for one boot.
     #[must_use]

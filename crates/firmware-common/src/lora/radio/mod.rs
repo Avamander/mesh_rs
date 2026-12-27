@@ -1702,16 +1702,17 @@ async fn handle_rx<RK, DLY, FE, H>(
     {
         crate::telemetry::set_freq_error(hz);
     }
+    let snr_db = f32::from(status.snr);
     let meta = RxMeta {
-        rssi_dbm: status.rssi,
-        snr_db: f32::from(status.snr),
+        rssi_dbm: Some(status.rssi),
+        snr_db: Some(snr_db),
         freq_err_hz,
     };
-    note_rx_signal(transport, meta.rssi_dbm, meta.snr_db);
+    note_rx_signal(transport, status.rssi, snr_db);
     #[cfg(feature = "firmware-debug")]
     {
         state.stats.rx_ok += 1;
-        log_rx(&frame, &meta);
+        log_rx(&frame, status.rssi, snr_db);
     }
     // Apply clamped, rate-limited frequency offset.
     // A trim keeps the channel and spreading factor, so the CAD offset learned there still applies, the same reason the
@@ -1860,6 +1861,7 @@ fn drain_egress<RK: RadioKind, DLY: DelayNs>(
             pacing,
             qos,
             budget_deferred: false,
+            hold_pending: false,
             airtime_us,
             frame,
         };
@@ -2349,15 +2351,15 @@ fn publish_cad_state(transport: usize, ambient: &AmbientCad) {
 }
 
 #[cfg(feature = "firmware-debug")]
-fn log_rx(frame: &[u8], meta: &RxMeta) {
+fn log_rx(frame: &[u8], rssi_dbm: i16, snr_db: f32) {
     match Frame::parse(frame) {
         Ok(pkt) => {
             let hash = pkt.packet_hash8();
             defmt::info!(
                 "rx {} B, rssi {} snr {}, route {}, ptype {}, {} hops, hash {=[u8]:02x}",
                 frame.len(),
-                meta.rssi_dbm,
-                meta.snr_db,
+                rssi_dbm,
+                snr_db,
                 defmt::Debug2Format(&pkt.route),
                 pkt.payload_type,
                 pkt.path.hops().len(),

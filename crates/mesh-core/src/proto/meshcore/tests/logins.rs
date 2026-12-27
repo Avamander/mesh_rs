@@ -1923,7 +1923,7 @@ fn anon_info_reply_path() {
     for (label, neighbour, reply_path, want_hops) in cases {
         let (mut server, mut st) = MeshCoreProto::new(server_id.clone(), login_cfg(Some(b"guest"), None));
         if *neighbour {
-            st.upsert_neighbour(client.public_key(), 0, 0, 0); // adjacent
+            st.upsert_neighbour(client.public_key(), 0, 0, None); // adjacent
             assert!(
                 st.contact(&client.public_key()).is_none(),
                 "{label}: a neighbour is not a contact"

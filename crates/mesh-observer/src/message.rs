@@ -335,8 +335,8 @@ impl NeighborStatus {
 #[derive(Debug, Clone, Copy)]
 pub struct Neighbor<'a> {
     pub public_key: &'a [u8],
-    /// SNR in quarter-dB
-    pub snr_quarter_db: i16,
+    /// SNR in quarter-dB, `None` when it was not measured
+    pub snr_quarter_db: Option<i16>,
     /// Seconds between the neighbour's last reception and message publication
     pub heard_secs_ago: u32,
     /// Comma-separated region scopes for the neighbour's floods, empty if unknown
@@ -355,6 +355,7 @@ pub struct Neighbors<'a> {
 /// Write a `neighbors` message.
 ///
 /// **`snr` is a JSON number**, unlike the `SNR` string of a `packets` message.
+/// It is omitted for a neighbour without a measured SNR.
 ///
 /// List the neighbours newest first, then strongest first, because consumers may keep only the start of the list.
 /// Every neighbour is written, whereas the observer firmware drops the last entries that do not fit its buffer.
@@ -381,8 +382,10 @@ pub fn write_neighbors<'a, W: Write>(
         }
         w.write_str("{\"pubkey\":")?;
         write_hex_upper(w, neighbor.public_key)?;
-        w.write_str(",\"snr\":")?;
-        write_qdb_number(w, neighbor.snr_quarter_db)?;
+        if let Some(snr) = neighbor.snr_quarter_db {
+            w.write_str(",\"snr\":")?;
+            write_qdb_number(w, snr)?;
+        }
         write!(w, ",\"heard_secs_ago\":{}", neighbor.heard_secs_ago)?;
         w.write_str(",\"scopes\":")?;
         write_str(w, neighbor.scopes)?;

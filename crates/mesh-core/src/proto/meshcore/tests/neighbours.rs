@@ -55,9 +55,9 @@ fn parse_reply_variants() {
 #[test]
 fn reply_paginates_and_sorts() {
     let mut st = State::default();
-    st.upsert_neighbour([0xA0; 32], 0, 100, 4);
-    st.upsert_neighbour([0xB0; 32], 0, 200, 8);
-    st.upsert_neighbour([0xC0; 32], 0, 300, 2);
+    st.upsert_neighbour([0xA0; 32], 0, 100, Some(4));
+    st.upsert_neighbour([0xB0; 32], 0, 200, Some(8));
+    st.upsert_neighbour([0xC0; 32], 0, 300, Some(2));
     let now = 1000u32;
 
     // The engine prepends [tag(4)][req_type] to a SendBinaryReq's data

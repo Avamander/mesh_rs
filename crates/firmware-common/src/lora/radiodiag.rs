@@ -790,8 +790,8 @@ impl DiagCadence {
             RadioInterest::RadioTab => DYNAMIC_RADIO_MS,
         };
         DiagDue {
-            dynamic: elapsed_since(self.last_dynamic, now_ms) >= dynamic_interval,
-            static_regs: elapsed_since(self.last_static, now_ms) >= STATIC_MS,
+            dynamic: is_due(self.last_dynamic, now_ms, dynamic_interval),
+            static_regs: is_due(self.last_static, now_ms, STATIC_MS),
         }
     }
 
@@ -806,12 +806,9 @@ impl DiagCadence {
     }
 }
 
-/// Time since a bucket was last read, or `u64::MAX` if never read
-fn elapsed_since(last: Option<u64>, now_ms: u64) -> u64 {
-    match last {
-        Some(t) => now_ms.saturating_sub(t),
-        None => u64::MAX,
-    }
+/// Whether `interval_ms` has passed since a bucket was last read, true for a bucket never read
+fn is_due(last: Option<u64>, now_ms: u64, interval_ms: u64) -> bool {
+    last.is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
 }
 
 #[cfg(test)]

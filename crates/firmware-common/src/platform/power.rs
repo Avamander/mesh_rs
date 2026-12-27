@@ -23,10 +23,6 @@ pub use mesh_core::reset::ResetCause;
 
 use mesh_core::proto::meshcore::NodeSetting;
 
-/// The byte [`RESET_CAUSE`] holds until a chip crate decodes into it.
-/// Outside the set, so it reads back as `None`.
-const RESET_UNKNOWN: u8 = u8::MAX;
-
 /// Current power mode read by other tasks
 static MODE: AtomicU8 = AtomicU8::new(PowerMode::Full.as_u8());
 /// The persisted policy behind it
@@ -80,8 +76,9 @@ static SUPPLY_SENSE: AtomicU8 = AtomicU8::new(SupplySense::Sensed.as_u8());
 static USB_HOST: AtomicBool = AtomicBool::new(false);
 /// Whether the console driver is suspended
 static CONSOLE_SUSPENDED: AtomicBool = AtomicBool::new(false);
-/// Cause of the last board reset, as the chip crate decoded it at boot
-static RESET_CAUSE: AtomicU8 = AtomicU8::new(RESET_UNKNOWN);
+/// Cause of the last board reset, `None` until the chip crate decodes it at boot
+static RESET_CAUSE: BlockingMutex<CriticalSectionRawMutex, Cell<Option<ResetCause>>> =
+    BlockingMutex::new(Cell::new(None));
 
 /// Minimum console idle time before MCU sleep is allowed
 pub const CONSOLE_IDLE_SECS: u32 = 120;
@@ -802,12 +799,12 @@ pub fn power_source() -> PowerSource {
 /// It is stored here because it is written and read alongside the supply state.
 #[must_use]
 pub fn reset_cause() -> Option<ResetCause> {
-    ResetCause::from_u8(RESET_CAUSE.load(Ordering::Relaxed))
+    RESET_CAUSE.lock(Cell::get)
 }
 
 /// Publish the decoded reset cause (called once at boot by the chip crate)
 pub fn note_reset_cause(cause: ResetCause) {
-    RESET_CAUSE.store(cause.as_u8(), Ordering::Relaxed);
+    RESET_CAUSE.lock(|cell| cell.set(Some(cause)));
 }
 
 /// Report the detected power source from the board supply monitor.

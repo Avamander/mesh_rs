@@ -233,8 +233,8 @@ fn loop_sends_and_wakes() {
     };
     let peer_side = async {
         let meta = RxMeta {
-            rssi_dbm: -80,
-            snr_db: 5.0,
+            rssi_dbm: Some(-80),
+            snr_db: Some(5.0),
             freq_err_hz: None,
         };
         let frame = crate::RxFrame::from_slice(&advert).unwrap();

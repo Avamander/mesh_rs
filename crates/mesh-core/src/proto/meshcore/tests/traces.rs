@@ -32,7 +32,7 @@ fn endpoint_surfaces_snrs() {
             assert_eq!(*flags, 0x01);
             assert_eq!(*hops, [0x01, 0x02]);
             assert_eq!(*path_snrs, vec![20_i8, -8]); // 0x14 -> 20, 0xF8 -> -8
-            assert_eq!(*snr, 0, "no RX metadata, so the endpoint SNR reads 0");
+            assert_eq!(*snr, None, "no RX metadata, so the endpoint SNR is unknown");
         }
         other => panic!("expected Event::Trace, got {other:?}"),
     }
@@ -123,8 +123,8 @@ fn forward_appends_snr() {
             payload: trace::build(tag, auth, flags, &hashes),
         };
         let meta = RxMeta {
-            rssi_dbm: -50,
-            snr_db,
+            rssi_dbm: Some(-50),
+            snr_db: Some(snr_db),
             freq_err_hz: None,
         };
         let mut out = Vec::new();
@@ -171,8 +171,8 @@ fn off_path_or_flood_dropped() {
             payload: trace::build(1, 2, 0x00, &[first_hop, second_hash]),
         };
         let meta = RxMeta {
-            rssi_dbm: -50,
-            snr_db: 5.0,
+            rssi_dbm: Some(-50),
+            snr_db: Some(5.0),
             freq_err_hz: None,
         };
         let mut out = Vec::new();
@@ -191,8 +191,8 @@ fn forward_stops_at_hop_limit() {
     let pk = id.public_key();
     let (mut proto, mut state) = MeshCoreProto::new(id, Config::default());
     let meta = RxMeta {
-        rssi_dbm: -50,
-        snr_db: 5.0,
+        rssi_dbm: Some(-50),
+        snr_db: Some(5.0),
         freq_err_hz: None,
     };
     // 1-byte hops, with this repeater the requested hop at `offset == snr_count`, `snr_count` SNR

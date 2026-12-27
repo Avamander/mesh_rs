@@ -643,11 +643,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 hops: t.hops.to_vec(),
                 #[expect(clippy::cast_possible_wrap, reason = "SNR bytes are i8 on the wire")]
                 path_snrs: snrs.iter().map(|&b| b as i8).collect(),
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "SNR*4 is intentionally truncated to a single i8 wire byte"
-                )]
-                snr: (meta.map_or(0.0, |m| m.snr_db) * 4.0) as i8,
+                snr: Self::rx_snr_qdb(meta),
             }));
             return true;
         }
@@ -660,12 +656,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         {
             return false;
         }
-        // Append our measured SNR (SNR_dB * 4 as one i8 wire byte) and re-emit DIRECT
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "SNR*4 is intentionally truncated to a single i8 wire byte"
-        )]
-        let snr_byte = (meta.map_or(0.0, |m| m.snr_db) * 4.0) as i8 as u8;
+        // Append our measured SNR (SNR_dB * 4 as one i8 wire byte) and re-emit DIRECT.
+        // The wire has no encoding for an unmeasured SNR, so it is sent as 0.
+        let snr_byte = Self::rx_snr_qdb(meta).unwrap_or(0).cast_unsigned();
         // SNR bytes share the path limits, so a path already at MAX_HOP_COUNT is not relayed
         if !pkt.path.has_room(1) {
             return false;
@@ -1124,8 +1117,8 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
     fn rx_log_event(&self, frame: &[u8], meta: Option<&RxMeta>) -> Option<Event> {
         Some(Event::RawRxLog {
             frame: frame.to_vec().into(),
-            snr: Self::companion_snr_qdb(meta),
-            rssi: Self::companion_rssi_dbm(meta),
+            snr: Self::rx_snr_qdb(meta),
+            rssi: Self::rx_rssi_dbm(meta),
             freq_err_hz: meta.and_then(|m| m.freq_err_hz),
         })
     }

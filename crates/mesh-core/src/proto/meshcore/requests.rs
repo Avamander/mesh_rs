@@ -81,7 +81,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             entries.extend_from_slice(&n.public_key[..prefix_len]);
             entries.extend_from_slice(&now_unix.saturating_sub(n.heard_ts).to_le_bytes());
-            entries.push(n.snr_qdb as u8);
+            // The entry has no unknown value, so an unmeasured SNR is sent as 0
+            entries.push(n.snr_qdb.unwrap_or(0).cast_unsigned());
             page += 1;
         }
 
@@ -571,7 +572,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             return;
         }
         let prefix_only = ctrl_type & CTL_DISCOVER_PREFIX_ONLY != 0;
-        let snr = Self::companion_snr_qdb(meta);
+        let snr = Self::rx_snr_qdb(meta);
         if let Ok(resp) = self.build_discover_resp(prefix_only, snr, tag) {
             out.push(Action::Reply(resp));
         }
@@ -580,11 +581,17 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// Build a NODE_DISCOVER_RESP: `[0x90 | role, inbound_snr, tag(4), pubkey]`, with the pubkey truncated to an 8-byte
     /// prefix when the request sets prefix-only.
     /// Zero-hop DIRECT CONTROL.
-    fn build_discover_resp(&self, prefix_only: bool, snr_qdb: i8, tag: [u8; 4]) -> Result<OutFrame, ProtoError> {
+    /// The wire has no encoding for an unmeasured SNR, so `None` is sent as 0.
+    fn build_discover_resp(
+        &self,
+        prefix_only: bool,
+        snr_qdb: Option<i8>,
+        tag: [u8; 4],
+    ) -> Result<OutFrame, ProtoError> {
         let pubkey = self.identity.public_key();
         let mut payload = Vec::with_capacity(6 + pubkey.len());
         payload.push(CTL_TYPE_NODE_DISCOVER_RESP | self.identity.role.as_u8());
-        payload.push(snr_qdb as u8);
+        payload.push(snr_qdb.unwrap_or(0).cast_unsigned());
         payload.extend_from_slice(&tag);
         payload.extend_from_slice(if prefix_only { &pubkey[..8] } else { &pubkey });
         let frame = Frame::originate(
@@ -624,20 +631,22 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         }
         // Discovery replies do not include an advert timestamp, so both times are recorded using
         // the local clock. The SNR reflects local reception of the reply.
-        st.upsert_neighbour(pubkey, self.unix_time, self.unix_time, Self::companion_snr_qdb(meta));
+        st.upsert_neighbour(pubkey, self.unix_time, self.unix_time, Self::rx_snr_qdb(meta));
     }
 }
 
 /// The wire's default neighbour order, which an unrecognized `order_by` also falls back to
 pub(super) const ORDER_NEWEST_FIRST: u8 = 0;
 
-/// Rank a neighbour ascending under the requested order, so one comparison serves all four orders
-fn neighbour_rank(n: &Neighbour, order_by: u8) -> i64 {
+/// Rank a neighbour ascending under the requested order, so one comparison serves all four orders.
+/// The first field is `true` for a neighbour without a measured SNR, which both SNR orders list last.
+fn neighbour_rank(n: &Neighbour, order_by: u8) -> (bool, Option<i64>) {
+    let snr = n.snr_qdb.map(i64::from);
     match order_by {
-        1 => i64::from(n.heard_ts),  // oldest -> newest
-        2 => -i64::from(n.snr_qdb),  // strongest -> weakest
-        3 => i64::from(n.snr_qdb),   // weakest -> strongest
-        _ => -i64::from(n.heard_ts), // newest -> oldest
+        1 => (false, Some(i64::from(n.heard_ts))),  // oldest -> newest
+        2 => (snr.is_none(), snr.map(|q| -q)),      // strongest -> weakest
+        3 => (snr.is_none(), snr),                  // weakest -> strongest
+        _ => (false, Some(-i64::from(n.heard_ts))), // newest -> oldest
     }
 }
 

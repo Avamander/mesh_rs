@@ -116,8 +116,8 @@ fn control_guards_reject() {
 fn raw_custom_flood_dropped() {
     let (mut rptr, mut r_state) = MeshCoreProto::new(ident(7, Role::Repeater), Config::default());
     let meta = RxMeta {
-        rssi_dbm: -90,
-        snr_db: 2.5,
+        rssi_dbm: Some(-90),
+        snr_db: Some(2.5),
         freq_err_hz: None,
     };
 
@@ -133,8 +133,8 @@ fn raw_custom_flood_dropped() {
         deliver(&out),
         Some(&Event::RawCustom {
             payload: vec![0xDE, 0xAD, 0xBE, 0xEF],
-            snr: 10, // 2.5 dB in quarter-dB
-            rssi: -90,
+            snr: Some(10), // 2.5 dB in quarter-dB
+            rssi: Some(-90),
         })
     );
     assert!(
@@ -262,8 +262,8 @@ fn discover_reply_gating() {
         ),
     ];
     let meta = RxMeta {
-        rssi_dbm: -80,
-        snr_db: 5.0, // 20 quarter-dB
+        rssi_dbm: Some(-80),
+        snr_db: Some(5.0), // 20 quarter-dB
         freq_err_hz: None,
     };
     for (seed, role, forwarding_disabled, ctrl, filter, tag, expected) in cases {
@@ -427,8 +427,8 @@ fn discover_nodes_learns_resp() {
     // A repeater responds with our tag: learned as a neighbour, SNR = our reception (3 dB = 12 qdb)
     let responder = ident(9, Role::Repeater);
     let meta = RxMeta {
-        rssi_dbm: -70,
-        snr_db: 3.0,
+        rssi_dbm: Some(-70),
+        snr_db: Some(3.0),
         freq_err_hz: None,
     };
     let mut out = Vec::new();
@@ -442,7 +442,7 @@ fn discover_nodes_learns_resp() {
     let n = state.neighbours();
     assert_eq!(n.len(), 1, "the reply is learned as a neighbour");
     assert_eq!(n[0].public_key, responder.public_key());
-    assert_eq!(n[0].snr_qdb, 12, "neighbour SNR is our reception of the reply");
+    assert_eq!(n[0].snr_qdb, Some(12), "neighbour SNR is our reception of the reply");
 
     // The `discover.neighbors` admin CLI verb originates the same probe, so an operator or a
     // companion app over a CLI_DATA admin DM can trigger it.
