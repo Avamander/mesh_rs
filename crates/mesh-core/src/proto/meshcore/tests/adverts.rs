@@ -332,7 +332,7 @@ fn zero_hop_repeater_neighbour() {
     let meta = RxMeta {
         rssi_dbm: -80,
         snr_db: 2.5,
-        freq_err_hz: 0,
+        freq_err_hz: None,
     };
     let mut b_out = Vec::new();
     b_proto.ingest_first(frame, Some(&meta), &mut b_state, 5, &mut b_out);

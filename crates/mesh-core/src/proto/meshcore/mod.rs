@@ -1126,6 +1126,7 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
             frame: frame.to_vec().into(),
             snr: Self::companion_snr_qdb(meta),
             rssi: Self::companion_rssi_dbm(meta),
+            freq_err_hz: meta.and_then(|m| m.freq_err_hz),
         })
     }
 

@@ -10,7 +10,7 @@ use core::num::NonZeroU32;
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use portable_atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::noise::CadTune;
 use crate::radiodiag::{ChipRegs, ChipStatus};
@@ -62,22 +62,21 @@ pub fn noise_floor_reading() -> Option<(i16, i16, i16, u32)> {
     })
 }
 
-/// Frequency error
-static FREQ_ERROR: AtomicI32 = AtomicI32::new(i32::MIN);
-/// Freq seq num
-static FREQ_SEQ: AtomicU32 = AtomicU32::new(0);
+/// Last measured frequency error in Hz and its sequence number, `None` until the first measurement
+static FREQ_ERROR: Mutex<CriticalSectionRawMutex, Cell<Option<(i32, u32)>>> = Mutex::new(Cell::new(None));
 
-/// Publishes freq error
+/// Publishes a measured frequency error in Hz
 pub fn set_freq_error(hz: i32) {
-    FREQ_ERROR.store(hz, Ordering::Relaxed);
-    FREQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    FREQ_ERROR.lock(|cell| {
+        let seq = cell.get().map_or(1, |(_, seq)| seq.wrapping_add(1));
+        cell.set(Some((hz, seq)));
+    });
 }
 
-/// Freq error reading
+/// Last frequency error as (Hz, sequence number), `None` before the first measurement
 #[must_use]
 pub fn freq_error_reading() -> Option<(i32, u32)> {
-    let hz = FREQ_ERROR.load(Ordering::Relaxed);
-    (hz != i32::MIN).then(|| (hz, FREQ_SEQ.load(Ordering::Relaxed)))
+    FREQ_ERROR.lock(Cell::get)
 }
 
 /// Last ambient-CAD step's direction, and a sequence so a reader reacts once per step.

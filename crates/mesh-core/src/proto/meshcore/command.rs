@@ -1887,7 +1887,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             let meta = fault.snr_qdb.map(|q| RxMeta {
                 rssi_dbm: 0,
                 snr_db: f32::from(q) / 4.0,
-                freq_err_hz: 0,
+                freq_err_hz: None,
             });
             self.in_contact_resume = true;
             let _ = self.learn_advert(&pkt, meta.as_ref(), st, now, out);

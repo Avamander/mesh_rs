@@ -61,6 +61,7 @@ fn a_received_direct_packet() {
         snr_quarter_db: Some(-20),
         rssi_dbm: Some(-65),
         score: Some(mesh_observer::packet_score_qdb(-20, 8, wire.len())),
+        freq_error_hz: None,
     });
 
     assert_eq!(
@@ -100,6 +101,7 @@ fn received_flood_packet() {
         snr_quarter_db: Some(50),
         rssi_dbm: Some(-80),
         score: None,
+        freq_error_hz: Some(-1240),
     });
 
     assert_eq!(
@@ -111,7 +113,7 @@ fn received_flood_packet() {
                 r#""time":"03:04:05","date":"02/01/2026","#,
                 r#""len":"5","packet_type":"2","route":"F","payload_len":"1","#,
                 r#""raw":"{raw}","origin_id":"{key}","#,
-                r#""SNR":"12.5","RSSI":"-80"}}"#,
+                r#""SNR":"12.5","RSSI":"-80","freq_err":"-1240"}}"#,
             ),
             hash = hex_upper(&header.packet_hash8()),
             raw = hex_upper(&wire),
@@ -138,10 +140,11 @@ fn transmitted_packet() {
         snr_quarter_db: Some(50),
         rssi_dbm: Some(-80),
         score: Some(1.0),
+        freq_error_hz: Some(320),
     });
 
     assert!(json.contains(r#""direction":"tx""#));
-    for absent in ["SNR", "RSSI", "score"] {
+    for absent in ["SNR", "RSSI", "score", "freq_err"] {
         assert!(!json.contains(absent), "a transmission has no {absent}: {json}");
     }
 }

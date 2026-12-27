@@ -125,7 +125,7 @@ fn forward_appends_snr() {
         let meta = RxMeta {
             rssi_dbm: -50,
             snr_db,
-            freq_err_hz: 0,
+            freq_err_hz: None,
         };
         let mut out = Vec::new();
         proto.ingest_first(frame, Some(&meta), &mut state, 0, &mut out);
@@ -173,7 +173,7 @@ fn off_path_or_flood_dropped() {
         let meta = RxMeta {
             rssi_dbm: -50,
             snr_db: 5.0,
-            freq_err_hz: 0,
+            freq_err_hz: None,
         };
         let mut out = Vec::new();
         proto.ingest_first(frame, with_meta.then_some(&meta), &mut state, 0, &mut out);
@@ -193,7 +193,7 @@ fn forward_stops_at_hop_limit() {
     let meta = RxMeta {
         rssi_dbm: -50,
         snr_db: 5.0,
-        freq_err_hz: 0,
+        freq_err_hz: None,
     };
     // 1-byte hops, with this repeater the requested hop at `offset == snr_count`, `snr_count` SNR
     // bytes already recorded, and one more hash after us, leaving us mid-path.

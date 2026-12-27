@@ -48,10 +48,12 @@ write_packet(&mut json, &Packet {
     snr_quarter_db: Some(snr_qdb),
     rssi_dbm: Some(rssi),
     score: Some(packet_score_qdb(snr_qdb, sf, frame.len())),
+    freq_error_hz: None,
 })?;
 ```
 
 A packet is published as it was received, so adverts in the feed contain the name and, if set, the position of their sender.
+When `freq_error_hz` is set on a received packet, it is serialized as the optional `"freq_err"` string field in Hz.
 
 ## Features
 

@@ -24,6 +24,8 @@ pub struct Packet<'a> {
     /// Rebroadcast score from 0.0 to 1.0, written multiplied by 1000.
     /// For received frames only, absent when the spreading factor is unknown.
     pub score: Option<f32>,
+    /// Measured carrier frequency error in Hz, for received frames only
+    pub freq_error_hz: Option<i32>,
 }
 
 /// Write a `packets` message.
@@ -72,6 +74,9 @@ pub fn write_packet<W: Write>(w: &mut W, p: &Packet<'_>) -> fmt::Result {
         if let Some(score) = p.score {
             let per_mille = (score * 1000.0).clamp(0.0, 1000.0) as u32;
             write!(w, ",\"score\":\"{per_mille}\"")?;
+        }
+        if let Some(freq_err) = p.freq_error_hz {
+            write!(w, ",\"freq_err\":\"{freq_err}\"")?;
         }
     }
 

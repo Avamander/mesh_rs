@@ -17,7 +17,8 @@ pub struct TransportId(pub u16);
 pub struct RxMeta {
     pub rssi_dbm: i16,
     pub snr_db: f32,
-    pub freq_err_hz: i32,
+    /// Carrier frequency error in Hz, `None` when the radio does not measure it or the read failed
+    pub freq_err_hz: Option<i32>,
 }
 
 /// Channel and traffic counters published by a radio loop, installed via

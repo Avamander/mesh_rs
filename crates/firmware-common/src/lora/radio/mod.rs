@@ -1694,14 +1694,11 @@ async fn handle_rx<RK, DLY, FE, H>(
         transport,
         RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood(),
     );
-    // The frequency error register describes the packet just received, so read it now.
-    // `None` is a failed read and `Some(0)` is perfect tuning.
-    let freq_err = freq_error.freq_error_hz(state.preset.bw_hz).await;
-    // 0 encodes "unknown" in the wire-side metadata
-    let freq_err_hz = freq_err.unwrap_or(0);
+    // The frequency error register describes the packet just received, so read it now
+    let freq_err_hz = freq_error.freq_error_hz(state.preset.bw_hz).await;
     if H::GAUGES
         && transport == PRIMARY
-        && let Some(hz) = freq_err
+        && let Some(hz) = freq_err_hz
     {
         crate::telemetry::set_freq_error(hz);
     }
@@ -1720,7 +1717,7 @@ async fn handle_rx<RK, DLY, FE, H>(
     // A trim keeps the channel and spreading factor, so the CAD offset learned there still applies, the same reason the
     // noise floor is not reset here.
     if freq_error.calibrates()
-        && let Some(hz) = freq_err
+        && let Some(hz) = freq_err_hz
         && cal.push(hz, Instant::now().as_millis())
         && let Some(freq_hz) = cal.take_correction()
     {

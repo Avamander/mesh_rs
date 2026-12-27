@@ -118,7 +118,7 @@ fn raw_custom_flood_dropped() {
     let meta = RxMeta {
         rssi_dbm: -90,
         snr_db: 2.5,
-        freq_err_hz: 0,
+        freq_err_hz: None,
     };
 
     let direct = Frame::originate(
@@ -264,7 +264,7 @@ fn discover_reply_gating() {
     let meta = RxMeta {
         rssi_dbm: -80,
         snr_db: 5.0, // 20 quarter-dB
-        freq_err_hz: 0,
+        freq_err_hz: None,
     };
     for (seed, role, forwarding_disabled, ctrl, filter, tag, expected) in cases {
         let id = ident(seed, role);
@@ -429,7 +429,7 @@ fn discover_nodes_learns_resp() {
     let meta = RxMeta {
         rssi_dbm: -70,
         snr_db: 3.0,
-        freq_err_hz: 0,
+        freq_err_hz: None,
     };
     let mut out = Vec::new();
     proto.ingest_first(

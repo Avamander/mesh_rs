@@ -604,9 +604,15 @@ pub enum Event {
     /// `RAW_CUSTOM` packet received via DIRECT routing: opaque application bytes delivered
     /// uninterpreted and never forwarded. `snr` is in quarter-dB and `rssi` is in dBm.
     RawCustom { payload: Vec<u8>, snr: i8, rssi: i8 },
-    /// Raw diagnostic copy of every received frame before parsing and deduplication
-    /// (`PUSH_CODE_LOG_RX_DATA`). `snr` is in quarter-dB and `rssi` is in dBm.
-    RawRxLog { frame: HexBytes, snr: i8, rssi: i8 },
+    /// Raw diagnostic copy of every received frame before parsing and deduplication (`PUSH_CODE_LOG_RX_DATA`).
+    /// `snr` is in quarter-dB, `rssi` is in dBm, and `freq_err_hz` is the carrier frequency error in Hz, `None` when
+    /// unmeasured.
+    RawRxLog {
+        frame: HexBytes,
+        snr: i8,
+        rssi: i8,
+        freq_err_hz: Option<i32>,
+    },
     /// Observed repeater rebroadcast of a local channel post.
     /// `token` matches the originating [`SendGroupText`](crate::proto::meshcore::Command::SendGroupText), and `repeats`
     /// is the cumulative count.
