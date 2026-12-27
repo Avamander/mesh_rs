@@ -27,6 +27,7 @@ pub(super) fn power_policy(policy: Option<crate::power::PowerPolicy>) {
         UntilReboot(set),
     );
     log(line.as_str());
+    super::hook().power_report();
     boot_reason();
 }
 

@@ -188,18 +188,19 @@ pub async fn radio_task(
         fei,
         rssi,
         diag,
+        firmware_common::radio::NoLed,
         firmware_common::radio::NoHooks,
     )
     .await
 }
 
-/// Radio loop for [`radio_task`] with custom [`RadioHooks`].
+/// Radio loop for [`radio_task`] with a transmit `led` and custom [`RadioHooks`].
 /// Returns the radio loop future directly without an extra wrapper.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the radio loop's channel ends and readers, plus the build's hooks"
+    reason = "the radio loop's channel ends and readers, plus the board's LED and the build's hooks"
 )]
-pub fn run<H: firmware_common::radio::RadioHooks>(
+pub fn run<L: OutputPin, H: firmware_common::radio::RadioHooks>(
     sched: Sched,
     cfg: BoardConfig,
     ingress: firmware_common::IngressSender,
@@ -209,6 +210,7 @@ pub fn run<H: firmware_common::radio::RadioHooks>(
     fei: Fei,
     rssi: Rssi,
     diag: Diag,
+    led: L,
     hooks: H,
 ) -> impl core::future::Future<Output = ()> {
     firmware_common::radio::radio_loop_on(
@@ -218,7 +220,7 @@ pub fn run<H: firmware_common::radio::RadioHooks>(
         ingress,
         egress,
         tx_done,
-        firmware_common::radio::NoLed,
+        led,
         MeasureOnly(fei),
         rssi,
         diag,

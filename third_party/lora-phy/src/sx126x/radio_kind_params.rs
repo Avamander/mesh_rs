@@ -184,6 +184,14 @@ impl StandbyMode {
     pub fn value(self) -> u8 {
         self as u8
     }
+
+    /// `SetRxTxFallbackMode` argument that selects this mode
+    pub fn fallback(self) -> u8 {
+        match self {
+            StandbyMode::RC => 0x20,
+            StandbyMode::XOSC => 0x30,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -1,6 +1,7 @@
-//! Battery sampling through a calibrated ADC or BQ27220 fuel gauge.
+//! Battery sampling through the calibrated internal ADC, an external ADC or a BQ27220 fuel gauge.
 //!
 //! Boards configure ADC pins because esp-hal's calibration setup requires a private trait.
+//! A board with an external ADC implements [`CellSampler`].
 //! This module handles sampling intervals, divider scaling, filtering, and publication.
 
 use bq27220::Bq27220;
@@ -55,6 +56,34 @@ impl Gate for NoGate {
     async fn close(&mut self) {}
 }
 
+/// Source of cell voltage samples
+#[allow(async_fn_in_trait, reason = "one implementor per board, never boxed")]
+pub trait CellSampler {
+    /// Take one sample and return `(pin_mv, cell_mv)`, or `None` if it failed
+    async fn sample(&mut self) -> Option<(i32, i32)>;
+}
+
+/// Internal ADC input on a battery divider that `gate` connects for each sample
+struct AdcSampler<P, G> {
+    adc: Adc<'static, CellAdc, Blocking>,
+    pin: AdcPin<P, CellAdc, BatCal>,
+    multiplier_pct: i32,
+    gate: G,
+    /// Conversions averaged per sample
+    conversions: u32,
+}
+
+impl<P: AdcChannel, G: Gate> CellSampler for AdcSampler<P, G> {
+    async fn sample(&mut self) -> Option<(i32, i32)> {
+        let connected = self.gate.open().await;
+        let reading = connected
+            .then(|| sample_mv(&mut self.adc, &mut self.pin, self.multiplier_pct, self.conversions))
+            .flatten();
+        self.gate.close().await;
+        reading
+    }
+}
+
 /// Continuously sample an always-connected battery divider.
 /// `multiplier_pct` converts pin voltage to cell voltage: 200 represents a 2:1 divider.
 /// `curve` defines the cell chemistry and usable voltage range.
@@ -68,7 +97,14 @@ pub async fn run<P: AdcChannel>(
     curve: Curve,
     publish: fn(u16, u8),
 ) {
-    sample_loop(adc, pin, multiplier_pct, curve, publish, NoGate, 1).await;
+    let sampler = AdcSampler {
+        adc,
+        pin,
+        multiplier_pct,
+        gate: NoGate,
+        conversions: 1,
+    };
+    run_sampler(sampler, curve, publish).await;
 }
 
 /// Continuously sample a switched battery divider.
@@ -81,7 +117,14 @@ pub async fn run_gated<P: AdcChannel, G: Gate>(
     publish: fn(u16, u8),
     gate: G,
 ) {
-    sample_loop(adc, pin, multiplier_pct, curve, publish, gate, GATED_BURST).await;
+    let sampler = AdcSampler {
+        adc,
+        pin,
+        multiplier_pct,
+        gate,
+        conversions: GATED_BURST,
+    };
+    run_sampler(sampler, curve, publish).await;
 }
 
 /// Poll a BQ27220 fuel gauge and charger, reporting voltage, charge, and power source.
@@ -146,23 +189,16 @@ pub async fn run_gauge(gauge_i2c: I2cDev, charger_i2c: I2cDev, publish: fn(u16, 
     }
 }
 
-async fn sample_loop<P: AdcChannel, G: Gate>(
-    mut adc: Adc<'static, CellAdc, Blocking>,
-    mut pin: AdcPin<P, CellAdc, BatCal>,
-    multiplier_pct: i32,
-    curve: Curve,
-    publish: fn(u16, u8),
-    mut gate: G,
-    samples: u32,
-) {
+/// Continuously sample the cell with `sampler`, and publish the filtered voltage and the charge.
+/// `curve` defines the cell chemistry and usable voltage range.
+/// `publish` receives `(millivolts, percent)`.
+pub async fn run_sampler<S: CellSampler>(mut sampler: S, curve: Curve, publish: fn(u16, u8)) {
     let mut gauge = Gauge::new(curve);
     let mut last: Option<Reading> = None;
     let mut misses: u8 = 0;
     let mut beat = Beat::new(CADENCE);
     loop {
-        let connected = gate.open().await;
-        let reading = connected.then(|| sample_mv(&mut adc, &mut pin, multiplier_pct, samples)).flatten();
-        gate.close().await;
+        let reading = sampler.sample().await;
         // A failed sample republishes the previous reading until `WITHDRAW_AFTER` consecutive failures withdraw it
         if let Some((pin_mv, cell_mv)) = reading {
             misses = 0;

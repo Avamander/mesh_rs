@@ -61,6 +61,9 @@ pub trait VendorHook: Sync {
     /// This build's clause at the end of the `storage` mount line
     fn storage_line(&self, _line: &mut LogLine) {}
 
+    /// Log the `power-policy` report lines specific to this build, before the reset cause
+    fn power_report(&self) {}
+
     /// Further sleep blockers of this build, for the `powersaving` report
     fn sleep_blockers(&self, _blockers: &mut SleepBlockers<'_>) {}
 }
@@ -901,6 +904,12 @@ fn radio_report() {
             log(traffic.as_str());
             log(channel.as_str());
         }
+    }
+    if let Some(standby) = crate::radiodiag::standby() {
+        log(match standby {
+            crate::radiodiag::Standby::Rc => "radio: Standby RC between operations",
+            crate::radiodiag::Standby::Xosc => "radio: Standby XOSC between operations",
+        });
     }
 }
 

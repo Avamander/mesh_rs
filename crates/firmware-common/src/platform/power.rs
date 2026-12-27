@@ -939,6 +939,18 @@ pub fn soc_capping() -> SocFloor {
     }
 }
 
+/// Length of a status LED blink
+pub const STATUS_BLINK: Duration = Duration::from_millis(20);
+
+/// Time between blinks of a status LED, longer while the low-battery floor restricts the node
+#[must_use]
+pub fn status_blink_interval() -> Duration {
+    match soc_capping() {
+        SocFloor::Clear => Duration::from_secs(5 * 60),
+        SocFloor::Battery | SocFloor::SleepListen => Duration::from_secs(30 * 60),
+    }
+}
+
 /// Restart the idle timer on user input
 pub fn note_activity() {
     LAST_ACTIVITY_SECS.store(uptime_secs(), Ordering::Relaxed);

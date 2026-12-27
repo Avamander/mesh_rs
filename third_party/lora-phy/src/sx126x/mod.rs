@@ -101,6 +101,10 @@ pub struct Config<C: Sx126xVariant + Sized> {
 pub struct Sx126x<SPI, IV, C: Sx126xVariant + Sized> {
     intf: SpiInterface<SPI, IV>,
     config: Config<C>,
+    /// Standby mode entered by `set_standby` and after each packet
+    standby: StandbyMode,
+    /// Set by `init_lora` and cleared by a reset or a cold sleep, after which STDBY_XOSC has no TCXO supply
+    configured: bool,
 }
 
 impl<SPI, IV, C> Sx126x<SPI, IV, C>
@@ -112,10 +116,28 @@ where
     /// Create an instance of the RadioKind implementation for the LoRa chip kind and board type
     pub fn new(spi: SPI, iv: IV, config: Config<C>) -> Self {
         let intf = SpiInterface::new(spi, iv);
-        Self { intf, config }
+        Self {
+            intf,
+            config,
+            standby: StandbyMode::RC,
+            configured: false,
+        }
     }
 
     // Utility functions
+    async fn write_standby(&mut self, mode: StandbyMode) -> Result<(), RadioError> {
+        self.intf
+            .write(&[OpCode::SetStandby.value(), mode.value()], false)
+            .await
+    }
+
+    /// Set the mode entered after each packet to `standby`
+    async fn write_fallback_mode(&mut self) -> Result<(), RadioError> {
+        self.intf
+            .write(&[OpCode::SetTxFallbackMode.value(), self.standby.fallback()], false)
+            .await
+    }
+
     async fn add_register_to_retention_list(&mut self, register: Register) -> Result<(), RadioError> {
         let mut buffer = [0x00u8; (1 + (2 * MAX_NUMBER_REGS_IN_RETENTION)) as usize];
 
@@ -351,6 +373,11 @@ where
             let val = self.reg_r_8(Register::RxAgc).await?;
             self.reg_w_8(Register::RxAgc, val | 0x01).await?;
         }
+        self.configured = true;
+        // The fallback mode after a reset or a cold sleep is STDBY_RC
+        if self.standby == StandbyMode::XOSC {
+            self.write_fallback_mode().await?;
+        }
         Ok(())
     }
 
@@ -407,6 +434,7 @@ where
     }
 
     async fn reset(&mut self, delay: &mut impl DelayNs) -> Result<(), RadioError> {
+        self.configured = false;
         self.intf.iv.reset(delay).await
     }
 
@@ -422,15 +450,25 @@ where
         Ok(())
     }
 
-    // Use standby mode RC (not XOSC)
     async fn set_standby(&mut self) -> Result<(), RadioError> {
-        let op_code_and_standby_mode = [OpCode::SetStandby.value(), StandbyMode::RC.value()];
-        self.intf.write(&op_code_and_standby_mode, false).await?;
+        let mode = if self.configured { self.standby } else { StandbyMode::RC };
+        self.write_standby(mode).await?;
         self.intf.iv.disable_rf_switch().await
+    }
+
+    async fn set_xosc_standby(&mut self, on: bool) -> Result<(), RadioError> {
+        self.standby = if on { StandbyMode::XOSC } else { StandbyMode::RC };
+        // `init_lora` writes the fallback mode after a reset or a cold sleep
+        if self.configured {
+            self.write_fallback_mode().await?;
+        }
+        Ok(())
     }
 
     async fn set_sleep(&mut self, warm_start_if_possible: bool, delay: &mut impl DelayNs) -> Result<(), RadioError> {
         self.intf.iv.disable_rf_switch().await?;
+        // A cold sleep loses the TCXO configuration
+        self.configured &= warm_start_if_possible;
         let sleep_params = SleepParams {
             wakeup_rtc: false,
             reset: false,
@@ -637,6 +675,10 @@ where
             return Ok(());
         }
 
+        // Calibration starts in STDBY_RC (DS 13.1.12)
+        if self.standby == StandbyMode::XOSC {
+            self.write_standby(StandbyMode::RC).await?;
+        }
         let op_code_and_cal_freq = [OpCode::CalibrateImage.value(), cal_freq[0], cal_freq[1]];
         self.intf.write(&op_code_and_cal_freq, false).await
     }
@@ -693,6 +735,10 @@ where
 
         match rx_mode {
             RxMode::DutyCycle(args) => {
+                // `SetRxDutyCycle` saves the context for its sleep periods when it is sent in STDBY_RC (DS 13.1.7)
+                if self.standby == StandbyMode::XOSC {
+                    self.write_standby(StandbyMode::RC).await?;
+                }
                 let (rx_ticks, sleep_ticks) = duty_cycle_ticks(&args);
                 let op = [
                     OpCode::SetRxDutyCycle.value(),

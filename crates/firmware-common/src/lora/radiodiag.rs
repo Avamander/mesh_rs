@@ -212,6 +212,37 @@ pub fn reference() -> Option<Reference> {
     }
 }
 
+/// Standby mode of the radio between operations
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standby {
+    /// RC oscillator, with the crystal or TCXO off
+    Rc,
+    /// Crystal or TCXO
+    Xosc,
+}
+
+/// [`Standby`] last selected: 0 before a selection, then 1 for the RC oscillator or 2 for the crystal or TCXO
+static STANDBY: AtomicU8 = AtomicU8::new(0);
+
+/// Record the standby mode written to the radio
+pub fn set_standby(standby: Standby) {
+    let code = match standby {
+        Standby::Rc => 1,
+        Standby::Xosc => 2,
+    };
+    STANDBY.store(code, Ordering::Relaxed);
+}
+
+/// Standby mode last written to the radio, `None` on a board that does not select it from the supply
+#[must_use]
+pub fn standby() -> Option<Standby> {
+    match STANDBY.load(Ordering::Relaxed) {
+        1 => Some(Standby::Rc),
+        2 => Some(Standby::Xosc),
+        _ => None,
+    }
+}
+
 /// Programmed LoRa sync word
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncWord {
