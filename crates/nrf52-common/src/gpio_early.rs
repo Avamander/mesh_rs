@@ -24,6 +24,13 @@ impl EarlyPin {
     const fn mask(self) -> u32 {
         1 << self.pin
     }
+
+    /// Whether the pin's `LATCH` bit is set, which before HAL initialization means that the pin woke the chip from
+    /// System OFF.
+    /// Every other reset clears `LATCH`.
+    pub(crate) fn latched(self) -> bool {
+        self.port.latch().read().0 & self.mask() != 0
+    }
 }
 
 /// Pin level that means the button is down.

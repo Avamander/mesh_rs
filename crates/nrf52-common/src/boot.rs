@@ -131,6 +131,7 @@ pub fn dfu_if_button_held(board: &Board) {
         return;
     }
     if let Some(dfu) = &board.dfu_button
+        && !dfu.pin.latched()
         && crate::gpio_early::button_held(dfu.pin, dfu.pressed)
     {
         // Record the reset reason, so a later boot can distinguish a misread reset from a real hold
@@ -143,8 +144,10 @@ pub fn dfu_if_button_held(board: &Board) {
     }
 }
 
-/// Whether this boot woke from System OFF on a pin edge, the `OFF` bit of `RESETREAS`.
-/// The register is not cleared, so the later reset-cause read reports the same bit.
+/// True when the boot woke from System OFF on a pin edge (`RESETREAS.OFF`).
+/// `RESETREAS` is not cleared so the later reset-cause read observes the same bit.
+/// The fleet bootloader clears `RESETREAS.OFF` before the application starts,
+/// while the wake pin's `LATCH` bit reports the wake.
 fn woke_from_system_off() -> bool {
     // RESETREAS.OFF: wake from System OFF on a DETECT edge from a GPIO
     const OFF: u32 = 1 << 16;
