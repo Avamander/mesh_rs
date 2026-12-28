@@ -139,7 +139,12 @@ impl Handshake {
     fn end_line(&mut self) -> Upgrade {
         let line = self.line.as_slice();
         if !self.has_request_line {
-            if self.truncated || !line.starts_with(b"GET ") || !line.ends_with(b" HTTP/1.1") {
+            let valid_target = !self.truncated
+                && line
+                    .strip_prefix(b"GET ")
+                    .and_then(|rest| rest.strip_suffix(b" HTTP/1.1"))
+                    .is_some_and(|target| !target.is_empty() && !target.contains(&b' '));
+            if !valid_target {
                 return Upgrade::Refused(Refusal::Invalid);
             }
             self.has_request_line = true;
@@ -495,6 +500,7 @@ mod tests {
             ("no key", [START, UPGRADE, VERSION, "\r\n"].concat(), INVALID),
             ("no upgrade", [START, VERSION, KEY, "\r\n"].concat(), INVALID),
             ("long request line", ["GET /", &spaces, " HTTP/1.0\r\n"].concat(), INVALID),
+            ("missing request target overlap", "GET HTTP/1.1\r\n".to_string(), INVALID),
             ("other method", "POST / HTTP/1.1\r\n".to_string(), INVALID),
             ("oversized header", [START, &"a: b\r\n".repeat(REQUEST_MAX / 6)].concat(), INVALID),
         ];
