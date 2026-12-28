@@ -92,7 +92,8 @@ fn module(band: Band) -> Module {
     Module {
         rf_switch,
         tcxo: ops::TcxoTune::V3p3,
-        sub_ghz_pa: SubGhzPa::ByPower,
+        // `RFO_LP_LF` is not connected on either radio
+        sub_ghz_pa: SubGhzPa::HighPower,
         irq_dio: IrqDio::Dio9,
     }
 }
