@@ -218,6 +218,8 @@ pub struct Repeater<I, X> {
     pub irqs: I,
     pub rng: Peri<'static, peripherals::RNG>,
     pub nvmc: Peri<'static, peripherals::NVMC>,
+    /// Whether the 32 MHz crystal oscillator started during HAL initialization
+    pub hfxo: bool,
     pub store: Store,
     pub cfg: BoardConfig,
     /// The identity record's page, the bootloader's DFU-reserved one no incoming image overwrites
@@ -250,6 +252,7 @@ pub async fn run<E: Extension, A: AddonSet>(
         irqs,
         rng,
         nvmc,
+        hfxo,
         store,
         mut cfg,
         #[cfg(feature = "qspi-store")]
@@ -266,25 +269,11 @@ pub async fn run<E: Extension, A: AddonSet>(
     } = board;
 
     // The companion link: the board's only in-band route into DFU, up before anything that can fail
+    let product = console.product;
     E::spawn_console(spawner, usbd, irqs, console);
     crate::usb::settle().await;
-
-    report(&format!(
-        "meshcore-rs nrf52840 {} v{} \"{}\", built at unix {}",
-        cfg.role.word(),
-        mesh_core::proto::meshcore::FIRMWARE_VERSION_NUMBER,
-        cfg.node_name,
-        cfg.build_epoch,
-    ));
-    // Reading the stash clears it, which re-arms the handler's repeated-panic check
-    #[cfg(feature = "panic-stash")]
-    if let Some(msg) = crate::retained::take_panic() {
-        defmt::error!("previous panic: {=str}", msg);
-    }
-
-    // Wall clock across reboots via retained RAM: restore before the first advert, then persist the build-epoch
-    // fallback every second, so the node's advert timestamps are monotonic.
-    crate::clock::restore_and_log(cfg.build_epoch);
+    // Restores the wall clock before the first advert, so advert timestamps are monotonic across a reboot
+    crate::boot::report(product, &cfg, hfxo);
 
     let mut hw_rng = crate::entropy::boot_rng(rng);
     let mut flash = nvmc::Nvmc::new(nvmc);

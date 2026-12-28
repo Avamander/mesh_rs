@@ -1,5 +1,6 @@
 //! Shared nRF52 boot sequence and board-specific parameters.
 //!
+//! [`start`] runs every step from `main` to the first driver, and [`report`] logs the result once the console is up.
 //! Initialization is split around `embassy_nrf::init`.
 //! [`before_hal`] accesses raw registers before other setup and returns the configuration accepted by `init`.
 //! [`after_hal`] completes clock and power setup afterward.
@@ -8,10 +9,12 @@
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_nrf::config::Config;
+use embassy_nrf::interrupt::Interrupt;
+use firmware_common::BoardConfig;
 use firmware_common::wall_clock::Timebase;
 
 use crate::config::LfclkSource;
-use crate::gpio_early::{EarlyPin, Pressed};
+use crate::gpio_early::{EarlyLed, EarlyPin, Pressed, mark, slow_blink};
 
 /// The DFU entry button and its pressed level
 pub struct DfuButton {
@@ -223,4 +226,94 @@ pub fn after_hal(board: &Board, stack: Stack) -> bool {
         crate::config::enable_dcdc();
     }
     hfxo
+}
+
+/// HAL peripherals and boot state returned by [`start`]
+pub struct Started {
+    pub peripherals: embassy_nrf::Peripherals,
+    pub stack: Stack,
+    /// Whether the 32 MHz crystal oscillator started
+    pub hfxo: bool,
+}
+
+/// Run the boot steps from `main` to the first driver.
+/// Called once, after the raw-register writes of a board that sets pins before the DFU button check.
+///
+/// `marker` blinks boot stages 1 to 3 in a `boot-markers` build, and blinks once slowly when the 32 MHz crystal fails.
+/// `app_interrupts` lists every interrupt the board's drivers use, and only a `softdevice` build reads it.
+/// `embassy_nrf::init` resets the chip once when it has to write `UICR`.
+pub fn start(board: &Board, marker: Option<EarlyLed>, app_interrupts: &[Interrupt], init_heap: fn()) -> Started {
+    let stage = |n| {
+        if let Some(led) = marker {
+            mark(led, n);
+        }
+    };
+
+    let stack = stack();
+    let config = before_hal(board, stack);
+    // Stage 1: `main` reached
+    stage(1);
+    init_heap();
+
+    let peripherals = embassy_nrf::init(config);
+    // Stage 2: HAL initialized and LFXO running
+    stage(2);
+    #[cfg(feature = "softdevice")]
+    crate::softdevice::lower_app_priorities(app_interrupts);
+    #[cfg(not(feature = "softdevice"))]
+    let _ = app_interrupts;
+
+    let hfxo = after_hal(board, stack);
+    if !hfxo && let Some(led) = marker {
+        slow_blink(led, 1);
+    }
+    // Register the CC310 backend before the identity load issues the first key operation
+    firmware_common::install_hwcrypto();
+    // Stage 3: HFXO and crypto initialized
+    stage(3);
+
+    Started {
+        peripherals,
+        stack,
+        hfxo,
+    }
+}
+
+/// Log the running build and every fault recorded before the console was up, then restore the wall clock.
+/// Called once the console is up and before the SoftDevice is enabled, which reserves `POWER`.
+///
+/// Returns the previous boot's panic message for a board that also displays it.
+/// Reading the message clears it, which re-arms the panic handler's repeated-panic check.
+pub fn report(product: &str, cfg: &BoardConfig, hfxo: bool) -> Option<&'static str> {
+    defmt::info!(
+        "meshcore-rs {=str} {=str} v{=str} \"{=str}\", built at unix {=u32}",
+        product,
+        cfg.role.word(),
+        mesh_core::proto::meshcore::FIRMWARE_VERSION_NUMBER,
+        cfg.node_name,
+        cfg.build_epoch,
+    );
+    if !hfxo {
+        defmt::warn!("the 32 MHz crystal never started");
+    }
+    if let Some(found) = regout0_mismatch() {
+        defmt::warn!(
+            "UICR.REGOUT0 already holds output {=u8}, not this board's, and only a UICR erase changes it",
+            found
+        );
+    }
+    #[cfg(feature = "panic-stash")]
+    let panic = crate::retained::take_panic();
+    #[cfg(not(feature = "panic-stash"))]
+    let panic: Option<&'static str> = None;
+    if let Some(panic) = panic {
+        defmt::warn!("previous panic: {=str}", panic);
+    }
+    crate::clock::restore_and_log(cfg.build_epoch);
+    // 0xB1 indicates that the bootloader requested DFU mode
+    defmt::info!(
+        "gpregret=0x{=u32:02x}",
+        embassy_nrf::pac::POWER.gpregret().read().0 & 0xFF
+    );
+    panic
 }

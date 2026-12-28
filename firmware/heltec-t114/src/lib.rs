@@ -64,20 +64,9 @@ pub fn reboot_into_dfu() -> ! {
 /// Bring the board up and run the sensor node with the build's additions and the add-ons of `A`.
 /// `sources` spawns the tasks that publish readings, and runs after every other task is spawned.
 pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOnce(Spawner, board::Spare)) {
-    let stack = nrf52_common::boot::stack();
-    let config = nrf52_common::boot::before_hal(&BOARD, stack);
-    init_heap();
-    let p = embassy_nrf::init(config);
-    // The 32 MHz crystal USBD needs, and the DC/DC converter.
-    // A failed crystal disables the console, and boot continues without it.
-    let _ = nrf52_common::boot::after_hal(&BOARD, stack);
-    // Route key operations onto the CC310 before the engine's first ECDH.
-    // With the offload compiled out, the software implementations handle them.
-    #[cfg(feature = "hwcrypto")]
-    firmware_common::hwcrypto::install();
-
+    let started = nrf52_common::boot::start(&BOARD, None, &[], init_heap);
     // Drives the accessory lines and the divider's gate, which the System OFF of a blocked boot latches
-    let b = board::split(p);
+    let b = board::split(started.peripherals);
     let mut cell = b.power.cell(Irqs);
 
     // Cleared ahead of the boot lock's System OFF, so its wake bit cannot outlive the sleep and read as a wake on a
@@ -100,6 +89,7 @@ pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: im
             irqs: Irqs,
             rng: b.rng,
             nvmc: b.nvmc,
+            hfxo: started.hfxo,
             store: node_config::LAYOUT,
             cfg: node_config::sensor_config(),
             spi,

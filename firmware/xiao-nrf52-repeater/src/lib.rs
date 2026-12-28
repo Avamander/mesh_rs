@@ -85,19 +85,8 @@ async fn run_as<X: Extension, A: AddonSet>(
 ) {
     nrf52_common::xiao_cell::drive_divider_low_early();
 
-    let stack = nrf52_common::boot::stack();
-    let config = nrf52_common::boot::before_hal(&BOARD, stack);
-    init_heap();
-    let p = embassy_nrf::init(config);
-    // The 32 MHz crystal USBD needs, and the DC/DC converter.
-    // A failed crystal disables the console, which this board can do without.
-    let _ = nrf52_common::boot::after_hal(&BOARD, stack);
-    // Route key operations onto the CC310 before the engine's first ECDH.
-    // With the offload compiled out, the software implementations handle them.
-    #[cfg(feature = "hwcrypto")]
-    firmware_common::hwcrypto::install();
-
-    let b = board::split(p);
+    let started = nrf52_common::boot::start(&BOARD, None, &[], init_heap);
+    let b = board::split(started.peripherals);
     let cell = b.power.cell(Irqs);
     let (spi, pins) = b.radio.sx1262(Irqs);
 
@@ -109,6 +98,7 @@ async fn run_as<X: Extension, A: AddonSet>(
             irqs: Irqs,
             rng: b.rng,
             nvmc: b.nvmc,
+            hfxo: started.hfxo,
             store: b.nor.flash(),
             cfg,
             identity_offset: node_config::FLASH_OFFSET,

@@ -11,3 +11,10 @@ pub mod power;
 pub mod power_off;
 pub mod random;
 pub mod usb_data;
+
+/// Register the CC310 backend in a build with `hwcrypto`, called once at boot before the first key operation.
+/// A build without it runs the software implementations.
+pub fn install_hwcrypto() {
+    #[cfg(feature = "hwcrypto")]
+    hwcrypto::install();
+}
