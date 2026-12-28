@@ -466,6 +466,8 @@ where
     }
 
     async fn set_sleep(&mut self, warm_start_if_possible: bool, delay: &mut impl DelayNs) -> Result<(), RadioError> {
+        // SetSleep is permitted only in standby (DS 13.1.1), and STDBY_RC needs no TCXO supply
+        self.write_standby(StandbyMode::RC).await?;
         self.intf.iv.disable_rf_switch().await?;
         // A cold sleep loses the TCXO configuration
         self.configured &= warm_start_if_possible;
