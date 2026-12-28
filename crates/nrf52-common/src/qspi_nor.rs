@@ -150,6 +150,7 @@ pub struct Flash {
 impl Flash {
     /// Take the peripheral and the pins. Nothing reaches the part until [`session`](Flash::session)
     #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "each QSPI signal has its own pin type")]
     pub fn new(
         chip: Chip,
         qspi: Peri<'static, peripherals::QSPI>,

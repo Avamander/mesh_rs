@@ -104,6 +104,10 @@ pub fn build_for<H: firmware_common::radio::RadioHooks + 'static>(
     alloc::boxed::Box::into_pin(fut)
 }
 
+#[allow(
+    clippy::extra_unused_type_parameters,
+    reason = "`H` makes the crate that instantiates the radio loop emit this function"
+)]
 async fn bring_up<H>(
     spi: SpiDev,
     pins: Pins,

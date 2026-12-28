@@ -341,7 +341,7 @@ pub fn offer(frame: &[u8], channel: u8, rssi: i8) {
         return;
     };
     if let Some(rule) = &advert.tz {
-        TABLE.lock(|table| table.borrow_mut().zone = Some((advert.bssid, rule.clone())));
+        TABLE.lock(|table| table.borrow_mut().zone = Some((advert.bssid, *rule)));
     }
     // An access point that started before its own clock was set advertises a time before this build
     let secs = advert.utc_us / 1_000_000;
@@ -405,7 +405,7 @@ pub fn claim_accepted() -> bool {
             table.accepted.take(),
             table.disagreed.take(),
             table.out_of_range.take(),
-            table.zone.clone(),
+            table.zone,
         )
     });
     if !allowed() {
@@ -430,7 +430,7 @@ pub fn claim_accepted() -> bool {
     if set {
         defmt::info!("wifitime: clock set from {} ch {=u8}", Mac(heard.bssid), heard.channel);
         let zone = zone.filter(|(bssid, _)| *bssid == heard.bssid).map(|(_, rule)| rule);
-        if let Some(rule) = heard.tz.clone().or(zone) {
+        if let Some(rule) = heard.tz.or(zone) {
             crate::tz::offer_from_beacon(rule, &heard.ssid);
         }
         ambient::end_turn(Method::Wifi, true);

@@ -5,6 +5,11 @@
 //! Each board supplies the radio pins and a [`sx1262::Module`] describing its front-end configuration, including the
 //! TCXO, regulator, and RX boost.
 
+#![allow(
+    clippy::too_many_arguments,
+    reason = "`radio_task` takes each channel end and reader, and the task macro does not copy an item-level allow"
+)]
+
 use core::convert::Infallible;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -162,10 +167,6 @@ pub async fn build_on_shared_bus(
 }
 
 /// Radio task: receive in bounded windows and transmit queued frames
-#[allow(
-    clippy::too_many_arguments,
-    reason = "an embassy task takes each channel end and reader the radio loop owns"
-)]
 #[embassy_executor::task]
 pub async fn radio_task(
     sched: Sched,

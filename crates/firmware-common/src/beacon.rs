@@ -197,7 +197,7 @@ pub fn parse(frame: &[u8]) -> Result<Beacon, Reject> {
         return Err(Reject::TimeCrc);
     }
     let gps = u32::from_le_bytes([frame[2], frame[3], frame[4], frame[5]]);
-    if gps % PERIOD_S != 0 {
+    if !gps.is_multiple_of(PERIOD_S) {
         return Err(Reject::Period);
     }
     let mut info = [0u8; 6];

@@ -473,11 +473,14 @@ pub enum Progress {
     Done(Result<(), Reason>),
 }
 
+/// Function called with each [`Progress`] report
+type ProgressCallback = fn(Progress);
+
 /// Progress callback of the companion file transfer
-static PROGRESS: Mutex<CriticalSectionRawMutex, Cell<Option<fn(Progress)>>> = Mutex::new(Cell::new(None));
+static PROGRESS: Mutex<CriticalSectionRawMutex, Cell<Option<ProgressCallback>>> = Mutex::new(Cell::new(None));
 
 /// Install the progress callback of the companion file transfer, called from the service task
-pub fn on_progress(progress: fn(Progress)) {
+pub fn on_progress(progress: ProgressCallback) {
     PROGRESS.lock(|slot| slot.set(Some(progress)));
 }
 

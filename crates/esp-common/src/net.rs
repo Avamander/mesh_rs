@@ -348,11 +348,11 @@ pub async fn sync_once(stack: Stack<'static>, host: &'static str) -> bool {
         defmt::warn!("sntp: {} did not answer", Ipv4(*address));
     }
     // Fall back to the NTP pool hostname if no DHCP-provided server answered
-    if answer.is_none() {
-        if let Some(server) = resolve(stack, host).await {
-            queried = true;
-            answer = sntp_query(stack, server).await.map(|phase| (None, phase));
-        }
+    if answer.is_none()
+        && let Some(server) = resolve(stack, host).await
+    {
+        queried = true;
+        answer = sntp_query(stack, server).await.map(|phase| (None, phase));
     }
     // No upstream server answered and the pool did not resolve, so query the gateway.
     // A home router often serves time on a LAN with no route to the internet.
@@ -392,7 +392,11 @@ pub async fn sync_once(stack: Stack<'static>, host: &'static str) -> bool {
         defmt::info!("sntp: network time minus clock was {=i64} ms", offset_ms);
     }
     if let Some(rate) = wall_clock::rate_estimate() {
-        defmt::info!("sntp: uptime rate {=i32} ppb, uncertainty {=u32} ppb", rate.rate_ppb, rate.sigma_ppb);
+        defmt::info!(
+            "sntp: uptime rate {=i32} ppb, uncertainty {=u32} ppb",
+            rate.rate_ppb,
+            rate.sigma_ppb
+        );
     }
     sntp::fetched(correction.into(), server);
     true
