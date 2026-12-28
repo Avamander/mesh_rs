@@ -123,7 +123,7 @@ pub struct RfSwitchTable {
     pub standby: u8,
     pub rx: u8,
     pub tx: u8,
-    /// The +22 dBm path, selected whenever the requested power needs the high-power PA
+    /// High-power PA path, selected whenever the high-power PA is active
     pub tx_hp: u8,
     /// The RFIO_HF path, driven whenever the carrier puts the chip on the high-frequency PA.
     /// A board with no 2.4 GHz front end leaves it at 0.
@@ -169,6 +169,16 @@ impl Tcxo {
     }
 }
 
+/// Sub-GHz PA selection of a board
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SubGhzPa {
+    /// The low-power PA up to +14 dBm and the high-power PA above, for a board with both outputs connected
+    #[default]
+    ByPower,
+    /// The high-power PA at every power, for a board or module without a connected `RFO_LP_LF` output
+    HighPower,
+}
+
 /// Board-specific hardware configuration.
 /// A reset clears these settings, and lora-phy resets before every cold start, so [`RadioKind::init_lora`] programs
 /// them during initialization.
@@ -178,6 +188,8 @@ pub struct Config {
     pub rf_switch: Option<ops::RfSwitchConfig>,
     /// The TCXO on VTCXO, if the board has one. `None` runs the chip on a plain crystal
     pub tcxo: Option<Tcxo>,
+    /// PA used in the sub-GHz band
+    pub sub_ghz_pa: SubGhzPa,
     /// 32 kHz source.
     /// `Rc` needs no part, the others need one wired to the chip, and selecting a crystal that is not fitted fails the
     /// configure.
@@ -189,6 +201,7 @@ impl Default for Config {
         Config {
             rf_switch: None,
             tcxo: None,
+            sub_ghz_pa: SubGhzPa::ByPower,
             lf_clock: ops::LfClkSel::Rc,
         }
     }
@@ -252,10 +265,11 @@ const HF_LORA_MIN_HZ: u32 = 2_000_000_000;
 /// RFIO_HF's PA is used above the sub-GHz band and is capped at +13 dBm.
 /// In the sub-GHz band, the low-power PA supports up to +14 dBm on the internal regulator, and the high-power PA is
 /// used above +14 dBm on VBAT.
+/// [`SubGhzPa::HighPower`] selects the high-power PA for the full sub-GHz power range (-9 to +22 dBm).
 /// Duty cycle and PA size use Semtech's recommended values.
-fn pa_setup(output_power: i32, frequency_in_hz: u32) -> (ops::PaConfig, i8) {
+fn pa_setup(output_power: i32, frequency_in_hz: u32, sub_ghz_pa: SubGhzPa) -> (ops::PaConfig, i8) {
     const LOW_POWER_MAX_DBM: i32 = 14;
-    let clamp = |lo: i32, hi: i32| output_power.clamp(lo, hi) as i8;
+    let clamp = |lo: i32, hi: i32| output_power.max(lo).min(hi) as i8;
     if frequency_in_hz > SUB_GHZ_MAX_HZ {
         (
             ops::PaConfig::default()
@@ -266,7 +280,7 @@ fn pa_setup(output_power: i32, frequency_in_hz: u32) -> (ops::PaConfig, i8) {
                 .with_hp_sel(0x00),
             clamp(-18, 13),
         )
-    } else if output_power > LOW_POWER_MAX_DBM {
+    } else if output_power > LOW_POWER_MAX_DBM || sub_ghz_pa == SubGhzPa::HighPower {
         (
             ops::PaConfig::default()
                 .with_hf(false)
@@ -303,6 +317,47 @@ fn width_fits_band(bandwidth: Bandwidth, frequency_in_hz: u32) -> bool {
 /// RFI_N/P_LF mixer, and the command's 4 MHz-per-step band index wraps long before 2.4 GHz.
 fn image_calibration_band(frequency_in_hz: u32) -> Option<ops::Band> {
     (frequency_in_hz <= SUB_GHZ_MAX_HZ).then_some(ops::Band::Other(frequency_in_hz..frequency_in_hz))
+}
+
+/// Radio event for the interrupt flags `irq` in `radio_mode`
+fn irq_state(
+    irq: ops::Interrupt,
+    radio_mode: RadioMode,
+    cad_activity_detected: Option<&mut bool>,
+) -> Result<Option<IrqState>, RadioError> {
+    match radio_mode {
+        RadioMode::Transmit => {
+            if irq.tx_done() {
+                return Ok(Some(IrqState::Done));
+            }
+            if irq.timeout() {
+                return Err(RadioError::TransmitTimeout);
+            }
+        }
+        RadioMode::Receive(_) => {
+            // A CRC failure is not a frame, so it is dropped before RxDone can deliver it
+            if irq.crc_err() {
+                return Err(RadioError::CrcMismatch);
+            }
+            if irq.rx_done() {
+                return Ok(Some(IrqState::Done));
+            }
+            if irq.timeout() {
+                return Err(RadioError::ReceiveTimeout);
+            }
+            if irq.preamble_detected() || irq.sync_word_header_valid() {
+                return Ok(Some(IrqState::PreambleReceived));
+            }
+        }
+        RadioMode::ChannelActivityDetection if irq.cad_done() => {
+            if let Some(detected) = cad_activity_detected {
+                *detected = irq.cad_detected();
+            }
+            return Ok(Some(IrqState::Done));
+        }
+        _ => {}
+    }
+    Ok(None)
 }
 
 impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S, B, I> {
@@ -379,8 +434,8 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
         })
     }
 
-    async fn reset(&mut self, _delay: &mut impl lora_phy::DelayNs) -> Result<(), RadioError> {
-        self.dev.reboot(false).await?;
+    async fn reset(&mut self, delay: &mut impl lora_phy::DelayNs) -> Result<(), RadioError> {
+        self.dev.reboot(delay, false).await?;
         Ok(())
     }
 
@@ -397,6 +452,10 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
     }
 
     async fn set_standby(&mut self) -> Result<(), RadioError> {
+        // End the sleep window of a receive duty cycle, where BUSY is high
+        if self.dev.busy()? {
+            self.dev.wake().await?;
+        }
         // RC standby, not XOSC: XOSC demands the 32 MHz TCXO the cold start has not yet configured
         self.dev.standby(false).await?;
         Ok(())
@@ -439,7 +498,7 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
         // Since lora-phy programs power before channel, the carrier comes from the modulation params when given, or the
         // last one programmed otherwise.
         let frequency_in_hz = mdltn_params.map_or(self.carrier_hz, |m| m.frequency_in_hz);
-        let (pa, tx_power) = pa_setup(output_power, frequency_in_hz);
+        let (pa, tx_power) = pa_setup(output_power, frequency_in_hz, self.config.sub_ghz_pa);
         // Select the PA before setting TX parameters, since the chip resets to the low-power PA
         self.dev.set_pa_config(pa).await?;
         self.dev
@@ -618,39 +677,7 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
         cad_activity_detected: Option<&mut bool>,
     ) -> Result<Option<IrqState>, RadioError> {
         let (_status, irq) = self.dev.status().await?;
-        match radio_mode {
-            RadioMode::Transmit => {
-                if irq.tx_done() {
-                    return Ok(Some(IrqState::Done));
-                }
-                if irq.timeout() {
-                    return Err(RadioError::TransmitTimeout);
-                }
-            }
-            RadioMode::Receive(_) => {
-                // A CRC failure is not a frame, so it is dropped before RxDone can deliver it
-                if irq.crc_err() {
-                    return Err(RadioError::CrcMismatch);
-                }
-                if irq.rx_done() {
-                    return Ok(Some(IrqState::Done));
-                }
-                if irq.timeout() {
-                    return Err(RadioError::ReceiveTimeout);
-                }
-                if irq.preamble_detected() || irq.sync_word_header_valid() {
-                    return Ok(Some(IrqState::PreambleReceived));
-                }
-            }
-            RadioMode::ChannelActivityDetection if irq.cad_done() => {
-                if let Some(detected) = cad_activity_detected {
-                    *detected = irq.cad_detected();
-                }
-                return Ok(Some(IrqState::Done));
-            }
-            _ => {}
-        }
-        Ok(None)
+        irq_state(irq, radio_mode, cad_activity_detected)
     }
 
     async fn clear_irq_status(&mut self) -> Result<(), RadioError> {
@@ -664,11 +691,12 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
         cad_activity_detected: Option<&mut bool>,
         clear_interrupts: bool,
     ) -> Result<Option<IrqState>, RadioError> {
-        let irq_state = self.get_irq_state(radio_mode, cad_activity_detected).await;
-        if clear_interrupts {
-            self.clear_irq_status().await?;
+        let (_status, irq) = self.dev.status().await?;
+        // Clear only the flags that were read, so an interrupt raised after the read is not cleared
+        if clear_interrupts && irq.raw_value() != 0 {
+            self.dev.clear_irq(irq).await?;
         }
-        irq_state
+        irq_state(irq, radio_mode, cad_activity_detected)
     }
 
     async fn get_rssi(&mut self) -> Result<i16, RadioError> {
@@ -793,29 +821,35 @@ mod tests {
     fn pa_setup_powers() {
         const SUB_GHZ: u32 = 869_525_000;
         const ISM_2G4: u32 = 2_482_500_000;
+        const BY_POWER: SubGhzPa = SubGhzPa::ByPower;
+        const HIGH_POWER: SubGhzPa = SubGhzPa::HighPower;
         let cases = [
-            (22, SUB_GHZ, [0x01, 0x01, 0x04, 0x07], 22),
-            (15, SUB_GHZ, [0x01, 0x01, 0x04, 0x07], 15),
-            (30, SUB_GHZ, [0x01, 0x01, 0x04, 0x07], 22),
-            (14, SUB_GHZ, [0x00, 0x00, 0x04, 0x00], 14),
-            (-9, SUB_GHZ, [0x00, 0x00, 0x04, 0x00], -9),
-            (-40, SUB_GHZ, [0x00, 0x00, 0x04, 0x00], -17),
-            (13, ISM_2G4, [0x02, 0x00, 0x00, 0x00], 13),
-            (22, ISM_2G4, [0x02, 0x00, 0x00, 0x00], 13),
-            (-18, ISM_2G4, [0x02, 0x00, 0x00, 0x00], -18),
-            (-40, ISM_2G4, [0x02, 0x00, 0x00, 0x00], -18),
+            (22, SUB_GHZ, BY_POWER, [0x01, 0x01, 0x04, 0x07], 22),
+            (15, SUB_GHZ, BY_POWER, [0x01, 0x01, 0x04, 0x07], 15),
+            (30, SUB_GHZ, BY_POWER, [0x01, 0x01, 0x04, 0x07], 22),
+            (14, SUB_GHZ, BY_POWER, [0x00, 0x00, 0x04, 0x00], 14),
+            (-9, SUB_GHZ, BY_POWER, [0x00, 0x00, 0x04, 0x00], -9),
+            (-40, SUB_GHZ, BY_POWER, [0x00, 0x00, 0x04, 0x00], -17),
+            (22, SUB_GHZ, HIGH_POWER, [0x01, 0x01, 0x04, 0x07], 22),
+            (14, SUB_GHZ, HIGH_POWER, [0x01, 0x01, 0x04, 0x07], 14),
+            (-9, SUB_GHZ, HIGH_POWER, [0x01, 0x01, 0x04, 0x07], -9),
+            (-40, SUB_GHZ, HIGH_POWER, [0x01, 0x01, 0x04, 0x07], -9),
+            (13, ISM_2G4, HIGH_POWER, [0x02, 0x00, 0x00, 0x00], 13),
+            (22, ISM_2G4, BY_POWER, [0x02, 0x00, 0x00, 0x00], 13),
+            (-18, ISM_2G4, BY_POWER, [0x02, 0x00, 0x00, 0x00], -18),
+            (-40, ISM_2G4, BY_POWER, [0x02, 0x00, 0x00, 0x00], -18),
         ];
-        for (power, frequency, want_bytes, want_power) in cases {
-            let (pa, tx_power) = pa_setup(power, frequency);
+        for (power, frequency, sub_ghz_pa, want_bytes, want_power) in cases {
+            let (pa, tx_power) = pa_setup(power, frequency, sub_ghz_pa);
             assert_eq!(
                 pa.raw_value().to_be_bytes(),
                 want_bytes,
-                "{power} dBm at {frequency} Hz"
+                "{power} dBm at {frequency} Hz, {sub_ghz_pa:?}"
             );
-            assert_eq!(tx_power, want_power, "{power} dBm at {frequency} Hz");
+            assert_eq!(tx_power, want_power, "{power} dBm at {frequency} Hz, {sub_ghz_pa:?}");
             assert!(
                 pa.validate(tx_power, frequency).is_ok(),
-                "{power} dBm at {frequency} Hz"
+                "{power} dBm at {frequency} Hz, {sub_ghz_pa:?}"
             );
         }
     }

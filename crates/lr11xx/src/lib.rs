@@ -24,6 +24,6 @@ pub mod update;
 mod radio;
 
 mod lora;
-pub use lora::{Config, Lr11xxRadio, RfSwitchTable, Tcxo};
+pub use lora::{Config, Lr11xxRadio, RfSwitchTable, SubGhzPa, Tcxo};
 
 pub mod cad;

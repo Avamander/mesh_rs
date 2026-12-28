@@ -67,13 +67,12 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
         Ok(())
     }
 
-    /// Runs the SPI frame without polling BUSY, for SetSleep which holds BUSY high during all of
-    /// sleep so the usual trailing wait would never complete.
+    /// Runs the SPI frame without waiting for BUSY after it, for SetSleep, which holds BUSY high during all of sleep,
+    /// and for commands with a time limit on the wait.
+    /// The chip accepts a command only while BUSY is low (LR1121 UM 3), so the frame waits for that.
+    /// A sleeping chip never lowers BUSY on its own and needs [`Self::wake`].
     pub(crate) async fn transaction_no_wait(&mut self, operations: &mut [spi::Operation<'_, u8>]) -> Result<()> {
-        #[cfg(debug_assertions)]
-        if self.busy()? {
-            Err(embedded_hal::digital::ErrorKind::Other)?;
-        }
+        self.wait().await?;
         self.spi
             .transaction(operations)
             .await
@@ -81,19 +80,21 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
         Ok(())
     }
 
-    /// Wakes the chip from sleep.
-    /// The NSS edge of this GetStatus frame ends the sleep that held BUSY high,
-    /// so the BUSY-low precondition the other frames assert cannot hold here and is skipped,
-    /// then BUSY is polled for the wake to settle.
-    /// The status read is discarded.
+    /// Wakes the chip from sleep and waits for BUSY to go low
     pub(crate) async fn wake(&mut self) -> Result<()> {
+        self.wake_no_wait().await?;
+        self.wait().await
+    }
+
+    /// Sends a GetStatus frame without a wait for BUSY, whose NSS edge ends the sleep that holds BUSY high.
+    /// The status read is discarded.
+    pub(crate) async fn wake_no_wait(&mut self) -> Result<()> {
         let mut stat = [0; 2];
         let op = Opcode::GetStatus.raw_value().to_be_bytes();
         self.spi
             .transaction(&mut [spi::Operation::Transfer(&mut stat, &op)])
             .await
-            .map_err(|e| Error::Spi(e.kind()))?;
-        self.wait().await
+            .map_err(|e| Error::Spi(e.kind()))
     }
 
     pub(crate) async fn cmd(&mut self, op: Opcode) -> Result<Status> {

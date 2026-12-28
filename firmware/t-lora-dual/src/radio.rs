@@ -10,18 +10,18 @@
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDevice as SharedBusDevice;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
+use esp_hal::Async;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::peripherals::{
     GPIO13, GPIO21, GPIO25, GPIO26, GPIO27, GPIO32, GPIO33, GPIO34, GPIO36, GPIO37, GPIO39, SPI2,
 };
-use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
+use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::Rate;
-use esp_hal::Async;
-use firmware_common::lr11xx::{self as shared, Module};
 use firmware_common::BoardConfig;
+use firmware_common::lr11xx::{self as shared, Module};
 use lora_phy::mod_params::RadioError;
-use lr11xx::{ops, RfSwitchTable};
+use lr11xx::{RfSwitchTable, SubGhzPa, ops};
 use mesh_core::RadioConfig;
 use static_cell::StaticCell;
 
@@ -92,6 +92,7 @@ fn module(band: Band) -> Module {
     Module {
         rf_switch,
         tcxo: ops::TcxoTune::V3p3,
+        sub_ghz_pa: SubGhzPa::ByPower,
     }
 }
 
@@ -181,7 +182,18 @@ pub async fn build_radio(
         Band::SubGhz => (SUB_GHZ_RESET.init(reset), SUB_GHZ_SPI.init(Mutex::new(spi))),
         Band::Band24 => (BAND24_RESET.init(reset), BAND24_SPI.init(Mutex::new(spi))),
     };
-    shared::build(spi, reset, busy, irq, module(band), preset, cfg, jitter_seed, heap_stats).await
+    shared::build(
+        spi,
+        reset,
+        busy,
+        irq,
+        module(band),
+        preset,
+        cfg,
+        jitter_seed,
+        heap_stats,
+    )
+    .await
 }
 
 /// Heap probe for the diag heartbeat, as (used, total) bytes

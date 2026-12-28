@@ -1,14 +1,14 @@
 //! Battery sampling through the calibrated internal ADC, an external ADC or a BQ27220 fuel gauge.
 //!
 //! Boards configure ADC pins because esp-hal's calibration setup requires a private trait.
-//! A board with an external ADC implements [`CellSampler`].
+//! A board with an external ADC or a power management IC implements [`CellSampler`].
 //! This module handles sampling intervals, divider scaling, filtering, and publication.
 
 use bq27220::Bq27220;
 use embassy_time::{Duration, Timer};
 use esp_hal::Blocking;
 use esp_hal::analog::adc::{Adc, AdcCalCurve, AdcChannel, AdcPin, Attenuation};
-use firmware_common::battery::{Gauge, Reading};
+use firmware_common::battery::{Gauge, GaugeCheck, Reading};
 use firmware_common::charger::{ChargeState, Charger};
 use firmware_common::power::{Beat, Cadence, PowerSource, hold_awake, note_power_source};
 use mesh_core::battery::Curve;
@@ -56,11 +56,22 @@ impl Gate for NoGate {
     async fn close(&mut self) {}
 }
 
-/// Source of cell voltage samples
+/// Source of cell voltage samples, with an optional fuel gauge
 #[allow(async_fn_in_trait, reason = "one implementor per board, never boxed")]
 pub trait CellSampler {
     /// Take one sample and return `(pin_mv, cell_mv)`, or `None` if it failed
     async fn sample(&mut self) -> Option<(i32, i32)>;
+
+    /// Whether [`CellSampler::charge_percent`] reads a fuel gauge, which [`run_sampler`] compares with the voltage
+    const HAS_GAUGE: bool = false;
+
+    /// Charge percentage of the fuel gauge, or `None` without a reading
+    async fn charge_percent(&mut self) -> Option<u8> {
+        None
+    }
+
+    /// Restart the estimate of the fuel gauge
+    async fn reset_gauge(&mut self) {}
 }
 
 /// Internal ADC input on a battery divider that `gate` connects for each sample
@@ -190,10 +201,12 @@ pub async fn run_gauge(gauge_i2c: I2cDev, charger_i2c: I2cDev, publish: fn(u16, 
 }
 
 /// Continuously sample the cell with `sampler`, and publish the filtered voltage and the charge.
+/// The charge is the voltage estimate, or the percentage of a fuel gauge that passes [`GaugeCheck`].
 /// `curve` defines the cell chemistry and usable voltage range.
 /// `publish` receives `(millivolts, percent)`.
 pub async fn run_sampler<S: CellSampler>(mut sampler: S, curve: Curve, publish: fn(u16, u8)) {
     let mut gauge = Gauge::new(curve);
+    let mut check = GaugeCheck::default();
     let mut last: Option<Reading> = None;
     let mut misses: u8 = 0;
     let mut beat = Beat::new(CADENCE);
@@ -205,11 +218,27 @@ pub async fn run_sampler<S: CellSampler>(mut sampler: S, curve: Curve, publish: 
             firmware_common::battery::note_probe(pin_mv, cell_mv);
             let source = firmware_common::power::power_source();
             last = gauge.update(cell_mv, source, firmware_common::engine::tx_airtime_us());
+            if S::HAS_GAUGE {
+                if let Some(reading) = last.as_mut() {
+                    let charge = sampler.charge_percent().await;
+                    let resting = gauge.resting_percent();
+                    defmt::info!("battery: gauge {}, voltage {} (percent)", charge, reading.percent);
+                    let selection = check.update(reading.percent, resting, charge, source);
+                    reading.percent = selection.percent;
+                    if selection.reset {
+                        defmt::warn!("battery: fuel gauge differs from the cell voltage, resetting the gauge");
+                        sampler.reset_gauge().await;
+                    }
+                } else {
+                    check.clear();
+                }
+            }
             firmware_common::battery::note_level(last.map(|r| r.percent));
         } else {
             misses = misses.saturating_add(1);
             if misses >= WITHDRAW_AFTER && last.take().is_some() {
                 firmware_common::battery::note_level(None);
+                check.clear();
             }
         }
         match last {

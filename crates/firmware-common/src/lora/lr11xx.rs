@@ -1,13 +1,13 @@
 //! Shared LR11xx bring-up for supported boards.
 //!
-//! A board supplies its SPI device, reset and wait lines, and a [`Module`] with the antenna-switch truth table and
-//! the TCXO supply voltage.
+//! A board supplies its SPI device, reset and wait lines, and a [`Module`] with the antenna-switch truth table, the
+//! TCXO supply voltage, and the sub-GHz PA selection.
 //! The switch table and TCXO settings populate `lr11xx::Config`, which the driver reprograms on every cold start
 //! because a chip reset clears them.
 //! The carrier-sense reader reads RSSI through the driver, because a `GetRssiInst` reply is valid only after BUSY goes
 //! low.
 
-use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, Tcxo, ops};
+use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, SubGhzPa, Tcxo, ops};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Delay;
@@ -35,8 +35,10 @@ pub type Rssi = DriverRssi;
 pub struct Module {
     /// Antenna-switch truth table driven by the chip's DIO5 to DIO8
     pub rf_switch: RfSwitchTable,
-    /// TCXO supply voltage on DIO3
+    /// TCXO supply voltage on VTCXO
     pub tcxo: ops::TcxoTune,
+    /// PA used in the sub-GHz band
+    pub sub_ghz_pa: SubGhzPa,
 }
 
 impl Module {
@@ -48,6 +50,7 @@ impl Module {
                 tune: self.tcxo,
                 startup_steps: Tcxo::steps_from_us(wake_us),
             }),
+            sub_ghz_pa: self.sub_ghz_pa,
             // No supported board feeds a 32 kHz part to the chip, and the sleeps are untimed
             lf_clock: ops::LfClkSel::Rc,
         }

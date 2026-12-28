@@ -44,11 +44,26 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
         Ok(version.fw())
     }
 
-    /// Reboots a chip running a transceiver image into the bootloader and returns the bootloader version
-    pub async fn enter_bootloader<D: DelayNs>(&mut self, delay: &mut D) -> Result<u16> {
-        self.write_no_wait(Opcode::Reboot, &[3]).await?;
+    /// Reboots a chip running a transceiver image, into the bootloader if `stay_in_bootloader` is set.
+    /// A chip with BUSY high may be asleep, so it is woken first.
+    pub async fn reboot<D: DelayNs>(&mut self, delay: &mut D, stay_in_bootloader: bool) -> Result<()> {
+        if self.busy()? {
+            self.wake_no_wait().await?;
+            delay.delay_ms(1).await;
+            self.wait_limited(delay, BOOT_LIMIT_MS).await?;
+        }
+        // The status describes the command before the reboot, so an error in it does not skip the wait
+        let status = self
+            .write_no_wait(Opcode::Reboot, &[if stay_in_bootloader { 3 } else { 0 }])
+            .await;
         delay.delay_ms(1).await;
         self.wait_limited(delay, BOOT_LIMIT_MS).await?;
+        status.map(|_| ())
+    }
+
+    /// Reboots a chip running a transceiver image into the bootloader and returns the bootloader version
+    pub async fn enter_bootloader<D: DelayNs>(&mut self, delay: &mut D) -> Result<u16> {
+        self.reboot(delay, true).await?;
         self.bootloader_version().await
     }
 

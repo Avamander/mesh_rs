@@ -30,6 +30,8 @@ pub const TELEM_PERM_ENVIRONMENT: u8 = 0x04;
 pub const LPP_VOLTAGE: u8 = 0x74;
 /// CayenneLPP temperature: big-endian int16, 0.1 °C
 pub const LPP_TEMPERATURE: u8 = 0x67;
+/// CayenneLPP relative humidity: uint8, 0.5 %
+pub const LPP_RELATIVE_HUMIDITY: u8 = 0x68;
 /// CayenneLPP barometric pressure: big-endian uint16, 0.1 hPa
 pub const LPP_BAROMETER: u8 = 0x73;
 /// CayenneLPP accelerometer: 3x big-endian int16, 0.001 g per axis

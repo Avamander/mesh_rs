@@ -14,8 +14,9 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
     /// Returns the stat1 and stat2 status flags and the interrupt flags, then clears stat2 ResetStatus
     pub async fn status(&mut self) -> Result<(Status, ops::Interrupt)> {
         let mut ret = [0; 6];
-        let op = Opcode::GetStatus.raw_value().to_be_bytes();
-        self.transaction(&mut [spi::Operation::Transfer(&mut ret, &op)]).await?;
+        let [high, low] = Opcode::GetStatus.raw_value().to_be_bytes();
+        self.transaction(&mut [spi::Operation::Transfer(&mut ret, &[high, low, 0, 0, 0, 0])])
+            .await?;
         let status = Status::new_with_raw_value(u16::from_be_bytes([ret[0], ret[1]]));
         let interrupt = u32::from_be_bytes(ret[2..].try_into().unwrap());
         Ok((status, ops::Interrupt::new_with_raw_value(interrupt)))
@@ -117,12 +118,6 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait> Lr11xx<S, B> {
     /// Configures the chip for a connected TCXO
     pub async fn set_tcxo_mode(&mut self, tcxo_mode: ops::TcxoMode) -> Result<Status> {
         self.write(Opcode::SetTcxoMode, &tcxo_mode.raw_value().to_be_bytes())
-            .await
-    }
-
-    /// triggers a restart of the LR1110 firmware
-    pub async fn reboot(&mut self, stay_in_bootloader: bool) -> Result<Status> {
-        self.write(Opcode::Reboot, &[if stay_in_bootloader { 3 } else { 0 }])
             .await
     }
 

@@ -7,7 +7,7 @@
 //! detected.
 
 pub use mesh_core::battery::{Chemistry, Curve};
-use mesh_core::power::PowerSource;
+use mesh_core::power::{PowerSource, SOC_FLOOR_BATTERY_PCT};
 
 /// Exponential moving average with 1/4 weight for the new sample, seeded by `mv` when empty
 #[must_use]
@@ -120,6 +120,87 @@ impl Gauge {
             mv: ema.clamp(0, i32::from(u16::MAX)) as u16,
             percent,
         })
+    }
+
+    /// Charge percentage at the estimated resting voltage, or `None` before the first sample without transmit load
+    #[must_use]
+    pub fn resting_percent(&self) -> Option<u8> {
+        self.est.map(|mv| self.curve.percent(mv))
+    }
+}
+
+/// Largest accepted difference between a fuel gauge and the resting-voltage estimate, in percentage points.
+/// Wrong readings reported for the AXP2101 differ by 35 points or more, and correct readings by up to 17.
+const GAUGE_TOLERANCE: u8 = 25;
+/// Consecutive failed comparisons before the fuel gauge is reset
+const GAUGE_RESET_AFTER: u8 = 10;
+
+/// Charge to publish, selected by [`GaugeCheck::update`]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Selection {
+    pub percent: u8,
+    /// True once per start, when the caller has to reset the fuel gauge
+    pub reset: bool,
+}
+
+/// Selection between the percentage of a fuel gauge without a validity flag and the voltage estimate of [`Gauge`].
+/// The two are compared only on battery power, because a charger raises the cell voltage.
+/// The last result applies while external power is connected.
+#[derive(Default)]
+pub struct GaugeCheck {
+    passed: bool,
+    failures: u8,
+    reset_done: bool,
+    published: Option<u8>,
+    /// True while the published value moves by one point per update.
+    /// False while it equals the voltage estimate, which [`Gauge`] already limits.
+    stepping: bool,
+    external: bool,
+}
+
+impl GaugeCheck {
+    /// Select the charge from `voltage`, the percentage reported by [`Gauge::update`], `resting`, its
+    /// [`Gauge::resting_percent`], and `gauge`, the percentage of the fuel gauge.
+    pub fn update(&mut self, voltage: u8, resting: Option<u8>, gauge: Option<u8>, source: PowerSource) -> Selection {
+        let resting = resting.filter(|_| source.on_battery());
+        if let Some(resting) = resting {
+            self.passed = gauge.is_some_and(|percent| percent.abs_diff(resting) <= GAUGE_TOLERANCE);
+            // An empty cell has no gauge reading either
+            let agrees = self.passed || (gauge.is_none() && resting <= GAUGE_TOLERANCE);
+            self.failures = if agrees { 0 } else { self.failures.saturating_add(1) };
+        }
+        let reset = self.failures >= GAUGE_RESET_AFTER && !self.reset_done;
+        self.reset_done |= reset;
+
+        let external = source.on_external_power();
+        // `Gauge` replaces its charging estimate when external power is removed
+        if self.external && !external && !self.stepping {
+            self.published = None;
+        }
+        self.external = external;
+
+        let gauge = gauge.filter(|_| self.passed);
+        let target = match gauge {
+            // The tolerance would otherwise hide an empty cell from the low-battery limits
+            Some(percent) if resting.is_some_and(|resting| resting < SOC_FLOOR_BATTERY_PCT) => percent.min(voltage),
+            Some(percent) => percent,
+            None => voltage,
+        };
+        let percent = match self.published {
+            Some(previous) if gauge.is_some() || self.stepping => step_toward(previous, target),
+            _ => target,
+        };
+        self.published = Some(percent);
+        self.stepping = gauge.is_some() || percent != target;
+        Selection { percent, reset }
+    }
+
+    /// Discard the comparison result and the published value after the cell was removed
+    pub fn clear(&mut self) {
+        *self = GaugeCheck {
+            reset_done: self.reset_done,
+            ..GaugeCheck::default()
+        };
     }
 }
 
@@ -437,6 +518,71 @@ mod tests {
         }
         let bottom = g.update(3200, PowerSource::Battery, 0).unwrap();
         assert_eq!(bottom.percent, 0);
+    }
+
+    /// Published charge over repeated updates, for readings reported for the AXP2101 and for changes of cell and source
+    #[test]
+    fn gauge_check_selection() {
+        use PowerSource::{Battery, Charging};
+        // (voltage estimate, gauge, source, updates, published charge after the last update)
+        type Step = (u8, Option<u8>, PowerSource, u8, u8);
+        let cases: [(&str, &[Step]); 9] = [
+            ("agreeing gauge", &[(83, Some(97), Battery, 1, 97)]),
+            (
+                "wrong first reading",
+                &[(84, Some(1), Battery, 1, 84), (84, Some(88), Battery, 4, 88)],
+            ),
+            ("difference of 35 points", &[(76, Some(41), Battery, 3, 76)]),
+            ("no reading on a full cell", &[(97, None, Battery, 1, 97)]),
+            (
+                "charging before the first comparison",
+                &[
+                    (96, Some(70), Charging, 5, 96),
+                    // The charging estimate is replaced at once
+                    (80, Some(70), Battery, 1, 70),
+                ],
+            ),
+            (
+                "charging after a passed comparison",
+                &[(60, Some(50), Battery, 1, 50), (90, Some(52), Charging, 5, 52)],
+            ),
+            (
+                "charging after a failed comparison",
+                &[(76, Some(41), Battery, 1, 76), (90, Some(42), Charging, 1, 90)],
+            ),
+            (
+                "gauge that stops following the cell",
+                &[(60, Some(50), Battery, 1, 50), (20, Some(50), Battery, 3, 47)],
+            ),
+            (
+                "empty cell within the tolerance",
+                &[(30, Some(28), Battery, 1, 28), (5, Some(28), Battery, 23, 5)],
+            ),
+        ];
+        for (name, steps) in cases {
+            let mut check = GaugeCheck::default();
+            for &(voltage, gauge, source, updates, want) in steps {
+                let mut last = None;
+                for _ in 0..updates {
+                    last = Some(check.update(voltage, Some(voltage), gauge, source).percent);
+                }
+                assert_eq!(last, Some(want), "{name}");
+            }
+        }
+
+        // One reset per start, even after a change of the cell, and none without a resting voltage
+        let mut check = GaugeCheck::default();
+        let mut resets = |updates: u8, resting: Option<u8>| {
+            let count = (0..updates)
+                .filter(|_| check.update(90, resting, Some(1), Battery).reset)
+                .count();
+            check.clear();
+            count
+        };
+        assert_eq!(resets(30, None), 0);
+        assert_eq!(resets(GAUGE_RESET_AFTER - 1, Some(90)), 0);
+        assert_eq!(resets(30, Some(90)), 1);
+        assert_eq!(resets(30, Some(90)), 0);
     }
 
     /// Calibration bounds, checked on the pure helpers so parallel tests do not modify the shared factor

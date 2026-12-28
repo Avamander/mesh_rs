@@ -921,7 +921,7 @@ pub struct LoRaPacketStatus {
     /// RSSI of the despread LoRa signal on the last packet, negated and halved, so dBm is
     /// -SignalRssiPkt/2.
     #[bits(0..=7, r)]
-    signal_rssi: i8,
+    signal_rssi: u8,
 }
 
 #[bitfield(u64)]
