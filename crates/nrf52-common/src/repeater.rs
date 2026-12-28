@@ -1,4 +1,4 @@
-//! Shared startup and task wiring for headless nRF52 repeaters and sensor nodes using an SX1262.
+//! Shared startup and task wiring for nRF52 repeaters and sensor nodes without a companion, using an SX1262.
 //! The role is the one in the board's [`BoardConfig`].
 //!
 //! The board crate initializes the HAL, claims its schematic-specific pins, and passes the required resources in
@@ -95,7 +95,7 @@ pub trait Extension {
         health: Snapshot,
     ) -> Result<SpawnToken<impl Sized>, SpawnError>;
 
-    /// The engine loop over this build's filter and engine hooks, with the add-ons of `engine`
+    /// The engine loop over this build's filter and hooks, with the add-ons of `engine` and the panel's commands
     fn engine_loop<A: AddonSet>(
         engine: Engine<WithAddons<A, Self::Filter>>,
         state: &'static RefCell<State>,
@@ -103,6 +103,7 @@ pub trait Extension {
         egress: firmware_common::EgressSender,
         tx_done: firmware_common::TxDoneReceiver,
         cfg: BoardConfig,
+        panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     ) -> impl Future<Output = ()> + 'static;
 
     /// The static task of [`Extension::engine_loop`] without add-ons
@@ -113,6 +114,7 @@ pub trait Extension {
         egress: firmware_common::EgressSender,
         tx_done: firmware_common::TxDoneReceiver,
         cfg: BoardConfig,
+        panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     ) -> Result<SpawnToken<impl Sized>, SpawnError>;
 }
 
@@ -148,8 +150,9 @@ impl Extension for () {
         egress: firmware_common::EgressSender,
         tx_done: firmware_common::TxDoneReceiver,
         cfg: BoardConfig,
+        panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     ) -> impl Future<Output = ()> + 'static {
-        firmware_common::addon::engine_loop(engine, state, ingress, egress, tx_done, cfg, None, NoHooks)
+        firmware_common::addon::engine_loop(engine, state, ingress, egress, tx_done, cfg, panel_cmds, NoHooks)
     }
 
     fn engine_task(
@@ -159,8 +162,9 @@ impl Extension for () {
         egress: firmware_common::EgressSender,
         tx_done: firmware_common::TxDoneReceiver,
         cfg: BoardConfig,
+        panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     ) -> Result<SpawnToken<impl Sized>, SpawnError> {
-        crate::tasks::repeater_engine_task(engine, state, ingress, egress, tx_done, cfg, None)
+        crate::tasks::repeater_engine_task(engine, state, ingress, egress, tx_done, cfg, panel_cmds)
     }
 }
 
@@ -169,6 +173,7 @@ struct EngineTask<E> {
     spawner: Spawner,
     state: &'static RefCell<State>,
     cfg: BoardConfig,
+    panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     build: PhantomData<E>,
 }
 
@@ -182,6 +187,7 @@ impl<E: Extension> EngineSpawner<E::Filter> for EngineTask<E> {
                 EGRESS.sender(),
                 TX_DONE.receiver(),
                 self.cfg,
+                self.panel_cmds,
             )
             .expect("spawn engine task"),
         );
@@ -200,6 +206,7 @@ impl<E: Extension> EngineSpawner<E::Filter> for EngineTask<E> {
                         EGRESS.sender(),
                         TX_DONE.receiver(),
                         self.cfg,
+                        self.panel_cmds,
                     )
                 })
                 .expect("spawn engine task"),
@@ -235,8 +242,22 @@ pub struct Repeater<I, X> {
     pub heap_stats: fn() -> (usize, usize),
     /// Switch the power loop uses to stop and wake the GNSS receiver, on boards that have one
     pub gnss: Option<firmware_common::power::GnssSwitch>,
-    /// Spawns the board-specific tasks after the shared tasks, given the sender for the power-off radio sleep request
+    /// Commands from the board's panel to the engine, such as the Identity page's advert
+    pub panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
+    /// Spawns the board-specific tasks after the shared tasks, or before the halt on a node without an identity
     pub extras: X,
+}
+
+/// Boot facts passed to [`Repeater::extras`]
+pub struct Booted {
+    /// Name used by the mesh advert and the panel
+    pub node_name: &'static str,
+    /// Board configuration with the stored settings applied
+    pub cfg: BoardConfig,
+    /// Node public key, or the identity fault that kept the radio and the engine from starting
+    pub public_key: Result<[u8; 32], firmware_common::identity::IdentityFault>,
+    /// Sender of the radio task's control messages, such as the power off's sleep request
+    pub radio_ctrl: firmware_common::RadioCtrlSender,
 }
 
 /// Bring the console up, then the identity, the store, the radio and the engine with the add-ons of `A`, and spawn the
@@ -244,7 +265,7 @@ pub struct Repeater<I, X> {
 /// Returns once every task is spawned.
 pub async fn run<E: Extension, A: AddonSet>(
     spawner: Spawner,
-    board: Repeater<impl ConsoleIrqs, impl FnOnce(Spawner, firmware_common::RadioCtrlSender)>,
+    board: Repeater<impl ConsoleIrqs, impl AsyncFnOnce(Spawner, Booted)>,
 ) {
     let Repeater {
         console,
@@ -265,6 +286,7 @@ pub async fn run<E: Extension, A: AddonSet>(
         led,
         heap_stats,
         gnss,
+        panel_cmds,
         extras,
     } = board;
 
@@ -299,28 +321,35 @@ pub async fn run<E: Extension, A: AddonSet>(
     // Mounting writes only to lay out a blank store, so a store that is absent or holds something else leaves the node
     // on its build defaults, and the mount line reports which case applied.
     let mut boot = store_owner::open_with::<AddonRecords<A, E::Records>>(&mut store).await;
+    // A stored name wins, and a first boot names the node after the chip's device ID
+    let name_suffix = firmware_common::identity::serial_suffix(&crate::hardware::device_id());
     let key = match node_id.into_key() {
         Ok(key) => key,
         Err(fault) => {
+            let (node_name, _) = firmware_common::boot::open_settings(&mut boot, &mut cfg, name_suffix);
             // A factory reset clears the store before the identity page, so its owner has to run
             spawner.spawn(
                 E::storage_task(store, core::mem::replace(&mut boot.stores, Err(())), boot.health)
                     .expect("spawn storage"),
             );
             drop(boot);
+            extras(
+                spawner,
+                Booted {
+                    node_name: Box::leak(node_name.into_boxed_str()),
+                    cfg,
+                    public_key: Err(fault),
+                    radio_ctrl: RADIO_CTRL.sender(),
+                },
+            )
+            .await;
             firmware_common::identity::halt(fault, report).await
         }
     };
     let jitter_seed = key.jitter_seed;
     let public_key = key.identity.public_key();
-    // A stored name wins, and a first boot names the node after the chip's device ID
-    let name_suffix = firmware_common::identity::serial_suffix(&crate::hardware::device_id());
-    let mut node = firmware_common::boot::open_node::<_, WithAddons<A, E::Filter>>(
-        &mut boot,
-        &mut cfg,
-        key.identity,
-        name_suffix,
-    );
+    let mut node =
+        firmware_common::boot::open_node::<_, WithAddons<A, E::Filter>>(&mut boot, &mut cfg, key.identity, name_suffix);
     let filter = node.engine.protocol_mut().filter_mut();
     E::restore(&mut boot.ext.inner, filter.inner_mut(), &node.node_name);
     boot.ext.restore(filter);
@@ -366,6 +395,7 @@ pub async fn run<E: Extension, A: AddonSet>(
             spawner,
             state: engine_state,
             cfg,
+            panel_cmds,
             build: PhantomData,
         },
     );
@@ -380,10 +410,19 @@ pub async fn run<E: Extension, A: AddonSet>(
     // and there is no charger line to refine it.
     spawner.spawn(crate::supply::task().expect("spawn supply"));
 
-    extras(spawner, RADIO_CTRL.sender());
+    extras(
+        spawner,
+        Booted {
+            node_name: Box::leak(node.node_name.into_boxed_str()),
+            cfg,
+            public_key: Ok(public_key),
+            radio_ctrl: RADIO_CTRL.sender(),
+        },
+    )
+    .await;
 }
 
-/// A headless board's boot facts over defmt
+/// Log a boot line over defmt
 fn report(line: &str) {
     defmt::info!("{=str}", line);
 }
@@ -410,7 +449,7 @@ struct RadioPeripherals {
 }
 
 /// Own the SX1262, receiving in bounded windows and transmitting between.
-/// A headless repeater runs no offset reader or diagnostics, so the carrier-sense reader alone gives the LBT gate its
+/// This repeater runs no offset reader or diagnostics, so the carrier-sense reader alone gives the LBT gate its
 /// preamble-without-packet evidence, which is used in every mode but off.
 #[embassy_executor::task]
 async fn radio_task(

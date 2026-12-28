@@ -188,14 +188,15 @@ pub async fn run<X: Extension, A: AddonSet>(
             led: TX_BLINK.init(mesh_led::TxBlink),
             heap_stats,
             gnss: gnss_switch,
-            extras: move |spawner: Spawner, radio_ctrl: firmware_common::RadioCtrlSender| {
+            panel_cmds: None,
+            extras: async move |spawner: Spawner, booted: nrf52_common::repeater::Booted| {
                 // The cell is the mandatory first record of every telemetry reply
                 spawner.spawn(nrf52_common::battery::battery_task(cell).expect("spawn battery"));
                 // System OFF retains each pad's last driven level, including the divider control pin
                 spawner.spawn(
                     nrf52_common::tasks::power_off_task(PowerOffHooks {
                         before_prepare: gnss_stop,
-                        radio_ctrl: Some(radio_ctrl),
+                        radio_ctrl: Some(booted.radio_ctrl),
                         gnss: None,
                         steps: firmware_common::power_off::NoHooks,
                         after_prepare: Some(mesh_led_dark),

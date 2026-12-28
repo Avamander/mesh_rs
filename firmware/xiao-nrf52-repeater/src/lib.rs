@@ -109,7 +109,8 @@ async fn run_as<X: Extension, A: AddonSet>(
             led: TX_LED.init(Led::new(b.led, board::LED_ACTIVE)),
             heap_stats,
             gnss: None,
-            extras: move |spawner: Spawner, _: firmware_common::RadioCtrlSender| {
+            panel_cmds: None,
+            extras: async move |spawner: Spawner, _: nrf52_common::repeater::Booted| {
                 // The cell is the mandatory first record of every telemetry reply
                 spawner.spawn(nrf52_common::battery::battery_task(cell).expect("spawn battery"));
                 sources(spawner, b.spare);
