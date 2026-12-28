@@ -29,6 +29,8 @@ fn defmt_panic() -> ! {
     panic!("defmt panic")
 }
 
+#[cfg(feature = "battery-assume")]
+use firmware_common::power;
 use firmware_common::{addr_fmt, ambient, netcfg, tz, wall_clock};
 
 #[path = "../src/clock/wifi_time.rs"]

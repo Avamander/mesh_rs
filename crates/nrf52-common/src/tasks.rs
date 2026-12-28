@@ -230,8 +230,9 @@ pub struct PowerOffHooks<S = firmware_common::power_off::NoHooks> {
     pub wake: Option<(EarlyPin, Pressed)>,
 }
 
-/// Power the node off on the user's confirmation.
-/// System OFF can be exited only by the reset the wake press raises.
+/// Power the node off on a power-off request or the low-battery cutoff.
+/// A requested power-off ends in System OFF, which only the reset of the wake press exits.
+/// The low-battery cutoff ends in a reset into the low-battery hold.
 /// The wake button is accessed through the PAC and is not claimed, because the DFU check reads it at boot.
 /// System OFF latches pad state, so every pin keeps the level set here.
 pub async fn power_off<S: PrepareHooks>(hooks: PowerOffHooks<S>) -> ! {

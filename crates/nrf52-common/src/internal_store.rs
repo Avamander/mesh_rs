@@ -19,7 +19,7 @@ use firmware_common::flash_window::Blocking;
 use firmware_common::flash_window::{self, Health, Snapshot, WindowError};
 use firmware_common::identity_key::StoredKey;
 use firmware_common::maintenance::{ResetScope, WipeBoard};
-use firmware_common::store_task::{self, BootExt, StorageHooks, StoreBoard};
+use firmware_common::store_task::{self, BootExt, Mounted, StorageHooks, StoreBoard};
 
 use crate::Hook;
 use crate::flash::{Error, Internal, PAGE_SIZE};
@@ -90,15 +90,7 @@ impl Flash {
 
     /// Start a store session over the store's window
     pub fn session(&mut self) -> Session<'_> {
-        let Layout {
-            store_offset,
-            store_length,
-            ..
-        } = self.layout;
-        #[cfg(not(feature = "softdevice"))]
-        return Session::new(Blocking::new(&mut self.inner), store_offset, store_length);
-        #[cfg(feature = "softdevice")]
-        return Session::new(&mut self.inner, store_offset, store_length);
+        window(&mut self.inner, self.layout)
     }
 
     /// Erase the identity page, which is outside the window and addressed absolutely
@@ -118,9 +110,35 @@ impl Flash {
     }
 }
 
+/// Session over the store's window of `inner`
+fn window(inner: &mut Internal, layout: Layout) -> Session<'_> {
+    let Layout {
+        store_offset,
+        store_length,
+        ..
+    } = layout;
+    #[cfg(not(feature = "softdevice"))]
+    return Session::new(Blocking::new(inner), store_offset, store_length);
+    #[cfg(feature = "softdevice")]
+    return Session::new(inner, store_offset, store_length);
+}
+
 /// The board's monotonic clock in microseconds for health timing
 fn now_us() -> u64 {
     Instant::now().as_micros()
+}
+
+/// Mount the store at `layout` and read the records of the low-battery boot check, without writing.
+/// Called before [`open_with`], and before the SoftDevice is enabled on a build that runs the boot check.
+/// The future is boxed so it does not add size to the caller's future.
+/// `inline` compiles it in the calling crate, so it shares the store code of [`open_with`] there.
+#[inline]
+pub fn mount(
+    inner: &mut Internal,
+    layout: Layout,
+) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = Mounted> + '_>> {
+    let mut session = Health::new(window(inner, layout), now_us);
+    alloc::boxed::Box::pin(async move { store_task::mount(&mut session).await })
 }
 
 /// An infallible store session with health tracking over it
@@ -178,19 +196,20 @@ impl<H: StorageHooks + Default> StoreBoard for Owner<H> {
     }
 }
 
-/// Mount the store and read everything the node needs to start, passing any records not handled by the shared read to
-/// `X`.
-/// Mounting writes only to lay out a blank window.
+/// Read everything the node needs to start from the store in `mounted`, passing any records not handled by the shared
+/// read to `X`.
+/// Writes only to lay out a blank window.
 /// The future is boxed so `store_task::open` and the sequential-storage code it shares with `run` are emitted once
 /// here, not again in the node bin that awaits this boot read.
 #[inline(never)]
 pub fn open_with<X: BootExt + 'static>(
     flash: &mut Flash,
+    mounted: Mounted,
 ) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_>> {
     let fut: alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_> =
         alloc::boxed::Box::new(async move {
             let Ok(session) = session(flash);
-            store_task::open::<_, X>(session, store_task::default_contacts_kept()).await
+            store_task::open_mounted::<_, X>(session, mounted, store_task::default_contacts_kept()).await
         });
     alloc::boxed::Box::into_pin(fut)
 }

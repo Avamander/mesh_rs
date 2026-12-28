@@ -29,6 +29,10 @@ fn settings() {
     #[cfg(feature = "net")]
     config_wifi();
     config_power();
+    #[cfg(feature = "battery-assume")]
+    config_battery_assume();
+    #[cfg(feature = "battery-floor")]
+    config_battery_floor();
     #[cfg(feature = "login")]
     config_login();
     config_discovery();
@@ -116,6 +120,32 @@ fn config_power() {
     if fix_interval != Some(crate::power::DEFAULT_GNSS_FIX_INTERVAL_SECS) {
         let secs = fix_interval.map_or(0, NonZeroU32::get);
         config_line(format_args!("power-gnss-fix-interval {secs}"));
+    }
+}
+
+/// The `battery assume` setting, emitted as its restoring command when it differs from the default
+#[cfg(feature = "battery-assume")]
+fn config_battery_assume() {
+    match crate::battery::assume_mv() {
+        Some(crate::battery::ASSUME_DEFAULT_MV) => {}
+        Some(mv) => config_line(format_args!("battery assume {}", u32::from(mv))),
+        None => config_line(format_args!("battery assume off")),
+    }
+}
+
+/// The `battery floor` setting, emitted as its restoring command when it differs from the board default
+#[cfg(feature = "battery-floor")]
+fn config_battery_floor() {
+    if crate::battery_floor::is_default() {
+        return;
+    }
+    match crate::battery_floor::limits() {
+        Some(limits) => config_line(format_args!(
+            "battery floor {} {}",
+            u32::from(limits.floor_mv),
+            u32::from(limits.wake_mv)
+        )),
+        None => config_line(format_args!("battery floor off")),
     }
 }
 

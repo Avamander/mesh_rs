@@ -10,7 +10,7 @@ use core::marker::PhantomData;
 use embassy_time::Instant;
 use firmware_common::flash_store::{MountState, Quarantine, Stores};
 use firmware_common::flash_window::{Health, Snapshot};
-use firmware_common::store_task::{self, BootExt, StorageHooks, StoreBoard};
+use firmware_common::store_task::{self, BootExt, Mounted, StorageHooks, StoreBoard};
 
 use crate::qspi_nor::{self, Error, Flash, Session, Unprotect};
 
@@ -141,11 +141,54 @@ async fn foreign_chip(flash: &mut Flash) -> Option<[u8; 3]> {
     (id != expected).then_some(id)
 }
 
-/// Mount the chip and read everything the node needs to start
+/// Mount the chip's store and read the records of the low-battery boot check, without writing.
+/// Called before [`open_with`], and leaves the part in deep power-down.
+/// The future is boxed so it does not add size to the caller's future.
+/// `inline` compiles it in the calling crate, so it shares the store code of [`open_with`] there.
+#[inline]
+pub fn mount(
+    flash: &mut Flash,
+) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = Mounted> + '_>> {
+    alloc::boxed::Box::pin(async move {
+        // A part that this build does not drive is quarantined unread.
+        // Its capacity and timing differ from the build configuration, so it is never mounted or formatted.
+        if let Some(jedec) = foreign_chip(flash).await {
+            let state = MountState::Quarantined(Quarantine::UnknownChip { jedec });
+            firmware_common::flash_store::set_mount_state(state);
+            defmt::warn!(
+                "storage: {=str}",
+                firmware_common::store_words::mount_line(state).as_str()
+            );
+            return Mounted::unavailable();
+        }
+        // A node whose flash did not respond continues booting, so the bus error is logged without waiting
+        match session(flash) {
+            Ok(mut session) => store_task::mount(&mut session).await,
+            #[cfg(feature = "store-qspi-8m")]
+            Err(Error::QuadEnable) => {
+                defmt::warn!(
+                    "storage: the flash rejected the quad enable bit. The node is running without \
+                     storage: settings and messages will not survive a reboot"
+                );
+                Mounted::unavailable()
+            }
+            Err(_) => {
+                defmt::warn!(
+                    "storage: no flash responded on the bus. The node is running without \
+                     storage: settings and messages will not survive a reboot"
+                );
+                Mounted::unavailable()
+            }
+        }
+    })
+}
+
+/// Read everything the node needs to start from the store in `mounted`
 pub fn open_external(
     flash: &mut Flash,
+    mounted: Mounted,
 ) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = Boot> + '_>> {
-    open_with::<()>(flash)
+    open_with::<()>(flash, mounted)
 }
 
 /// [`open_external`], passing any records not handled by the shared read to `X`.
@@ -154,38 +197,21 @@ pub fn open_external(
 #[inline(never)]
 pub fn open_with<X: BootExt + 'static>(
     flash: &mut Flash,
+    mounted: Mounted,
 ) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_>> {
     let fut: alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_> =
         alloc::boxed::Box::new(async move {
-            // A part this build does not drive is quarantined unread.
-            // Its capacity and timing differ from the build configuration, so it is never mounted or formatted.
-            if let Some(jedec) = foreign_chip(flash).await {
-                let state = MountState::Quarantined(Quarantine::UnknownChip { jedec });
-                firmware_common::flash_store::set_mount_state(state);
-                defmt::warn!(
-                    "storage: {=str}",
-                    firmware_common::store_words::mount_line(state).as_str()
-                );
-                return store_task::Boot::unavailable();
-            }
-            // A node whose flash never answered still runs, so the bus is reported not waited on
-            match session(flash) {
-                Ok(session) => store_task::open::<_, X>(session, store_task::default_contacts_kept()).await,
-                #[cfg(feature = "store-qspi-8m")]
-                Err(Error::QuadEnable) => {
-                    defmt::warn!(
-                        "storage: the flash rejected the quad enable bit. The node is running without \
-                         storage: settings and messages will not survive a reboot"
-                    );
-                    store_task::Boot::unavailable()
+            // `mount` logs the fault of a part that is not available
+            let session = mounted.available().then(|| session(flash)).and_then(|session| {
+                session
+                    .inspect_err(|_| defmt::warn!("storage: flash did not wake after the mount"))
+                    .ok()
+            });
+            match session {
+                Some(session) => {
+                    store_task::open_mounted::<_, X>(session, mounted, store_task::default_contacts_kept()).await
                 }
-                Err(_) => {
-                    defmt::warn!(
-                        "storage: no flash answered on the bus. The node is running without \
-                         storage: settings and messages will not survive a reboot"
-                    );
-                    store_task::Boot::unavailable()
-                }
+                None => store_task::Boot::unavailable(),
             }
         });
     alloc::boxed::Box::into_pin(fut)

@@ -35,6 +35,12 @@ The Grove port is wired to the NFC pads `P0.09` and `P0.10`, which are configure
 - **PWR** held through RESET enters DFU.
 - The blue Mesh LED blinks on transmit only while USB is connected or within 5 minutes of boot.
 
+### Battery
+
+Without USB the node stops when the cells fall below 3.1 V, and restarts when the panel has charged them to 3.6 V.
+Connecting USB restarts it, and pressing PWR restarts it if the cells are at or above the floor voltage.
+With LTO, LFP or sodium-ion cells, update over USB and set `battery floor <floor mV> <wake mV>` before unplugging it.
+
 ### Storage
 
 Settings are stored on the XIAO nRF52840 Plus's 2 MB QSPI NOR flash, so they persist across reboots and firmware

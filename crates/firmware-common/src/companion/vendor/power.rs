@@ -39,7 +39,7 @@ pub(super) fn power_saving(on: Option<bool>) {
 
     use crate::power::{self, FixedSupply, SupplySense};
 
-    let sense = power::supply_sense();
+    let sense = powersaving_sense();
     let Some(on) = on else {
         power_saving_report(sense);
         return;
@@ -83,6 +83,16 @@ pub(super) fn power_saving(on: Option<bool>) {
         );
     }
     log(line.as_str());
+}
+
+/// Supply sensing used to select the `powersaving` policy.
+/// An `Unsensed` board with battery detection by voltage on selects its policy as a `Sensed` board.
+fn powersaving_sense() -> crate::power::SupplySense {
+    #[cfg(feature = "battery-assume")]
+    if crate::power::supply_sense() == crate::power::SupplySense::Unsensed && crate::battery::assume_mv().is_some() {
+        return crate::power::SupplySense::Sensed;
+    }
+    crate::power::supply_sense()
 }
 
 /// Report power-saving state, the current mode and sleep-related status.
@@ -297,6 +307,116 @@ pub(super) fn battery_report() {
             let _ = write!(line, "Error: no battery gauge on this board");
         }
     }
+    log(line.as_str());
+}
+
+/// Handle `battery assume`: set the voltage or turn battery detection by voltage off, then report the setting, the
+/// latest sample and whether battery operation is assumed.
+/// A value outside the accepted range is rejected with the range.
+#[cfg(feature = "battery-assume")]
+pub(super) fn battery_assume(cmd: crate::console::BatteryAssumeCmd) {
+    use core::fmt::Write;
+
+    use crate::battery::{ASSUME_MAX_MV, ASSUME_MIN_MV};
+    use crate::console::BatteryAssumeCmd;
+
+    let range = (u32::from(ASSUME_MIN_MV), u32::from(ASSUME_MAX_MV));
+    let mut line = LogLine::new();
+    // Value to store, where `Some(None)` turns the detection off
+    let change = match cmd {
+        BatteryAssumeCmd::Report => None,
+        BatteryAssumeCmd::Off => Some(None),
+        BatteryAssumeCmd::Set(mv) if u16::try_from(mv).is_ok_and(crate::battery::assume_mv_valid) => {
+            u16::try_from(mv).ok().map(Some)
+        }
+        BatteryAssumeCmd::Set(_) | BatteryAssumeCmd::Invalid => {
+            let _ = write!(line, "Error: battery assume is off or {} to {} mV", range.0, range.1);
+            log(line.as_str());
+            return;
+        }
+    };
+    if let Some(mv) = change {
+        crate::battery::set_assume_mv(mv);
+        // End assumed battery operation now, so the power loop does not wait for the next sample
+        if mv.is_none() {
+            crate::power::note_on_cell(false);
+        }
+        if crate::flash_store::store_mounted()
+            && let Some(record) = crate::records::ConfigRecord::from_setting(
+                &mesh_core::proto::meshcore::NodeSetting::BatteryAssume(mv),
+            )
+        {
+            crate::flash_store::persist_config(record);
+        }
+        let _ = line.write_str("OK - ");
+    }
+    let _ = line.write_str("battery assume ");
+    let _ = match crate::battery::assume_mv() {
+        Some(mv) => write!(line, "{} mV", u32::from(mv)),
+        None => line.write_str("off"),
+    };
+    let _ = match crate::battery::assume_sample_mv() {
+        Some(mv) => write!(line, ", latest sample {} mV", u32::from(mv)),
+        None => line.write_str(", no sample"),
+    };
+    let assumed = crate::power::effective_source().on_battery();
+    let _ = write!(
+        line,
+        ", battery operation {}{}",
+        if assumed { "assumed" } else { "not assumed" },
+        UntilReboot(change.is_some()),
+    );
+    log(line.as_str());
+}
+
+/// Handle `battery floor`: set the floor and wake voltages or turn the floor off, then report the setting.
+/// Voltages outside the accepted range, or less than the smallest gap apart, are rejected with both limits.
+#[cfg(feature = "battery-floor")]
+pub(super) fn battery_floor(cmd: crate::console::BatteryFloorCmd) {
+    use core::fmt::Write;
+
+    use crate::battery_floor::{self, MAX_MV, MIN_GAP_MV, MIN_MV};
+    use crate::console::BatteryFloorCmd;
+
+    let mut line = LogLine::new();
+    // Value to store, where `Some(None)` turns the floor off
+    let change = match cmd {
+        BatteryFloorCmd::Report => None,
+        BatteryFloorCmd::Set(limits) if limits.is_none_or(battery_floor::valid) => Some(limits),
+        BatteryFloorCmd::Set(_) | BatteryFloorCmd::Invalid => {
+            let _ = write!(
+                line,
+                "Error: battery floor is off or two voltages from {} to {} mV, with wake at least {} mV above floor",
+                u32::from(MIN_MV),
+                u32::from(MAX_MV),
+                u32::from(MIN_GAP_MV),
+            );
+            log(line.as_str());
+            return;
+        }
+    };
+    if let Some(limits) = change {
+        battery_floor::set(limits);
+        if crate::flash_store::store_mounted()
+            && let Some(record) = crate::records::ConfigRecord::from_setting(
+                &mesh_core::proto::meshcore::NodeSetting::BatteryFloor(limits),
+            )
+        {
+            crate::flash_store::persist_config(record);
+        }
+        let _ = line.write_str("OK - ");
+    }
+    let _ = line.write_str("battery floor ");
+    let _ = match battery_floor::limits() {
+        Some(limits) => write!(
+            line,
+            "{} mV, wake {} mV",
+            u32::from(limits.floor_mv),
+            u32::from(limits.wake_mv)
+        ),
+        None => line.write_str("off"),
+    };
+    let _ = line.write_str(UntilReboot(change.is_some()).as_str());
     log(line.as_str());
 }
 

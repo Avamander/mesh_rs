@@ -19,6 +19,8 @@ extern crate alloc;
 
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub mod battery;
+#[cfg(all(feature = "esp32s3", feature = "headless-node"))]
+pub mod battery_hold;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub mod bus;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]

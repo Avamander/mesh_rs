@@ -14,6 +14,7 @@ use core::pin::Pin;
 
 use embassy_executor::Spawner;
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
+use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::saadc::{self, Saadc};
 use embassy_nrf::spim::{self, Spim};
 use embassy_nrf::{Peri, bind_interrupts, pac, peripherals, usb};
@@ -42,8 +43,8 @@ bind_interrupts!(struct Irqs {
     SAADC => saadc::InterruptHandler;
 });
 
-/// `PWR`, pressed low against its pull-up: held through RESET it enters DFU, and a press wakes the node from the boot
-/// lock's sleep and from a power-off.
+/// `PWR`, pressed low against its pull-up: held through RESET it enters DFU, and a press ends the low-battery hold and
+/// wakes the node from a power-off.
 pub const POWER_KEY: EarlyPin = EarlyPin::new(pac::P1, 1);
 pub const POWER_KEY_PRESSED: Pressed = Pressed::Low;
 
@@ -109,18 +110,28 @@ pub async fn run<X: Extension, A: AddonSet>(
         Output::new(p.P0_06, Level::High, OutputDrive::Standard),
     ]);
     let gnss_rail = Output::new(p.P1_05, Level::Low, OutputDrive::Standard);
-    // The XIAO Plus's P25Q16H: SCK, CSN, then IO0 to IO3.
-    // Power down here because the boot lock blocks sleep before the store opens, and every later session also ends
-    // in deep power-down.
+    // The XIAO Plus's P25Q16H: SCK, CSN, then IO0 to IO3
     let mut flash = Flash::new(P25Q16H, p.QSPI, p.P0_21, p.P0_25, p.P0_20, p.P0_24, p.P0_22, p.P0_23);
-    flash.power_down();
 
-    // Cleared ahead of the boot lock's System OFF, so its wake bit cannot outlive the sleep and read as a wake on a
-    // later reset, which skips the DFU button check.
+    // Read and clear `RESETREAS` before the boot check, so the reset that ends a hold is not added to this boot's cause
     nrf52_common::clock::capture_reset_reason();
 
-    // Read once before the radio comes up, with every pin level above already driven, so the System OFF of a blocked
-    // boot latches them.
+    // The Wio-SX1262 on the XIAO pads: SCK D8, MISO D9, MOSI D10, NSS D4
+    let mut spi_config = spim::Config::default();
+    spi_config.frequency = spim::Frequency::M8;
+    let spim = Spim::new(p.SPI3, Irqs, p.P1_13, p.P1_14, p.P1_15, spi_config);
+    let nss = Output::new(p.P0_04, Level::High, OutputDrive::Standard);
+    let mut spi = ExclusiveDevice::new(spim, nss, Delay).expect("spi device");
+    let mut pins = nrf52_common::sx1262::Pins {
+        reset: Output::new(p.P0_28, Level::High, OutputDrive::Standard), // D2
+        busy: Input::new(p.P0_29, Pull::None),                           // D3
+        dio1: Input::new(p.P0_03, Pull::Down),                           // D1
+        power: None,
+        // `RF_SW` on D5, driven as RXEN as upstream and Meshtastic drive it
+        rxen: Some(Output::new(p.P0_05, Level::Low, OutputDrive::Standard)),
+    };
+
+    // Run the boot check before the radio starts, with every pin level above already driven
     let mut cell = Battery {
         saadc: Saadc::new(
             p.SAADC,
@@ -131,8 +142,16 @@ pub async fn run<X: Extension, A: AddonSet>(
         gate: None,
         sense: battery::SENSE,
     };
-    let cell_mv = nrf52_common::battery::read_once(&mut cell).await;
-    nrf52_common::boot_lock::check(&battery::BOOT_LOCK, cell_mv, Some((POWER_KEY, POWER_KEY_PRESSED))).await;
+    // Leaves the flash in deep power-down for the hold
+    let mounted = nrf52_common::storage::mount(&mut flash).await;
+    nrf52_common::boot_lock::check(
+        &battery::BOOT_LOCK,
+        &mounted,
+        &mut cell,
+        Some((POWER_KEY, POWER_KEY_PRESSED)),
+        async || nrf52_common::sx1262::sleep(&mut spi, &mut pins).await,
+    )
+    .await;
 
     let gnss::Gnss {
         switch: gnss_switch,
@@ -153,12 +172,6 @@ pub async fn run<X: Extension, A: AddonSet>(
         },
     );
 
-    // The Wio-SX1262 on the XIAO pads: SCK D8, MISO D9, MOSI D10, NSS D4
-    let mut spi_config = spim::Config::default();
-    spi_config.frequency = spim::Frequency::M8;
-    let spim = Spim::new(p.SPI3, Irqs, p.P1_13, p.P1_14, p.P1_15, spi_config);
-    let nss = Output::new(p.P0_04, Level::High, OutputDrive::Standard);
-
     mesh_led::install(Output::new(p.P0_19, Level::Low, OutputDrive::Standard));
     let power_key = Input::new(p.P1_01, Pull::Up);
 
@@ -169,21 +182,15 @@ pub async fn run<X: Extension, A: AddonSet>(
             usbd: p.USBD,
             irqs: Irqs,
             rng: p.RNG,
-            nvmc: p.NVMC,
+            nvmc: Nvmc::new(p.NVMC),
             hfxo: started.hfxo,
             store: flash,
+            mounted,
             cfg: node_config::config(),
             identity_offset: node_config::FLASH_OFFSET,
             identity_page: node_config::FLASH_PAGE_SIZE,
-            spi: ExclusiveDevice::new(spim, nss, Delay).expect("spi device"),
-            pins: nrf52_common::sx1262::Pins {
-                reset: Output::new(p.P0_28, Level::High, OutputDrive::Standard), // D2
-                busy: Input::new(p.P0_29, Pull::None),                           // D3
-                dio1: Input::new(p.P0_03, Pull::Down),                           // D1
-                power: None,
-                // `RF_SW` on D5, driven as RXEN as upstream and Meshtastic drive it
-                rxen: Some(Output::new(p.P0_05, Level::Low, OutputDrive::Standard)),
-            },
+            spi,
+            pins,
             module: radio::MODULE,
             led: TX_BLINK.init(mesh_led::TxBlink),
             heap_stats,

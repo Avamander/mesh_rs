@@ -179,12 +179,6 @@ impl Flash {
         self.chip
     }
 
-    /// Open and close a session, which leaves the part in deep power-down, for a boot that can enter
-    /// System OFF before the store opens. A part that does not answer is left as it is.
-    pub fn power_down(&mut self) {
-        let _ = self.session();
-    }
-
     /// The six pins in `PSEL` order, which is the order the wake routine drives them in
     fn pins(&self) -> [&Peri<'static, AnyPin>; 6] {
         [&self.sck, &self.csn, &self.io0, &self.io1, &self.io2, &self.io3]

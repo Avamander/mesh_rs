@@ -1,4 +1,4 @@
-//! Retained wall-clock, clock-rate, panic and radio service records in uninitialized RAM.
+//! Retained wall-clock, clock-rate, hold request, panic and radio service records in uninitialized RAM.
 //!
 //! The records occupy pinned `.retained` sections that startup code does not zero, so they survive
 //! resets other than power loss.
@@ -64,6 +64,51 @@ pub(crate) fn load_rate() -> [u8; RATE_LEN] {
 pub(crate) fn save_rate(bytes: &[u8; RATE_LEN]) {
     // SAFETY: as above
     unsafe { core::ptr::write_volatile(&raw mut RATE.bytes, *bytes) };
+}
+
+#[cfg(feature = "battery-floor")]
+pub(crate) use hold::hold_requested;
+#[cfg(feature = "battery-floor")]
+pub use hold::{clear_hold_request, request_hold};
+
+#[cfg(feature = "battery-floor")]
+mod hold {
+    /// Hold record length in bytes: magic (2) + request (1) + check (1)
+    const HOLD_LEN: usize = 4;
+
+    /// `L H`, the request byte and its complement as the check byte
+    const HOLD_REQUESTED: [u8; HOLD_LEN] = [b'L', b'H', 0x01, 0xFE];
+
+    /// Low-battery hold request, validated by its magic and check byte
+    #[used]
+    #[unsafe(link_section = ".retained.hold")]
+    static mut HOLD: HoldRecord = HoldRecord { bytes: [0; HOLD_LEN] };
+
+    #[repr(C, align(4))]
+    struct HoldRecord {
+        bytes: [u8; HOLD_LEN],
+    }
+
+    /// Request that the next boot holds until the cell reaches the wake voltage.
+    /// Called by the runtime cutoff before its reset.
+    pub fn request_hold() {
+        // SAFETY: single-core, and this static is the sole owner of the region
+        unsafe { core::ptr::write_volatile(&raw mut HOLD.bytes, HOLD_REQUESTED) };
+    }
+
+    /// Clear the hold request, so the next boot check compares the cell with the floor
+    pub fn clear_hold_request() {
+        // SAFETY: same as `request_hold`
+        unsafe { core::ptr::write_volatile(&raw mut HOLD.bytes, [0; HOLD_LEN]) };
+    }
+
+    /// Whether a valid hold request is stored
+    #[must_use]
+    pub(crate) fn hold_requested() -> bool {
+        // SAFETY: same as `request_hold`
+        let bytes = unsafe { core::ptr::read_volatile(&raw const HOLD.bytes) };
+        bytes == HOLD_REQUESTED
+    }
 }
 
 #[cfg(feature = "radio-update")]

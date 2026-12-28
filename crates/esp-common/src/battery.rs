@@ -75,13 +75,33 @@ pub trait CellSampler {
 }
 
 /// Internal ADC input on a battery divider that `gate` connects for each sample
-struct AdcSampler<P, G> {
+pub struct AdcSampler<P, G> {
     adc: Adc<'static, CellAdc, Blocking>,
     pin: AdcPin<P, CellAdc, BatCal>,
     multiplier_pct: i32,
     gate: G,
     /// Conversions averaged per sample
     conversions: u32,
+}
+
+impl<P: AdcChannel, G: Gate> AdcSampler<P, G> {
+    /// Sampler of a switched divider, averaging a burst of conversions per sample.
+    /// `multiplier_pct` converts pin voltage to cell voltage: 200 represents a 2:1 divider.
+    #[must_use]
+    pub fn gated(
+        adc: Adc<'static, CellAdc, Blocking>,
+        pin: AdcPin<P, CellAdc, BatCal>,
+        multiplier_pct: i32,
+        gate: G,
+    ) -> AdcSampler<P, G> {
+        AdcSampler {
+            adc,
+            pin,
+            multiplier_pct,
+            gate,
+            conversions: GATED_BURST,
+        }
+    }
 }
 
 impl<P: AdcChannel, G: Gate> CellSampler for AdcSampler<P, G> {
@@ -128,14 +148,7 @@ pub async fn run_gated<P: AdcChannel, G: Gate>(
     publish: fn(u16, u8),
     gate: G,
 ) {
-    let sampler = AdcSampler {
-        adc,
-        pin,
-        multiplier_pct,
-        gate,
-        conversions: GATED_BURST,
-    };
-    run_sampler(sampler, curve, publish).await;
+    run_sampler(AdcSampler::gated(adc, pin, multiplier_pct, gate), curve, publish).await;
 }
 
 /// Poll a BQ27220 fuel gauge and charger, reporting voltage, charge, and power source.
@@ -210,12 +223,40 @@ pub async fn run_sampler<S: CellSampler>(mut sampler: S, curve: Curve, publish: 
     let mut last: Option<Reading> = None;
     let mut misses: u8 = 0;
     let mut beat = Beat::new(CADENCE);
+    #[cfg(feature = "battery-assume")]
+    let mut detector = firmware_common::battery::AssumeDetector::new();
+    #[cfg(feature = "battery-floor")]
+    let mut cutoff = firmware_common::battery_floor::Cutoff::new();
     loop {
+        // Whether the next sample is due after `CUTOFF_RESAMPLE` instead of the sampling interval
+        #[cfg(feature = "battery-floor")]
+        let mut resample = false;
+        // Sample after the transmit sag has recovered, since battery detection compares single samples
+        #[cfg(feature = "battery-assume")]
+        firmware_common::transport::wait_tx_quiet(
+            firmware_common::battery::SAMPLE_AFTER_TX,
+            firmware_common::battery::SAMPLE_WAIT_MAX,
+        )
+        .await;
         let reading = sampler.sample().await;
         // A failed sample republishes the previous reading until `WITHDRAW_AFTER` consecutive failures withdraw it
         if let Some((pin_mv, cell_mv)) = reading {
             misses = 0;
             firmware_common::battery::note_probe(pin_mv, cell_mv);
+            // Battery detection uses the sample and not the gauge reading, which is `None` for a cell under the
+            // curve's empty voltage.
+            #[cfg(feature = "battery-assume")]
+            firmware_common::power::note_on_cell(
+                detector.update(cell_mv, firmware_common::battery::assume_mv()),
+            );
+            #[cfg(feature = "battery-floor")]
+            {
+                resample = cutoff.update(cell_mv, firmware_common::power::battery_assumed());
+            }
+            // An assumed battery source lets the gauge report a cell under the curve's empty voltage
+            #[cfg(feature = "battery-assume")]
+            let source = firmware_common::power::effective_source();
+            #[cfg(not(feature = "battery-assume"))]
             let source = firmware_common::power::power_source();
             last = gauge.update(cell_mv, source, firmware_common::engine::tx_airtime_us());
             if S::HAS_GAUGE {
@@ -247,12 +288,22 @@ pub async fn run_sampler<S: CellSampler>(mut sampler: S, curve: Curve, publish: 
                 // USB SOF detection alone cannot identify battery power.
                 // Use the voltage-based heuristic to permit reduced-power operation when the source is otherwise
                 // unknown.
+                #[cfg(not(feature = "battery-assume"))]
                 firmware_common::power::note_on_cell(firmware_common::battery::on_cell_certain());
                 publish(r.mv, r.percent);
                 defmt::info!("battery: {}.{:03}V {}%", r.mv / 1000, r.mv % 1000, r.percent);
             }
             // Without a battery reading, do not infer that the board is running on its cell
+            #[cfg(not(feature = "battery-assume"))]
             None => firmware_common::power::note_on_cell(false),
+            // Battery detection reported this sample above, and a cell under the empty voltage has no gauge reading
+            #[cfg(feature = "battery-assume")]
+            None => {}
+        }
+        #[cfg(feature = "battery-floor")]
+        if resample {
+            Timer::after(firmware_common::battery_floor::CUTOFF_RESAMPLE).await;
+            continue;
         }
         beat.next().await;
     }

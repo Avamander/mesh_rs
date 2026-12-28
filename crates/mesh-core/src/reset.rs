@@ -32,7 +32,7 @@ pub enum ResetCause {
     WokeDebug,
     /// Woke from the deepest sleep on an NFC field
     WokeNfc,
-    /// Woke from the deepest sleep on the alarm of an external RTC
+    /// Woke from the deepest sleep on an RTC alarm, from the RTC timer of the MCU or an external RTC
     WokeAlarm,
     /// Some other reset the chip does not name, with RAM intact
     Warm,

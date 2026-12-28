@@ -381,6 +381,7 @@ const POST_POLL: Duration = Duration::from_secs(2);
 /// A store that is not saving puts its storage page in the log's place.
 /// Continue polling for posts while blank so a new post wakes the display.
 /// Each render briefly borrows engine state to copy the data it needs.
+/// A power-off shows its message, turns the display off, and ends the task.
 #[cfg(feature = "status-panel-room")]
 #[embassy_executor::task]
 pub async fn room_panel_task(
@@ -407,7 +408,22 @@ pub async fn room_panel_task(
         } else {
             second_after(Instant::now())
         };
-        let pressed = wait_for_press(&mut button, &mut gate, Some(due)).await;
+        let press = wait_for_press(&mut button, &mut gate, Some(due));
+        let pressed = match select(press, status_panel::dark_requested()).await {
+            Either::First(pressed) => pressed,
+            Either::Second(()) => {
+                if shown == Light::Blank {
+                    vext.lock(|v| v.borrow_mut().claim());
+                    let _ = panel.wake().await;
+                }
+                render_message(&mut panel, status_panel::power_off_rows().into()).await;
+                Timer::after(status_panel::POWER_OFF_HOLD).await;
+                let _ = panel.sleep().await;
+                vext.lock(|v| v.borrow_mut().release());
+                status_panel::note_dark();
+                return;
+            }
+        };
         if pressed {
             let press = classify_press(&mut button).await;
             // A press on a blank display restores the log without changing pages

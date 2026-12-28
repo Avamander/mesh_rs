@@ -31,6 +31,9 @@ macro_rules! diag {
 // Login state accessed by `login` commands and the `config` report
 #[cfg(feature = "login")]
 pub use firmware_common::login;
+// Low-battery limits accessed by `battery floor` and the `config` report
+#[cfg(feature = "battery-floor")]
+pub use firmware_common::battery_floor;
 pub use firmware_common::{
     addr_fmt, battery, console, dfu, flash_store, flash_window, identity_key, link, maintenance, power, radiodiag,
     records, store_words, tz,

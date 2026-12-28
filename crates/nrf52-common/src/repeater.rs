@@ -16,7 +16,8 @@ use core::marker::PhantomData;
 
 use embassy_executor::raw::TaskStorage;
 use embassy_executor::{SpawnError, SpawnToken, Spawner};
-use embassy_nrf::{Peri, nvmc, peripherals};
+use embassy_nrf::nvmc::Nvmc;
+use embassy_nrf::{Peri, peripherals};
 use embassy_sync::channel::Channel;
 use embedded_hal::digital::OutputPin;
 use firmware_common::BoardConfig;
@@ -26,7 +27,7 @@ use firmware_common::clock_persist::RefreshSource;
 use firmware_common::engine::{Engine, NoHooks};
 use firmware_common::flash_store::Stores;
 use firmware_common::flash_window::Snapshot;
-use firmware_common::store_task::BootExt;
+use firmware_common::store_task::{BootExt, Mounted};
 use mesh_core::proto::meshcore::state::State;
 use mesh_core::proto::meshcore::{NoFilter, PacketFilter};
 use static_cell::StaticCell;
@@ -35,7 +36,7 @@ use static_cell::StaticCell;
 use crate::internal_store as store_owner;
 #[cfg(feature = "qspi-store")]
 use crate::storage as store_owner;
-use crate::sx1262::{Module, Pins, Rssi, Sched, SpiDev};
+use crate::sx1262::{Module, Pins, Radio, SpiDev};
 use crate::usb::{Console, ConsoleIrqs};
 
 #[cfg(all(feature = "qspi-store", feature = "internal-store"))]
@@ -76,6 +77,8 @@ pub trait Extension {
     type Filter: PacketFilter + 'static;
     /// Stored records specific to this build, read at boot with the shared records
     type Records: BootExt + 'static;
+    /// Radio loop hooks of this build
+    type RadioHooks: firmware_common::radio::RadioHooks + 'static;
 
     /// Bring the USB console up, with the build's vendor lines installed before it first runs
     fn spawn_console(
@@ -116,6 +119,17 @@ pub trait Extension {
         cfg: BoardConfig,
         panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     ) -> Result<SpawnToken<impl Sized>, SpawnError>;
+
+    /// The radio task, which runs the radio loop with [`RadioHooks`](Extension::RadioHooks)
+    fn radio_task(
+        radio: Radio,
+        led: TxLed,
+        cfg: BoardConfig,
+        ingress: firmware_common::IngressSender,
+        egress: firmware_common::EgressReceiver,
+        tx_done: firmware_common::TxDoneSender,
+        radio_ctrl: firmware_common::RadioCtrlReceiver,
+    ) -> Result<SpawnToken<impl Sized>, SpawnError>;
 }
 
 /// The public image: every frame the engine would forward goes out, the console answers the shared grammar alone, and
@@ -123,6 +137,7 @@ pub trait Extension {
 impl Extension for () {
     type Filter = NoFilter;
     type Records = ();
+    type RadioHooks = firmware_common::radio::NoHooks;
 
     fn spawn_console(
         spawner: Spawner,
@@ -165,6 +180,18 @@ impl Extension for () {
         panel_cmds: Option<firmware_common::CompanionCmdReceiver>,
     ) -> Result<SpawnToken<impl Sized>, SpawnError> {
         crate::tasks::repeater_engine_task(engine, state, ingress, egress, tx_done, cfg, panel_cmds)
+    }
+
+    fn radio_task(
+        radio: Radio,
+        led: TxLed,
+        cfg: BoardConfig,
+        ingress: firmware_common::IngressSender,
+        egress: firmware_common::EgressReceiver,
+        tx_done: firmware_common::TxDoneSender,
+        radio_ctrl: firmware_common::RadioCtrlReceiver,
+    ) -> Result<SpawnToken<impl Sized>, SpawnError> {
+        radio_task(radio, led, cfg, ingress, egress, tx_done, radio_ctrl)
     }
 }
 
@@ -224,10 +251,13 @@ pub struct Repeater<I, X> {
     pub usbd: Peri<'static, peripherals::USBD>,
     pub irqs: I,
     pub rng: Peri<'static, peripherals::RNG>,
-    pub nvmc: Peri<'static, peripherals::NVMC>,
+    /// Internal-flash driver
+    pub nvmc: Nvmc<'static>,
     /// Whether the 32 MHz crystal oscillator started during HAL initialization
     pub hfxo: bool,
     pub store: Store,
+    /// Result of the `mount` function of the store module
+    pub mounted: Mounted,
     pub cfg: BoardConfig,
     /// The identity record's page, the bootloader's DFU-reserved one no incoming image overwrites
     #[cfg(feature = "qspi-store")]
@@ -256,7 +286,7 @@ pub struct Booted {
     pub cfg: BoardConfig,
     /// Node public key, or the identity fault that kept the radio and the engine from starting
     pub public_key: Result<[u8; 32], firmware_common::identity::IdentityFault>,
-    /// Sender of the radio task's control messages, such as the power off's sleep request
+    /// Sender of the radio task's control messages, such as the power-off sleep request
     pub radio_ctrl: firmware_common::RadioCtrlSender,
 }
 
@@ -272,9 +302,10 @@ pub async fn run<E: Extension, A: AddonSet>(
         usbd,
         irqs,
         rng,
-        nvmc,
+        nvmc: mut flash,
         hfxo,
         store,
+        mounted,
         mut cfg,
         #[cfg(feature = "qspi-store")]
         identity_offset,
@@ -298,7 +329,6 @@ pub async fn run<E: Extension, A: AddonSet>(
     crate::boot::report(product, &cfg, hfxo);
 
     let mut hw_rng = crate::entropy::boot_rng(rng);
-    let mut flash = nvmc::Nvmc::new(nvmc);
     #[cfg(feature = "internal-store")]
     let (identity_offset, identity_page) = (store.identity_offset, store.identity_page);
 
@@ -318,21 +348,26 @@ pub async fn run<E: Extension, A: AddonSet>(
         StoreFlash::new(flash, store)
     };
 
-    // Mounting writes only to lay out a blank store, so a store that is absent or holds something else leaves the node
+    // Opening writes only to lay out a blank store, so a store that is absent or holds something else leaves the node
     // on its build defaults, and the mount line reports which case applied.
-    let mut boot = store_owner::open_with::<AddonRecords<A, E::Records>>(&mut store).await;
+    let mut boot = store_owner::open_with::<AddonRecords<A, E::Records>>(&mut store, mounted).await;
     // A stored name wins, and a first boot names the node after the chip's device ID
     let name_suffix = firmware_common::identity::serial_suffix(&crate::hardware::device_id());
     let key = match node_id.into_key() {
         Ok(key) => key,
         Err(fault) => {
             let (node_name, _) = firmware_common::boot::open_settings(&mut boot, &mut cfg, name_suffix);
+            firmware_common::power::apply_power_settings(&boot.settings);
             // A factory reset clears the store before the identity page, so its owner has to run
             spawner.spawn(
                 E::storage_task(store, core::mem::replace(&mut boot.stores, Err(())), boot.health)
                     .expect("spawn storage"),
             );
             drop(boot);
+            // Spawn the power loop and the supply detector on a halted node as well, so the GNSS receiver is parked and
+            // the low-battery cutoff has the power source.
+            spawner.spawn(crate::tasks::power_task(gnss).expect("spawn power"));
+            spawner.spawn(crate::supply::task().expect("spawn supply"));
             extras(
                 spawner,
                 Booted {
@@ -366,16 +401,22 @@ pub async fn run<E: Extension, A: AddonSet>(
 
     // A bring-up failure leaves the node running without a radio, because panicking here would lose the console, the
     // only in-band way to reflash a board with no probe.
-    let built = crate::sx1262::build(spi, pins, module, &cfg, node.radio_preset, jitter_seed, heap_stats).await;
+    let built = crate::sx1262::build_for::<E::RadioHooks>(
+        spi,
+        pins,
+        module,
+        &cfg,
+        node.radio_preset,
+        jitter_seed,
+        heap_stats,
+    )
+    .await;
     match built {
         Ok(radio) => {
             spawner.spawn(
-                radio_task(
-                    RadioPeripherals {
-                        sched: radio.sched,
-                        rssi: radio.rssi,
-                        led,
-                    },
+                E::radio_task(
+                    radio,
+                    led,
                     cfg,
                     INGRESS.sender(),
                     EGRESS.receiver(),
@@ -441,26 +482,20 @@ async fn maintenance_task(flash: crate::flash::Internal, offset: u32, page_size:
     .await
 }
 
-/// Radio scheduler, carrier-sense reader, and activity LED owned by the radio task
-struct RadioPeripherals {
-    sched: Sched,
-    rssi: Rssi,
-    led: TxLed,
-}
-
 /// Own the SX1262, receiving in bounded windows and transmitting between.
-/// This repeater runs no offset reader or diagnostics, so the carrier-sense reader alone gives the LBT gate its
-/// preamble-without-packet evidence, which is used in every mode but off.
+/// The public image does not run an offset reader or diagnostics, so the carrier-sense reader alone supplies the LBT
+/// gate with preamble-without-packet evidence in every mode except off.
 #[embassy_executor::task]
 async fn radio_task(
-    peripherals: RadioPeripherals,
+    radio: Radio,
+    led: TxLed,
     cfg: BoardConfig,
     ingress: firmware_common::IngressSender,
     egress: firmware_common::EgressReceiver,
     tx_done: firmware_common::TxDoneSender,
     radio_ctrl: firmware_common::RadioCtrlReceiver,
 ) {
-    let RadioPeripherals { sched, rssi, led } = peripherals;
+    let Radio { sched, rssi, .. } = radio;
     firmware_common::radio::radio_loop_with(
         sched,
         cfg,

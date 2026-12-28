@@ -116,6 +116,11 @@ pub mod power {
         PowerSource::Unknown
     }
 
+    #[cfg(feature = "battery-assume")]
+    pub fn effective_source() -> PowerSource {
+        PowerSource::Unknown
+    }
+
     pub fn supply_sense() -> SupplySense {
         SupplySense::Unsensed
     }

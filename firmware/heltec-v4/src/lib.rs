@@ -23,11 +23,12 @@ use embassy_executor::Spawner;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
+use esp_common::battery_hold::SleepPads;
 use esp_common::flash::Window;
 use esp_common::headless_node::{Board, ConsoleLink, RadioWiring, Role};
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{ADC1, GPIO3, GPIO4, GPIO34, GPIO38, GPIO39, GPIO42, I2C1, SPI3, UART1, UART2};
+use esp_hal::peripherals::{GPIO3, GPIO4, GPIO34, GPIO38, GPIO39, GPIO42, I2C1, SPI3, UART1, UART2};
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
@@ -53,6 +54,17 @@ pub const TX_LED_DUTY_PCT: u8 = 10;
 /// The `storage` partition at 0x81_0000 and the identity partition in the last sector of the 16 MB
 /// part (partitions.csv), checked not to overlap.
 pub const PARTITIONS: Window = Window::new(0x0081_0000, 0x007E_F000, 0x00FF_F000, FlashStorage::SECTOR_SIZE);
+
+/// Pads in deep sleep.
+/// PRG (GPIO0) wakes the chip.
+/// The SX1262 is powered in deep sleep and wakes on a falling edge of NSS (GPIO8), so NSS is held high.
+/// The FEM enable CSD (GPIO2) is held low, and then its LDO enable (GPIO7), whose external pull-up powers the FEM when
+/// the pad is undriven.
+/// Undriven, GPIO36 turns Vext off and GPIO37 disconnects the battery divider through their external resistors.
+const SLEEP_PADS: SleepPads = SleepPads {
+    button: 0,
+    held: &[(8, Level::High), (2, Level::Low), (7, Level::Low)],
+};
 
 // Shared ESP32-S3 modules re-exported from `esp_common`
 pub use esp_common::clock;
@@ -149,9 +161,9 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                 reset: peripherals.GPIO21.into(),
                 // PRG button
                 button: peripherals.GPIO0.into(),
-                // GPIO36 switches Vext on the high side, so the rail powers on driven high
+                // GPIO36 drives the gate of a P-FET, so Vext is on while the pin is low
                 vext: peripherals.GPIO36.into(),
-                vext_on: Level::High,
+                vext_on: Level::Low,
             },
         );
     };
@@ -228,7 +240,11 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
             tx_led: move || led::tx_led(peripherals.LEDC, peripherals.GPIO35, TX_LED_DUTY_PCT),
             panel,
             // Gated by ADC_CTRL
-            battery: move |adc1: ADC1<'static>| battery::battery_task(adc1, peripherals.GPIO1, peripherals.GPIO37),
+            battery: battery::Divider {
+                vbat: peripherals.GPIO1,
+                adc_ctrl: peripherals.GPIO37,
+            },
+            sleep_pads: SLEEP_PADS,
             sources: move |spawner: Spawner| {
                 sources(
                     spawner,

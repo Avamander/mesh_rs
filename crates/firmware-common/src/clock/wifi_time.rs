@@ -237,9 +237,14 @@ fn allowed() -> bool {
     setting().on && netcfg::enabled()
 }
 
-/// Whether a sweep can run: beacon time and the Wi-Fi switch are on and no association is held
+/// Whether a sweep can run: beacon time and the Wi-Fi switch are on, no association is held and battery operation is
+/// not assumed.
 #[must_use]
 pub fn ready() -> bool {
+    #[cfg(feature = "battery-assume")]
+    if crate::power::battery_assumed() {
+        return false;
+    }
     allowed() && !matches!(netcfg::link().state, LinkState::Joined | LinkState::Up)
 }
 

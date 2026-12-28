@@ -41,9 +41,10 @@ use crate::power::PowerMode;
 use crate::radiodiag::{DiagCadence, radio_interest};
 use crate::radiodiag::{NoDiag, RadioDiagSource};
 use crate::transport::{
-    mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_enabled, note_lbt_forced,
-    note_lbt_recovery, note_noise_floor, note_rx, note_rx_error, note_rx_signal, note_sniff_guard_rearm,
-    note_sniff_reinit, note_tx, note_tx_queued_on, note_tx_settled, signal_asleep, signal_retune,
+    TxInProgress, mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_enabled,
+    note_lbt_forced, note_lbt_recovery, note_noise_floor, note_rx, note_rx_error, note_rx_signal,
+    note_sniff_guard_rearm, note_sniff_reinit, note_tx, note_tx_queued_on, note_tx_settled, signal_asleep,
+    signal_retune,
 };
 #[cfg(feature = "repeater")]
 use crate::transport::{note_pacing_state, note_qos_expired, note_qos_refund, note_qos_state};
@@ -2313,7 +2314,10 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
             frame,
         )
         .await?;
-    state.lora.tx().await?;
+    {
+        let _in_progress = TxInProgress::start();
+        state.lora.tx().await?;
+    }
     // Account airtime at completion, and report it so the engine anchors this frame's retransmit deadline here rather
     // than at build time.
     // A full channel drops it and the engine's fallback covers the missed arm.

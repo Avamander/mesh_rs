@@ -213,6 +213,12 @@ impl<S: SpiDevice, B: Wait> Lr20xx<S, B> {
         self.send(&cmd_system::set_sleep_cmd(false, 1)).await
     }
 
+    /// Enter sleep without retention and with the 32 kHz clock off (DS §6.3.1).
+    /// BUSY is high until [`Self::wake`] or a reset.
+    pub async fn sleep_cold(&mut self) -> Result<(), RadioError> {
+        self.send(&cmd_system::set_sleep_cmd(false, 0)).await
+    }
+
     /// The frequency error of the last received packet in Hz, GetLoraPacketStatus bytes 8 to 10 as a signed 24-bit
     /// value (DS §9.9.9).
     pub async fn freq_offset_hz(&mut self) -> Result<i32, RadioError> {

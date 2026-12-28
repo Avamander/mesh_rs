@@ -409,6 +409,14 @@ pub enum NodeSetting {
     BleEnabled(bool),
     /// Whether the board's USB data switch connects USB to the MCU (`usb-data on|off`), applied by the board
     UsbData(bool),
+    /// Cell voltage in millivolts under which the board assumes battery operation, `None` for off (`battery assume`).
+    /// The board handles it, like [`PowerPolicy`](NodeSetting::PowerPolicy).
+    #[cfg(feature = "battery-assume")]
+    BatteryAssume(Option<u16>),
+    /// Cell voltage limits of the low-battery hold, `None` for off (`battery floor`).
+    /// The board handles them, like [`PowerPolicy`](NodeSetting::PowerPolicy).
+    #[cfg(feature = "battery-floor")]
+    BatteryFloor(Option<crate::battery::Limits>),
     /// Relay filter setting, applied by the filter and ignored by the protocol engine.
     /// `key` identifies the setting in the filter's numbering.
     Extension { key: u8, value: u32 },
@@ -838,6 +846,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             | NodeSetting::UsbData(_)
             | NodeSetting::FemRxGain(_)
             | NodeSetting::CadPin(_) => {}
+            #[cfg(feature = "battery-assume")]
+            NodeSetting::BatteryAssume(_) => {}
+            #[cfg(feature = "battery-floor")]
+            NodeSetting::BatteryFloor(_) => {}
             NodeSetting::Extension { key, value } => self.filter.apply_setting(key, value),
             #[cfg(feature = "repeater")]
             NodeSetting::QosMode(mode) => self.qos.set_mode(mode),

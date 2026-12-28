@@ -27,7 +27,7 @@ use lr11xx::update::{self, ImageSource, UpdateError};
 pub use lr11xx::update::{Chip, IMAGE_MAX};
 use sha2::{Digest, Sha256};
 
-/// Retained record length in bytes, which fits the 12 bytes left in the T1000-E retained region
+/// Retained record length in bytes
 pub const RECORD_LEN: usize = 8;
 
 const MAGIC: [u8; 2] = *b"RS";

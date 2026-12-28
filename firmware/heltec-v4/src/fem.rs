@@ -98,7 +98,7 @@ pub async fn init(
 ) -> (Fem, ControlPin) {
     // Building the driver releases any pad hold left on the pin, then drives the LDO high
     let vfem = Output::new(vfem, Level::High, OutputConfig::default());
-    // FEM start-up once the LDO rises, redundant but harmless on a wake that kept it powered
+    // FEM start-up once the LDO rises
     Timer::after_millis(1).await;
 
     // CSD's own pull level identifies the fitted part once the driver releases the pad hold

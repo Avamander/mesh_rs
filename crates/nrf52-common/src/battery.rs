@@ -13,8 +13,8 @@ use embassy_time::{Duration, Timer};
 use firmware_common::battery::{Curve, Gauge};
 use firmware_common::power::{Beat, Cadence, PowerSource};
 
-/// A cell reading is only shown on a display or returned to a companion query,
-/// so a trimmed node reads it four times less often.
+/// Cell sampling interval: 30 s in Full mode and 120 s in the reduced modes.
+/// With `battery-floor`, the next sample after a sample under the floor is due after `CUTOFF_RESAMPLE`.
 const CADENCE: Cadence = Cadence::new(30_000, 120_000, 120_000);
 
 /// The schematic-dependent parameters of a board's cell sense
@@ -131,13 +131,24 @@ pub async fn battery_task(battery: Battery) {
 
     let mut gauge = Gauge::new(sense.curve);
     let mut beat = Beat::new(CADENCE);
+    #[cfg(feature = "battery-floor")]
+    let mut cutoff = firmware_common::battery_floor::Cutoff::new();
     loop {
+        // Sample after the voltage sag of a transmission has ended, since the runtime cutoff compares single samples
+        #[cfg(feature = "battery-floor")]
+        firmware_common::transport::wait_tx_quiet(
+            firmware_common::battery::SAMPLE_AFTER_TX,
+            firmware_common::battery::SAMPLE_WAIT_MAX,
+        )
+        .await;
         let raw = sample(&mut saadc, gate.as_mut()).await;
         let mv = sense.raw_to_mv(raw);
         firmware_common::battery::note_probe(sense.pin_to_mv(raw), mv);
 
         // The supply detector determines the power source, including the charger lines
         let source = firmware_common::power::power_source();
+        #[cfg(feature = "battery-floor")]
+        let resample = cutoff.update(mv, source.on_battery());
         let reading = gauge.update(mv, source, firmware_common::engine::tx_airtime_us());
         firmware_common::battery::note_level(reading.map(|r| r.percent));
         if let Some(reading) = reading {
@@ -150,6 +161,11 @@ pub async fn battery_task(battery: Battery) {
                 reading.percent,
                 supply_text(source),
             );
+        }
+        #[cfg(feature = "battery-floor")]
+        if resample {
+            Timer::after(firmware_common::battery_floor::CUTOFF_RESAMPLE).await;
+            continue;
         }
         beat.next().await;
     }

@@ -111,6 +111,12 @@ pub enum ConfigKey {
     KeepAliveInterval = 47,
     #[n(48)]
     TelemetryModes = 48,
+    #[cfg(feature = "battery-assume")]
+    #[n(49)]
+    BatteryAssume = 49,
+    #[cfg(feature = "battery-floor")]
+    #[n(50)]
+    BatteryFloor = 50,
 }
 
 impl ConfigKey {
@@ -165,6 +171,10 @@ impl ConfigKey {
         ConfigKey::QosOverrides,
         ConfigKey::KeepAliveInterval,
         ConfigKey::TelemetryModes,
+        #[cfg(feature = "battery-assume")]
+        ConfigKey::BatteryAssume,
+        #[cfg(feature = "battery-floor")]
+        ConfigKey::BatteryFloor,
     ];
 
     /// Config store key byte for this setting, matching its CBOR index
@@ -375,6 +385,24 @@ pub enum ConfigValue {
     /// Telemetry modes byte of a chat node, as `SELF_INFO` reports it
     #[n(48)]
     TelemetryModes(#[n(0)] u8),
+    /// Cell voltage in millivolts under which the board assumes battery operation, or `None` when detection is off
+    #[cfg(feature = "battery-assume")]
+    #[n(49)]
+    BatteryAssume(#[n(0)] Option<u16>),
+    /// Cell voltage limits of the low-battery hold, or `None` when the floor is off
+    #[cfg(feature = "battery-floor")]
+    #[n(50)]
+    BatteryFloor(#[n(0)] Option<CellLimits>),
+}
+
+/// Cell voltage limits of the low-battery hold in millivolts
+#[cfg(feature = "battery-floor")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, RecordDecode)]
+pub struct CellLimits {
+    #[n(0)]
+    pub floor_mv: u16,
+    #[n(1)]
+    pub wake_mv: u16,
 }
 
 /// Geographic coordinates in 1e-6 degrees
@@ -439,6 +467,13 @@ impl ConfigValue {
             NodeSetting::GnssUserOff(off) => ConfigValue::GnssUserOff(*off),
             NodeSetting::BleEnabled(on) => ConfigValue::BleEnabled(*on),
             NodeSetting::UsbData(on) => ConfigValue::UsbData(*on),
+            #[cfg(feature = "battery-assume")]
+            NodeSetting::BatteryAssume(mv) => ConfigValue::BatteryAssume(*mv),
+            #[cfg(feature = "battery-floor")]
+            NodeSetting::BatteryFloor(limits) => ConfigValue::BatteryFloor(limits.map(|l| CellLimits {
+                floor_mv: l.floor_mv,
+                wake_mv: l.wake_mv,
+            })),
             NodeSetting::GnssAcquisition {
                 periodic,
                 first_fix_secs,
@@ -543,6 +578,13 @@ impl ConfigValue {
             ConfigValue::GnssUserOff(off) => NodeSetting::GnssUserOff(*off),
             ConfigValue::BleEnabled(on) => NodeSetting::BleEnabled(*on),
             ConfigValue::UsbData(on) => NodeSetting::UsbData(*on),
+            #[cfg(feature = "battery-assume")]
+            ConfigValue::BatteryAssume(mv) => NodeSetting::BatteryAssume(*mv),
+            #[cfg(feature = "battery-floor")]
+            ConfigValue::BatteryFloor(limits) => NodeSetting::BatteryFloor(limits.map(|l| crate::battery::Limits {
+                floor_mv: l.floor_mv,
+                wake_mv: l.wake_mv,
+            })),
             ConfigValue::GnssAcquisition {
                 periodic,
                 first_fix_secs,
@@ -682,6 +724,10 @@ impl ConfigValue {
             ConfigValue::GnssUserOff(_) => ConfigKey::GnssUserOff,
             ConfigValue::BleEnabled(_) => ConfigKey::BleEnabled,
             ConfigValue::UsbData(_) => ConfigKey::UsbData,
+            #[cfg(feature = "battery-assume")]
+            ConfigValue::BatteryAssume(_) => ConfigKey::BatteryAssume,
+            #[cfg(feature = "battery-floor")]
+            ConfigValue::BatteryFloor(_) => ConfigKey::BatteryFloor,
             ConfigValue::GnssAcquisition { .. } => ConfigKey::GnssAcquisition,
             ConfigValue::Repeat(_) => ConfigKey::Repeat,
             ConfigValue::LoopDetect(_) => ConfigKey::LoopDetect,

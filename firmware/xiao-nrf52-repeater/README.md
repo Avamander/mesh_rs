@@ -50,6 +50,8 @@ Pad D0 is wired to the button and a 10 kΩ pull-up on the Wio-SX1262.
 
 A cell on the XIAO's `BAT` pads is read through the board's voltage divider and reported in telemetry and by the `battery` command.
 Without a cell, a board on USB reports the charger's output instead, between 3.8 and 4.2 V.
+Without USB the node stops when the cell falls below 3.3 V, and restarts at 3.6 V or when USB is connected.
+With an LTO, LFP or sodium-ion cell, update over USB and set `battery floor <floor mV> <wake mV>` before unplugging it.
 
 ## Storage
 

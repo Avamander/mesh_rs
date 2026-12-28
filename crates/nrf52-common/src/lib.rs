@@ -14,7 +14,8 @@ pub type Hook = fn() -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Futur
 /// Battery voltage sampling through a resistor divider and its background monitor task
 pub mod battery;
 pub mod boot;
-/// The low-cell boot lock: a flat cell sleeps the node, and the LPCOMP wakes it once charged
+/// Low-battery hold at boot, ended by the wake voltage, bus power or the wake button
+#[cfg(feature = "battery-floor")]
 pub mod boot_lock;
 pub mod clock;
 pub mod config;

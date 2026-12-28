@@ -61,6 +61,25 @@ pub struct Pins {
     pub rxen: Option<Output<'static>>,
 }
 
+/// Reset the chip and send SetSleep, for a boot that stops before [`build`].
+/// A failure is logged.
+/// [`Pins::power`] is high during the exchange and low afterwards.
+/// A chip whose [`Pins::power`] enables only the antenna switch draws its standby current without SetSleep.
+/// `inline` compiles it in the calling crate, so it shares the SPIM code there.
+#[inline]
+pub async fn sleep(spi: &mut SpiDev, pins: &mut Pins) {
+    if let Some(power) = &mut pins.power {
+        power.pin.set_high();
+        Timer::after(power.settle).await;
+    }
+    if let Err(err) = firmware_common::sx1262::reset_and_sleep(spi, &mut pins.reset, &mut pins.busy).await {
+        defmt::warn!("sx1262: SetSleep failed: {=?}", err);
+    }
+    if let Some(power) = &mut pins.power {
+        power.pin.set_low();
+    }
+}
+
 /// Radio scheduler driven by the radio task and its shared diagnostic readers
 pub struct Radio {
     pub sched: Sched,

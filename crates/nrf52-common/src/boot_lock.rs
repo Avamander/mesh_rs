@@ -1,214 +1,178 @@
-//! Low-battery boot protection.
+//! Low-battery hold at boot.
 //!
-//! When the battery voltage is below the radio-operation threshold without bus power, the node enters System OFF.
-//! LPCOMP wakes the chip when charging raises the battery voltage above the configured wake threshold.
-//! A 3.3 V threshold prevents boot for much of the charge range of LiFePO4, LTO, and sodium-ion cells.
+//! A cell under the floor without bus power does not boot the node.
+//! The chip waits in System ON with the radio asleep, the 32 MHz crystal and the SAADC off, and the RTC running.
+//! The cell is read again every [`HOLD_RECHECK`], and bus power and the wake button are polled every [`HOLD_POLL`].
+//! The hold ends with a system reset when the cell reaches the wake voltage, when bus power arrives, or when the wake
+//! button is pressed and released.
 //!
-//! `wake_sixteenths` selects the comparator reference at the input pin in sixteenths of VDD.
-//! Account for the board's voltage divider when selecting the corresponding battery wake voltage.
-//! If the board has a switched divider, its gate is driven high before entering System OFF, which
-//! retains that output.
-//! LPCOMP is configured to wake on an upward crossing of its reference.
-//! The wake button is configured independently, and either source resets the chip, so the check runs again.
+//! With a hold request in retained RAM the boot check compares the cell with the wake voltage instead of the floor.
+//! Every release clears the request.
 //!
-//! Run [`check`] before enabling the SoftDevice while the application owns SAADC, POWER, and LPCOMP.
-
-use alloc::format;
+//! The limits are the stored `battery floor` setting, or the board default from [`BootLock`] when none is stored.
+//! Every cell reading is scaled by the stored `adc.multiplier`.
+//!
+//! Run [`check`] before enabling the SoftDevice while the application owns CLOCK and POWER.
 
 use embassy_nrf::pac;
-use embassy_nrf::pac::lpcomp::vals;
-use firmware_common::battery::Curve;
+use embassy_time::{Duration, Instant, Timer};
+pub use firmware_common::battery_floor::LI_ION_WAKE_MV;
+use firmware_common::battery_floor::{self, BootLockState, Limits};
+use firmware_common::store_task::Mounted;
 
-use crate::gpio_early::{EarlyPin, Pressed, drive_high, drive_low};
+use crate::battery::Battery;
+use crate::gpio_early::{EarlyPin, Pressed, button_held, drive_low};
 
-/// Supply voltage in millivolts used as the LPCOMP VDD reference on nRF52 boards
-const VDD_MV: u32 = 3300;
+/// Interval between cell readings during the hold
+pub const HOLD_RECHECK: Duration = Duration::from_secs(600);
 
-/// Minimum plausible cell voltage in millivolts.
-/// Readings below 1000 mV indicate an unconnected divider because the MCU cannot run from that voltage.
-const PLAUSIBLE_MV: i32 = 1000;
+/// Interval between reads of `USBREGSTATUS` and the wake button `LATCH` bit during the hold
+const HOLD_POLL: Duration = Duration::from_secs(1);
 
-/// A board's boot lock: the voltage floor that blocks boot, and the comparator's wake sense
+/// Default limits of a board and the pins driven low for the hold
 pub struct BootLock {
-    /// The curve that converts the cell voltage to the percent shown in the log line
-    pub curve: Curve,
-    /// Cell millivolts under which the node does not boot on the cell alone
+    /// Cell voltage in millivolts under which the node does not boot without bus power
     pub floor_mv: u16,
-    /// The comparator's reference in sixteenths of VDD, the wake voltage at the pin
-    pub wake_sixteenths: u8,
-    /// AIN0 to AIN7, the divider's tap
-    pub ain: u8,
-    /// The divider's ratio in thousandths, cell over pin
-    pub divider_milli: u16,
-    /// Pin that switches the divider across the cell, driven high during System OFF
-    pub gate: Option<EarlyPin>,
-    /// Supply enables, and signal lines to the parts they supply, driven low before System OFF
+    /// Cell voltage in millivolts that ends the hold
+    pub wake_mv: u16,
+    /// Supply enables, and signal lines to the parts they supply, driven low for the hold
     pub low_pins: &'static [EarlyPin],
 }
 
 impl BootLock {
-    /// Battery wake voltage in millivolts corresponding to `wake_sixteenths` through the divider, before hysteresis
     #[must_use]
-    pub const fn wake_mv(&self) -> u32 {
-        VDD_MV * self.wake_sixteenths as u32 / 16 * self.divider_milli as u32 / 1000
+    pub const fn limits(&self) -> Limits {
+        Limits {
+            floor_mv: self.floor_mv,
+            wake_mv: self.wake_mv,
+        }
     }
 }
 
-/// Boot lock state for one cell reading
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BootLockState {
-    /// The cell powers the node, or the reading is not from a cell
-    Boots,
-    /// Cell voltage is below the threshold, and bus power is present
-    BootsOnBus,
-    /// Cell voltage is below the threshold without bus power
-    Sleeps,
+/// Event that ends the hold
+#[derive(Clone, Copy)]
+enum Release {
+    Cell,
+    BusPower,
+    Button,
 }
 
-impl BootLockState {
-    /// The boot decision as text for the bring-up log line
-    #[must_use]
-    pub const fn label(self) -> &'static str {
+impl Release {
+    const fn label(self) -> &'static str {
         match self {
-            BootLockState::Boots => "node boots",
-            BootLockState::BootsOnBus => "node boots on bus power, cell voltage below threshold",
-            BootLockState::Sleeps => "node sleeps until charging raises cell voltage",
+            Release::Cell => "cell voltage",
+            Release::BusPower => "bus power",
+            Release::Button => "button press",
         }
     }
 }
 
-/// Return the boot lock state for one cell reading
-#[must_use]
-pub fn state(lock: &BootLock, cell_mv: i32, bus_powered: bool) -> BootLockState {
-    if cell_mv < PLAUSIBLE_MV || cell_mv >= i32::from(lock.floor_mv) {
-        BootLockState::Boots
-    } else if bus_powered {
-        BootLockState::BootsOnBus
-    } else {
-        BootLockState::Sleeps
-    }
+/// Cell voltage in millivolts after `adc.multiplier`
+async fn read_cell(battery: &mut Battery) -> i32 {
+    firmware_common::battery::apply_multiplier(crate::battery::read_once(battery).await)
 }
 
-/// Act on the reading: return when the node boots, and put it to sleep otherwise.
-/// The decision is logged on the console first, so a bench log shows why the boot stopped.
-/// `wake` specifies the wake button pin configured for System OFF.
-pub async fn check(lock: &BootLock, cell_mv: i32, wake: Option<(EarlyPin, Pressed)>) {
-    let percent = lock.curve.percent(cell_mv);
-    let floor = i32::from(lock.floor_mv);
-    let wake_mv = lock.wake_mv();
-    match state(lock, cell_mv, crate::supply::bus_powered()) {
-        BootLockState::Boots => return,
-        BootLockState::BootsOnBus => {
-            log_state(format!(
-                "battery: cell {}.{:03} V ({percent}%), below {}.{:03} V radio threshold, booting on bus power",
-                cell_mv / 1000,
-                cell_mv % 1000,
-                floor / 1000,
-                floor % 1000,
-                percent = u32::from(percent),
-            ));
-            return;
-        }
-        BootLockState::Sleeps => {}
-    }
-    log_state(format!(
-        "battery: cell {}.{:03} V ({percent}%), below {}.{:03} V radio threshold without bus power. \
-         Entering System OFF until charging raises cell voltage above {}.{:03} V{}",
-        cell_mv / 1000,
-        cell_mv % 1000,
-        floor / 1000,
-        floor % 1000,
-        wake_mv / 1000,
-        wake_mv % 1000,
-        if wake.is_some() { " or button wake occurs" } else { "" },
-        percent = u32::from(percent),
-    ));
-
-    if let Some(gate) = lock.gate {
-        drive_high(gate);
-    }
-    if !arm_comparator(lock) {
-        log_state(format!(
-            "battery: LPCOMP sampled cell above {}.{:03} V, continuing boot",
-            wake_mv / 1000,
-            wake_mv % 1000,
-        ));
+/// Apply the settings in `store`, read the cell, and return when the node boots, or hold and reset otherwise.
+/// `store` comes from the `mount` function of the board's store module.
+/// `wake` is the wake button, and `sleep_radio` puts the LoRa chip to sleep for the hold.
+pub async fn check(
+    lock: &BootLock,
+    store: &Mounted,
+    battery: &mut Battery,
+    wake: Option<(EarlyPin, Pressed)>,
+    sleep_radio: impl AsyncFnOnce(),
+) {
+    firmware_common::battery::restore_adc_cal(store.adc_milli());
+    battery_floor::init(lock.limits(), store.settings());
+    // No limits while the floor is off
+    let Some(limits) = battery_floor::limits() else {
+        crate::retained::clear_hold_request();
         return;
+    };
+    let cell_mv = read_cell(battery).await;
+    let requested = crate::retained::hold_requested();
+    match battery_floor::state(limits, requested, cell_mv, crate::supply::bus_powered()) {
+        BootLockState::Boots => crate::retained::clear_hold_request(),
+        BootLockState::BootsOnBus => {
+            crate::retained::clear_hold_request();
+            defmt::warn!(
+                "battery: cell {=i32} mV, floor {=u16} mV, wake {=u16} mV, booting on bus power",
+                cell_mv,
+                limits.floor_mv,
+                limits.wake_mv,
+            );
+        }
+        BootLockState::Holds => hold(lock, limits, battery, wake, sleep_radio, cell_mv).await,
     }
-    // Wait for the console to send the log line before the core stops
-    embassy_time::Timer::after_millis(250).await;
+}
+
+/// Switch everything off, wait for a release event, and reset
+async fn hold(
+    lock: &BootLock,
+    limits: Limits,
+    battery: &mut Battery,
+    wake: Option<(EarlyPin, Pressed)>,
+    sleep_radio: impl AsyncFnOnce(),
+    mut cell_mv: i32,
+) -> ! {
+    defmt::warn!(
+        "battery: low-battery hold entered, cell {=i32} mV, floor {=u16} mV, wake {=u16} mV",
+        cell_mv,
+        limits.floor_mv,
+        limits.wake_mv,
+    );
+
+    sleep_radio().await;
     for pin in lock.low_pins {
         drive_low(*pin);
     }
-    crate::power_off::system_off(wake)
-}
+    // Only USBD needs the 32 MHz crystal before the SoftDevice is enabled, and USBD is disabled without bus power
+    pac::CLOCK.tasks_hfclkstop().write_value(1);
+    crate::config::exit_constant_latency();
+    set_saadc_enabled(false);
+    if let Some((pin, pressed)) = wake {
+        // `LATCH` records a press shorter than `HOLD_POLL`, and the GPIOTE handler would clear it
+        crate::power_off::silence_gpiote();
+        crate::power_off::arm_sense(pin, pressed);
+    }
 
-/// Configure and start LPCOMP on the battery sense input.
-/// Returns true when the cell is below the reference so a later upward crossing wakes the chip.
-/// Stops LPCOMP and returns false when the cell is already above the reference.
-fn arm_comparator(lock: &BootLock) -> bool {
-    let comp = pac::LPCOMP;
-    // The SAADC owns the pin while enabled, and LPCOMP cannot share it
-    pac::SAADC.enable().write(|w| w.set_enable(false));
-
-    comp.tasks_stop().write_value(1);
-    comp.enable().write(|w| w.set_enable(vals::Enable::Disabled));
-    comp.psel().write(|w| w.set_psel(vals::PselPsel::from_bits(lock.ain)));
-    comp.refsel().write(|w| w.set_refsel(refsel(lock.wake_sixteenths)));
-    comp.anadetect().write(|w| w.set_anadetect(vals::Anadetect::Up));
-    // 35 mV at the pin, so a cell resting at the reference cannot wake the node on noise
-    comp.hyst().write(|w| w.set_hyst(true));
-    // ANADETECT is the wake path, so no event needs an interrupt behind it
-    comp.intenclr().write(|w| {
-        w.set_ready(true);
-        w.set_down(true);
-        w.set_up(true);
-        w.set_cross(true);
-    });
-    comp.events_ready().write_value(0);
-    comp.events_up().write_value(0);
-    comp.events_down().write_value(0);
-    comp.events_cross().write_value(0);
-    comp.enable().write(|w| w.set_enable(vals::Enable::Enabled));
-    comp.tasks_start().write_value(1);
-
-    // Wait for `EVENTS_READY` (140 µs after `TASKS_START`) before sampling or entering System OFF
-    for _ in 0..20 {
-        if comp.events_ready().read() != 0 {
-            break;
+    let mut pressed_seen = false;
+    let mut recheck = Instant::now() + HOLD_RECHECK;
+    let release = loop {
+        Timer::after(HOLD_POLL).await;
+        if crate::supply::bus_powered() {
+            break Release::BusPower;
         }
-        cortex_m::asm::delay(3200);
-    }
-    comp.events_ready().write_value(0);
-
-    comp.tasks_sample().write_value(1);
-    if comp.result().read().result() == vals::Result::Above {
-        comp.tasks_stop().write_value(1);
-        comp.enable().write(|w| w.set_enable(vals::Enable::Disabled));
-        pac::SAADC.enable().write(|w| w.set_enable(true));
-        return false;
-    }
-    true
-}
-
-/// The REFSEL code for a VDD fraction in sixteenths.
-/// An even count selects an eighths code from 0 to 6, and an odd count selects a sixteenths code from 8 to 15.
-const fn refsel(sixteenths: u8) -> vals::Refsel {
-    let sixteenths = if sixteenths < 1 {
-        1
-    } else if sixteenths > 15 {
-        15
-    } else {
-        sixteenths
+        if let Some((pin, pressed)) = wake {
+            pressed_seen |= pin.latched();
+            // Reset after the release, because the DFU button check at boot reads the same pin
+            if pressed_seen && !button_held(pin, pressed) {
+                break Release::Button;
+            }
+        }
+        if Instant::now() >= recheck {
+            recheck += HOLD_RECHECK;
+            set_saadc_enabled(true);
+            cell_mv = read_cell(battery).await;
+            set_saadc_enabled(false);
+            if battery_floor::state(limits, true, cell_mv, false) == BootLockState::Boots {
+                break Release::Cell;
+            }
+        }
     };
-    vals::Refsel::from_bits(if sixteenths % 2 == 0 {
-        sixteenths / 2 - 1
-    } else {
-        8 + sixteenths / 2
-    })
+
+    crate::retained::clear_hold_request();
+    defmt::warn!(
+        "battery: low-battery hold ended by {=str}, cell {=i32} mV, floor {=u16} mV, wake {=u16} mV, resetting",
+        release.label(),
+        cell_mv,
+        limits.floor_mv,
+        limits.wake_mv,
+    );
+    cortex_m::peripheral::SCB::sys_reset()
 }
 
-/// Log a boot lock state line over defmt
-fn log_state(line: alloc::string::String) {
-    defmt::warn!("{=str}", line.as_str());
+/// Enable or disable the SAADC, which retains its channel configuration while disabled
+fn set_saadc_enabled(on: bool) {
+    pac::SAADC.enable().write(|w| w.set_enable(on));
 }

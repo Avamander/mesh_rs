@@ -16,6 +16,8 @@ panic-stash = []
 radio-update = ["firmware-common/radio-update"]
 softdevice = ["dep:nrf-softdevice"]
 boot-markers = []
+# The low-battery hold at boot with its `battery floor` setting, for a board that passes a `BootLock`
+battery-floor = ["firmware-common/battery-floor"]
 sx1262 = ["dep:lora-phy", "dep:embedded-hal-bus"]
 qspi-store = []
 # The external store on an 8 MB part, with quad access and the 8 MB layout

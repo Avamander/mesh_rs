@@ -2,15 +2,79 @@
 //!
 //! Enabling the SoftDevice transfers NVMC ownership to the stack.
 //! Direct writes then fault, so the application uses the stack's driver, which schedules erases between radio events.
-//! The build selects the appropriate driver at compile time through type aliases: blocking without the SoftDevice and
-//! async with it.
+//! The build selects the appropriate driver at compile time as [`Internal`]: blocking without the SoftDevice and async
+//! with it.
 //! Each board constructs its own driver.
 
 /// The driver internal flash is reached through on this build
 #[cfg(not(feature = "softdevice"))]
 pub type Internal = embassy_nrf::nvmc::Nvmc<'static>;
+/// The driver internal flash is reached through on this build.
+/// One type covers the time before and after the SoftDevice is enabled, so the store code is compiled once.
 #[cfg(feature = "softdevice")]
-pub type Internal = nrf_softdevice::Flash;
+pub enum Internal {
+    /// Read access before the SoftDevice is enabled, for the low-battery boot check.
+    /// Writes and erases return [`Error::Failed`].
+    #[cfg(feature = "battery-floor")]
+    ReadOnly(embassy_nrf::nvmc::Nvmc<'static>),
+    /// The stack's driver
+    Stack(nrf_softdevice::Flash),
+}
+
+#[cfg(feature = "softdevice")]
+mod stack {
+    use embedded_storage_async::nor_flash::{ErrorType, NorFlash, ReadNorFlash};
+    use nrf_softdevice::Flash;
+
+    use super::{Error, Internal};
+
+    impl ErrorType for Internal {
+        type Error = Error;
+    }
+
+    impl ReadNorFlash for Internal {
+        const READ_SIZE: usize = <Flash as ReadNorFlash>::READ_SIZE;
+
+        async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Error> {
+            match self {
+                #[cfg(feature = "battery-floor")]
+                Internal::ReadOnly(nvmc) => {
+                    embedded_storage::nor_flash::ReadNorFlash::read(nvmc, offset, bytes).map_err(|_| Error::Failed)
+                }
+                Internal::Stack(flash) => flash.read(offset, bytes).await,
+            }
+        }
+
+        fn capacity(&self) -> usize {
+            match self {
+                #[cfg(feature = "battery-floor")]
+                Internal::ReadOnly(nvmc) => embedded_storage::nor_flash::ReadNorFlash::capacity(nvmc),
+                Internal::Stack(flash) => flash.capacity(),
+            }
+        }
+    }
+
+    impl NorFlash for Internal {
+        const WRITE_SIZE: usize = <Flash as NorFlash>::WRITE_SIZE;
+        const ERASE_SIZE: usize = <Flash as NorFlash>::ERASE_SIZE;
+
+        async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+            match self {
+                #[cfg(feature = "battery-floor")]
+                Internal::ReadOnly(_) => Err(Error::Failed),
+                Internal::Stack(flash) => flash.write(offset, bytes).await,
+            }
+        }
+
+        async fn erase(&mut self, from: u32, to: u32) -> Result<(), Error> {
+            match self {
+                #[cfg(feature = "battery-floor")]
+                Internal::ReadOnly(_) => Err(Error::Failed),
+                Internal::Stack(flash) => flash.erase(from, to).await,
+            }
+        }
+    }
+}
 
 /// Error type returned by [`Internal`]
 #[cfg(not(feature = "softdevice"))]

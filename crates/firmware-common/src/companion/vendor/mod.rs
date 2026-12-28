@@ -661,6 +661,10 @@ fn dispatch(line: &[u8]) -> Option<Outcome> {
         ConsoleCommand::Radio => radio_report(),
         ConsoleCommand::Cad => cad_report(),
         ConsoleCommand::Battery => battery_report(),
+        #[cfg(feature = "battery-assume")]
+        ConsoleCommand::BatteryAssume(cmd) => power::battery_assume(cmd),
+        #[cfg(feature = "battery-floor")]
+        ConsoleCommand::BatteryFloor(cmd) => power::battery_floor(cmd),
         ConsoleCommand::Adc(cmd) => adc_report(cmd),
         ConsoleCommand::SetPrivateKey(key) => set_private_key(key),
         ConsoleCommand::Tz(cmd) => tz_command(cmd),

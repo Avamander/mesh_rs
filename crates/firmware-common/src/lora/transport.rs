@@ -4,6 +4,7 @@
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Instant, Timer};
 use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Count of radios that one node's engine feeds.
@@ -284,6 +285,61 @@ pub(crate) fn note_tx_settled(transport: usize) {
         .tx_queued
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     TX_SETTLED.signal(());
+}
+
+/// Transmissions in progress on all transports
+static TX_ACTIVE: AtomicU32 = AtomicU32::new(0);
+
+/// Uptime in milliseconds, truncated to 32 bits, at the end of the latest transmission on any transport.
+/// Zero before the first transmission, which [`wait_tx_quiet`] reads as a transmission that ended at boot.
+static TX_ENDED_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Uptime in milliseconds, truncated to 32 bits
+fn uptime_ms32() -> u32 {
+    Instant::now().as_millis() as u32
+}
+
+/// Guard that counts one transmission as in progress until dropped, covering failed and cancelled transmissions
+pub(crate) struct TxInProgress;
+
+impl TxInProgress {
+    pub(crate) fn start() -> TxInProgress {
+        TX_ACTIVE.fetch_add(1, Ordering::Relaxed);
+        TxInProgress
+    }
+}
+
+impl Drop for TxInProgress {
+    fn drop(&mut self) {
+        TX_ENDED_MS.store(uptime_ms32(), Ordering::Relaxed);
+        // Pairs with the `Acquire` load in `wait_tx_quiet`, which then reads the end time stored above
+        TX_ACTIVE.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Wait until no transmission is in progress on any transport and `quiet` has passed since the latest one ended.
+/// Return after `limit` at the latest, including when a transmission was more recent than `quiet`.
+pub async fn wait_tx_quiet(quiet: Duration, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    loop {
+        let active = TX_ACTIVE.load(Ordering::Acquire) > 0;
+        let ended_ms = TX_ENDED_MS.load(Ordering::Relaxed);
+        // Read after `ended_ms`, since an end time later than `now` would wrap the subtraction below
+        let now = Instant::now();
+        let Some(left) = deadline.checked_duration_since(now).filter(|left| left.as_ticks() > 0) else {
+            return;
+        };
+        let rest = if active {
+            quiet
+        } else {
+            let since_ms = (now.as_millis() as u32).wrapping_sub(ended_ms);
+            match quiet.checked_sub(Duration::from_millis(u64::from(since_ms))) {
+                Some(rest) if rest.as_ticks() > 0 => rest,
+                _ => return,
+            }
+        };
+        Timer::after(rest.min(left)).await;
+    }
 }
 
 /// Wait until every frame accepted for transmit on any transport has left, so a reply booked

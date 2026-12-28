@@ -36,7 +36,7 @@ use crate::status_pages::{self, Drawn, Info, Live, LongPress, Page, Placement, S
 /// Redraw interval (20 Hz) for scrolling text bands
 const MARQUEE_TICK: Duration = Duration::from_millis(50);
 /// Time the power-off frame is visible before the display turns off for sleep
-const POWER_OFF_HOLD: Duration = Duration::from_millis(800);
+pub const POWER_OFF_HOLD: Duration = Duration::from_millis(800);
 
 /// Interval between image shifts to reduce OLED burn-in
 const BURN_IN_STEP_MS: u64 = 3 * 60 * 1000;
@@ -431,6 +431,18 @@ pub fn request_dark() {
 /// Resolves once the panel is dark after [`request_dark`]
 pub fn wait_dark() -> impl Future<Output = ()> {
     DARK.wait()
+}
+
+/// Resolves on [`request_dark`], for a panel loop other than [`run`].
+/// The loop shows [`power_off_rows`] for [`POWER_OFF_HOLD`], turns the panel off, calls [`note_dark`], and draws no
+/// further frame.
+pub fn dark_requested() -> impl Future<Output = ()> {
+    POWER_OFF.wait()
+}
+
+/// Resolve [`wait_dark`]
+pub fn note_dark() {
+    DARK.signal(());
 }
 
 /// Source of a frame: the page, the readings behind it, and when its bands started moving
@@ -850,13 +862,26 @@ async fn follow_until_released<P: LitPanel, B: Buttons, H: PanelHooks>(
     }
 }
 
+/// Title and detail of the power-off frame
+#[must_use]
+pub fn power_off_rows() -> (&'static str, &'static str) {
+    #[cfg(feature = "battery-floor")]
+    if crate::power::battery_empty() {
+        // Split after the colon, because the text is wider than a 128-pixel panel
+        const ROWS: (&str, &str) = crate::power::BATTERY_EMPTY_TEXT.split_at(15);
+        return ROWS;
+    }
+    ("Powering off", "")
+}
+
 /// Show the power-off frame long enough to read, put the panel out, signal the power-off task, and never draw again,
 /// since the core stops next and a redraw would relight what System OFF latches.
 async fn dark_for_power_off<P: LitPanel>(panel: &mut P, p: &Policy<P::Color>, lit: bool) -> ! {
     let mut lit = lit;
-    show_message(panel, p, &mut lit, "Powering off", "").await;
+    let (title, detail) = power_off_rows();
+    show_message(panel, p, &mut lit, title, detail).await;
     Timer::after(POWER_OFF_HOLD).await;
     panel.dark().await;
-    DARK.signal(());
+    note_dark();
     core::future::pending().await
 }

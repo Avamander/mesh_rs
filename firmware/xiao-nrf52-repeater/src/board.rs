@@ -12,6 +12,7 @@ use embassy_nrf::{Peri, peripherals};
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use nrf52_common::battery::{Battery, Sense};
+use nrf52_common::boot_lock::{BootLock, LI_ION_WAKE_MV};
 use nrf52_common::gpio_early::ActiveLevel;
 use nrf52_common::qspi_nor::{Flash, P25Q16H};
 use nrf52_common::sx1262::{Pins, SpiDev};
@@ -21,6 +22,14 @@ pub const LED_ACTIVE: ActiveLevel = ActiveLevel::Low;
 
 /// The XIAO nRF52840 and Sense v1.1 cell divider, 1 MΩ over 510 kΩ into AIN7
 const CELL: Sense = nrf52_common::xiao_cell::sense(nrf52_common::xiao_cell::V1_1_DIVIDER_MILLI);
+
+/// Low-battery hold limits: a 3.3 V floor and a 3.6 V wake voltage.
+/// `READ_BAT` is driven low during the hold as while running, which keeps AIN7 within its rated voltage.
+pub const BOOT_LOCK: BootLock = BootLock {
+    floor_mv: 3300,
+    wake_mv: LI_ION_WAKE_MV,
+    low_pins: &[],
+};
 
 /// SX1262 lines on the Wio-SX1262's side headers. DIO2 switches the antenna and DIO3 powers the 1.8 V TCXO
 pub struct Radio {

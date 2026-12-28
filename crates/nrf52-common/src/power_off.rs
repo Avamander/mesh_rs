@@ -29,7 +29,14 @@ use crate::gpio_early::{EarlyPin, Pressed};
 /// Call with the node already prepared.
 /// Every driven pin keeps its last level because System OFF latches pad state, keeping any
 /// backup rail enabled.
+/// After the low-battery cutoff, the hold request is stored and the chip resets instead, so the boot check holds the
+/// node until the cell reaches the wake voltage.
 pub fn system_off(wake: Option<(EarlyPin, Pressed)>) -> ! {
+    #[cfg(feature = "battery-floor")]
+    if firmware_common::power::battery_empty() {
+        crate::retained::request_hold();
+        cortex_m::peripheral::SCB::sys_reset();
+    }
     silence_gpiote();
     if let Some((pin, pressed)) = wake {
         arm_sense(pin, pressed);
@@ -114,7 +121,7 @@ fn arm_level_change(pin: EarlyPin) {
 /// disable the wake source, and a board that wakes only by that press would not restart.
 /// Masked at
 /// the NVIC and disabled at the peripheral: the first stops the handler, the second the event.
-fn silence_gpiote() {
+pub(crate) fn silence_gpiote() {
     interrupt::GPIOTE.disable();
     pac::GPIOTE.intenclr(0).write(|w| w.set_port(true));
 }
@@ -132,7 +139,7 @@ fn wait_released(pin: EarlyPin, pressed: Pressed) {
 /// Configure `pin` as an input whose sense level is the pressed one, which a System OFF chip wakes on.
 /// The pull settles the line before SENSE is enabled (nRF52840 PS v1.11 §6.9), since a line at the sense level sets its
 /// LATCH bit, and a bit that is set at System OFF entry wakes the chip at once.
-fn arm_sense(pin: EarlyPin, pressed: Pressed) {
+pub(crate) fn arm_sense(pin: EarlyPin, pressed: Pressed) {
     let (pull, sense) = match pressed {
         Pressed::Low => (vals::Pull::Pullup, vals::Sense::Low),
         Pressed::High => (vals::Pull::Pulldown, vals::Sense::High),

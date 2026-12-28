@@ -2,6 +2,8 @@
 
 pub mod addr_fmt;
 pub mod battery;
+#[cfg(feature = "battery-floor")]
+pub mod battery_floor;
 pub mod bulk;
 pub mod charger;
 #[cfg(feature = "hwcrypto-cc310")]

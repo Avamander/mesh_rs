@@ -87,8 +87,20 @@ async fn run_as<X: Extension, A: AddonSet>(
 
     let started = nrf52_common::boot::start(&BOARD, None, &[], init_heap);
     let b = board::split(started.peripherals);
-    let cell = b.power.cell(Irqs);
-    let (spi, pins) = b.radio.sx1262(Irqs);
+    let mut cell = b.power.cell(Irqs);
+    let (mut spi, mut pins) = b.radio.sx1262(Irqs);
+    let mut flash = b.nor.flash();
+
+    // Read and clear `RESETREAS` before the boot check, so the reset that ends a hold is not added to this boot's cause
+    nrf52_common::clock::capture_reset_reason();
+
+    // Run the boot check before the radio starts.
+    // The mount leaves the flash in deep power-down for the hold.
+    let mounted = nrf52_common::storage::mount(&mut flash).await;
+    nrf52_common::boot_lock::check(&board::BOOT_LOCK, &mounted, &mut cell, None, async || {
+        nrf52_common::sx1262::sleep(&mut spi, &mut pins).await
+    })
+    .await;
 
     nrf52_common::repeater::run::<X, A>(
         spawner,
@@ -97,9 +109,10 @@ async fn run_as<X: Extension, A: AddonSet>(
             usbd: b.usbd,
             irqs: Irqs,
             rng: b.rng,
-            nvmc: b.nvmc,
+            nvmc: embassy_nrf::nvmc::Nvmc::new(b.nvmc),
             hfxo: started.hfxo,
-            store: b.nor.flash(),
+            store: flash,
+            mounted,
             cfg,
             identity_offset: node_config::FLASH_OFFSET,
             identity_page: node_config::FLASH_PAGE_SIZE,
@@ -110,9 +123,22 @@ async fn run_as<X: Extension, A: AddonSet>(
             heap_stats,
             gnss: None,
             panel_cmds: None,
-            extras: async move |spawner: Spawner, _: nrf52_common::repeater::Booted| {
+            extras: async move |spawner: Spawner, booted: nrf52_common::repeater::Booted| {
                 // The cell is the mandatory first record of every telemetry reply
                 spawner.spawn(nrf52_common::battery::battery_task(cell).expect("spawn battery"));
+                // RESET is the only button, so RESET or a USB cable wakes the node from System OFF.
+                // System OFF retains the low level of `READ_BAT`.
+                spawner.spawn(
+                    nrf52_common::tasks::power_off_task(nrf52_common::tasks::PowerOffHooks {
+                        before_prepare: None,
+                        radio_ctrl: Some(booted.radio_ctrl),
+                        gnss: None,
+                        steps: firmware_common::power_off::NoHooks,
+                        after_prepare: None,
+                        wake: None,
+                    })
+                    .expect("spawn power off"),
+                );
                 sources(spawner, b.spare);
             },
         },

@@ -112,17 +112,92 @@ pub fn default_contacts_kept() -> Vec<ContactRecord> {
     Vec::with_capacity(mesh_core::budget::MAX_CONTACTS)
 }
 
-/// Mounts `session` and reads what boot requires, without writing.
+/// Mounted store, with the records of the low-battery boot check
+pub struct Mounted {
+    /// `Err` if the flash did not respond or is not the part the build drives
+    stores: Result<Stores, ()>,
+    /// Whether the store was mounted when its settings were read
+    readable: bool,
+    settings: Vec<NodeSetting>,
+    adc_cal: Option<records::AdcCalRecord>,
+}
+
+impl Mounted {
+    /// Result for a flash that cannot be accessed
+    #[must_use]
+    pub const fn unavailable() -> Mounted {
+        Mounted {
+            stores: Err(()),
+            readable: false,
+            settings: Vec::new(),
+            adc_cal: None,
+        }
+    }
+
+    /// Whether the flash responded and is the part the build drives
+    #[must_use]
+    pub const fn available(&self) -> bool {
+        self.stores.is_ok()
+    }
+
+    /// Stored settings, empty if the store is blank, damaged or written with another layout
+    #[must_use]
+    pub fn settings(&self) -> &[NodeSetting] {
+        &self.settings
+    }
+
+    /// Stored `adc.multiplier` in thousandths, or `None` if no factor could be read
+    #[must_use]
+    pub fn adc_milli(&self) -> Option<u16> {
+        self.adc_cal.as_ref().map(|record| record.milli)
+    }
+}
+
+/// Mounts `session` and reads the settings and the battery-ADC calibration, without writing
+pub async fn mount<F: NorFlash + MultiwriteNorFlash>(session: &mut F) -> Mounted {
+    let mut mounted = Mounted::unavailable();
+    match Stores::mount(session).await {
+        Ok(mut stores) => {
+            if stores.state() == MountState::Mounted {
+                mounted.readable = true;
+                read_check_records(&mut stores, session, &mut mounted).await;
+            }
+            mounted.stores = Ok(stores);
+        }
+        Err(_) => defmt::warn!("storage: flash did not respond"),
+    }
+    mounted
+}
+
+/// Mounts `session` and reads what boot requires, as [`mount`] followed by [`open_mounted`]
+pub async fn open<F, X>(mut session: Health<F>, contacts_kept: Vec<ContactRecord>) -> Boot<X>
+where
+    F: NorFlash + MultiwriteNorFlash,
+    X: BootExt,
+{
+    let mounted = mount(&mut session).await;
+    open_mounted(session, mounted, contacts_kept).await
+}
+
+/// Reads what boot requires from the store in `mounted`, and writes only to lay out a blank store.
 /// `contacts_kept` is the buffer for the resident contact tier, the largest single boot allocation.
 /// A board with PSRAM to spare reserves it there, and the default is an internal `Vec::with_capacity`.
-pub async fn open<F, X>(mut session: Health<F>, contacts_kept: Vec<ContactRecord>) -> Boot<X>
+pub async fn open_mounted<F, X>(mut session: Health<F>, store: Mounted, contacts_kept: Vec<ContactRecord>) -> Boot<X>
 where
     F: NorFlash + MultiwriteNorFlash,
     X: BootExt,
 {
     let mut boot = Boot::<X>::empty();
     let mut mounted = false;
-    match Stores::mount(&mut session).await {
+    let Mounted {
+        stores,
+        readable,
+        settings,
+        adc_cal,
+    } = store;
+    boot.settings = settings;
+    boot.adc_cal = adc_cal;
+    match stores {
         Ok(mut stores) => {
             // A blank chip holds nothing to lose, so it is laid out here rather than waiting for a confirm.
             // Foreign or stock contents are formatted only after the operator confirms.
@@ -132,24 +207,10 @@ where
                     defmt::warn!("storage: formatting the blank store failed");
                 }
             }
-            if stores.state() == MountState::Mounted {
+            // A corrupt record found by the settings read quarantines the store while reading the remaining records
+            if readable || stores.state() == MountState::Mounted {
                 mounted = true;
-                boot.settings = read_settings(&mut stores, &mut session).await;
-                #[cfg(feature = "login")]
-                {
-                    boot.login = read_login(&mut stores, &mut session).await;
-                }
-                #[cfg(feature = "net")]
-                {
-                    boot.wifi = read_wifi(&mut stores, &mut session).await;
-                }
-                boot.last_fix = read_last_fix(&mut stores, &mut session).await;
-                boot.stats = read_stats(&mut stores, &mut session).await;
-                boot.acl = read_acl(&mut stores, &mut session).await;
-                boot.freqcal = read_freqcal(&mut stores, &mut session).await;
-                boot.adc_cal = read_adc_cal(&mut stores, &mut session).await;
-                boot.discovery = read_discovery(&mut stores, &mut session).await;
-                boot.dedup = read_dedup(&mut stores, &mut session).await;
+                let seeded = read_singles(&mut stores, &mut session, &mut boot).await;
                 // Nothing above queues a write, so the extension's writes queued after it receives its records
                 // are the first boot writes.
                 read_ext(&mut stores, &mut session, &mut boot.ext).await;
@@ -158,14 +219,6 @@ where
                 // channel fetches plus further scans.
                 let (mut channels, contacts) =
                     read_contacts_partition(&mut stores, &mut session, contacts_kept, &mut boot.ext).await;
-                let seeded = read_single::<records::ChannelsSeededRecord, _>(
-                    &mut stores,
-                    &mut session,
-                    SingleKey::ChannelsSeeded,
-                    "channel seed marker",
-                )
-                .await
-                .is_some();
                 let seed = records::seed_channels(&mut channels, seeded, &records::default_channel_records());
                 queue_channel_seed(seed);
                 boot.channels = channels;
@@ -192,7 +245,8 @@ where
             crate::flash_store::set_mount_state(stores.state());
             boot.stores = Ok(stores);
         }
-        Err(_) => defmt::warn!("storage: flash did not respond"),
+        // Logged when the mount failed
+        Err(()) => {}
     }
     // Signalled on every path, because a consumer waiting on the boot read must be released when
     // nothing is stored as well as when records are.
@@ -201,25 +255,96 @@ where
     boot
 }
 
-/// Reads config store settings. Skips unreadable records to avoid failing the boot
-async fn read_settings<F: NorFlash + MultiwriteNorFlash>(stores: &mut Stores, session: &mut F) -> Vec<NodeSetting> {
-    let mut settings = Vec::new();
+/// Reads the settings and the battery-ADC calibration into `mounted`.
+/// Skips a record that is absent, unreadable or has an unknown value, and a record whose read faults.
+async fn read_check_records<F: NorFlash + MultiwriteNorFlash>(
+    stores: &mut Stores,
+    session: &mut F,
+    mounted: &mut Mounted,
+) {
     let mut buf = [0u8; RECORD_BUF];
-    for key in ConfigKey::ALL {
-        match stores.config_get(session, key.byte(), &mut buf).await {
-            Ok(Some(len)) => match records::from_slice::<ConfigRecord>(&buf[..len]) {
-                Ok(record) => match record.value.to_setting_checked() {
-                    Some(setting) => settings.push(setting),
-                    // Drop nonsense values to preserve safe defaults
-                    None => defmt::warn!("storage: dropping unmappable config value"),
-                },
-                Err(_) => defmt::warn!("storage: unreadable config value"),
+    for key in ConfigKey::ALL.iter().map(|key| Some(*key)).chain([None]) {
+        let byte = key.map_or(SingleKey::AdcCal.byte(), ConfigKey::byte);
+        let bytes = match stores.config_get(session, byte, &mut buf).await {
+            Ok(Some(len)) => buf.get(..len).unwrap_or(&[]),
+            Ok(None) => continue,
+            Err(_) => {
+                defmt::warn!("storage: setting 0x{=u8:x} read failed", byte);
+                continue;
+            }
+        };
+        if key.is_none() {
+            restore(bytes, &mut mounted.adc_cal, "adc calibration");
+            continue;
+        }
+        match records::from_slice::<ConfigRecord>(bytes) {
+            // Drop nonsense values to preserve safe defaults
+            Ok(record) => match record.value.to_setting_checked() {
+                Some(setting) => mounted.settings.push(setting),
+                None => defmt::warn!("storage: dropping unmappable config value"),
             },
-            Ok(None) => {}
-            Err(_) => defmt::warn!("storage: config value read failed"),
+            Err(_) => defmt::warn!("storage: unreadable config value"),
         }
     }
-    settings
+}
+
+/// Single-value records every node restores after the low-battery boot check, with the name of each in the log
+const SINGLES: &[(SingleKey, &str)] = &[
+    #[cfg(feature = "login")]
+    (SingleKey::Login, "login config"),
+    #[cfg(feature = "net")]
+    (SingleKey::Wifi, "wifi credentials"),
+    (SingleKey::LastFix, "last fix"),
+    (SingleKey::Stats, "lifetime totals"),
+    (SingleKey::Acl, "room permissions"),
+    (SingleKey::Freqcal, "frequency offset"),
+    (SingleKey::Discovery, "discovery setting"),
+    (SingleKey::Dedup, "dedup snapshot"),
+    (SingleKey::ChannelsSeeded, "channel seed marker"),
+];
+
+/// Reads [`SINGLES`] into `boot` and returns whether the channel seed marker is stored.
+/// Skips a record that is absent or unreadable, and a record whose read faults.
+async fn read_singles<F: NorFlash + MultiwriteNorFlash, X>(
+    stores: &mut Stores,
+    session: &mut F,
+    boot: &mut Boot<X>,
+) -> bool {
+    let mut seeded: Option<records::ChannelsSeededRecord> = None;
+    let mut buf = [0u8; RECORD_BUF];
+    for &(key, label) in SINGLES {
+        let bytes = match stores.single_get(session, key, &mut buf).await {
+            Ok(Some(len)) => buf.get(..len).unwrap_or(&[]),
+            Ok(None) => continue,
+            Err(_) => {
+                defmt::warn!("storage: {=str} read failed", label);
+                continue;
+            }
+        };
+        match key {
+            #[cfg(feature = "login")]
+            SingleKey::Login => restore(bytes, &mut boot.login, label),
+            #[cfg(feature = "net")]
+            SingleKey::Wifi => restore(bytes, &mut boot.wifi, label),
+            SingleKey::LastFix => restore(bytes, &mut boot.last_fix, label),
+            SingleKey::Stats => restore(bytes, &mut boot.stats, label),
+            SingleKey::Acl => restore(bytes, &mut boot.acl, label),
+            SingleKey::Freqcal => restore(bytes, &mut boot.freqcal, label),
+            SingleKey::Discovery => restore(bytes, &mut boot.discovery, label),
+            SingleKey::Dedup => restore(bytes, &mut boot.dedup, label),
+            SingleKey::ChannelsSeeded => restore(bytes, &mut seeded, label),
+            _ => {}
+        }
+    }
+    seeded.is_some()
+}
+
+/// Decodes `bytes` into `slot`, or logs a warning when the record is unreadable
+fn restore<T: records::Record>(bytes: &[u8], slot: &mut Option<T>, label: &str) {
+    match records::from_slice::<T>(bytes) {
+        Ok(record) => *slot = Some(record),
+        Err(_) => defmt::warn!("storage: unreadable {=str}", label),
+    }
 }
 
 /// Restores channels and contacts in a single scan of the shared CONTACTS partition.
@@ -325,102 +450,4 @@ fn queue_channel_seed(seed: records::ChannelSeed) {
             version: records::RECORD_VERSION,
         }));
     }
-}
-
-/// Reads and decodes one single-value record.
-/// Returns `None` if the record is absent or unreadable, or if the read faults.
-/// The last two cases log a warning that names the record by `label`.
-async fn read_single<T, F>(stores: &mut Stores, session: &mut F, key: SingleKey, label: &'static str) -> Option<T>
-where
-    T: for<'b> minicbor::Decode<'b, ()> + records::Record,
-    F: NorFlash + MultiwriteNorFlash,
-{
-    let mut buf = [0u8; RECORD_BUF];
-    match stores.single_get(session, key, &mut buf).await {
-        Ok(Some(len)) => match records::from_slice::<T>(&buf[..len]) {
-            Ok(record) => Some(record),
-            Err(_) => {
-                defmt::warn!("storage: unreadable {=str}", label);
-                None
-            }
-        },
-        Ok(None) => None,
-        Err(_) => {
-            defmt::warn!("storage: {=str} read failed", label);
-            None
-        }
-    }
-}
-
-/// Read the last known position record
-fn read_last_fix<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::LastFixRecord>> {
-    read_single(stores, session, SingleKey::LastFix, "last fix")
-}
-
-#[cfg(feature = "login")]
-fn read_login<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::LoginRecord>> {
-    read_single(stores, session, SingleKey::Login, "login config")
-}
-
-/// Reads the network credentials
-#[cfg(feature = "net")]
-fn read_wifi<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::WifiRecord>> {
-    read_single(stores, session, SingleKey::Wifi, "wifi credentials")
-}
-
-/// Reads the lifetime totals
-fn read_stats<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::StatsRecord>> {
-    read_single(stores, session, SingleKey::Stats, "lifetime totals")
-}
-
-/// Reads the room permissions
-fn read_acl<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::AclRecord>> {
-    read_single(stores, session, SingleKey::Acl, "room permissions")
-}
-
-/// Reads the adopted frequency offset
-fn read_freqcal<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::FreqCalRecord>> {
-    read_single(stores, session, SingleKey::Freqcal, "frequency offset")
-}
-
-/// Reads the battery-ADC calibration factor
-fn read_adc_cal<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::AdcCalRecord>> {
-    read_single(stores, session, SingleKey::AdcCal, "adc calibration")
-}
-
-/// Reads the public-channel discovery enable setting
-fn read_discovery<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::DiscoveryRecord>> {
-    read_single(stores, session, SingleKey::Discovery, "discovery setting")
-}
-
-/// Reads the dedup snapshot
-fn read_dedup<F: NorFlash + MultiwriteNorFlash>(
-    stores: &mut Stores,
-    session: &mut F,
-) -> impl Future<Output = Option<records::DedupRecord>> {
-    read_single(stores, session, SingleKey::Dedup, "dedup snapshot")
 }

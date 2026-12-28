@@ -40,6 +40,11 @@ login = []
 # Repeater airtime QoS scheduling, telemetry and control channel wiring.
 repeater = ["mesh-core/repeater"]
 
+# Battery detection by cell voltage and its `battery assume` setting, for a board that cannot sense external power
+battery-assume = ["mesh-core/battery-assume"]
+# Low-battery limits and their `battery floor` setting, for a board with the low-battery hold at boot
+battery-floor = ["mesh-core/battery-floor"]
+
 # Timed power-off, for a board whose RTC alarm wakes the MCU
 rtc-wake = ["mesh-core/rtc-wake"]
 

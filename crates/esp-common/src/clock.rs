@@ -64,9 +64,21 @@ pub fn reset_cause() -> ResetCause {
             | SocResetReason::SysRtcWdt
             | SocResetReason::SysSuperWdt,
         ) => ResetCause::Watchdog,
+        #[cfg(feature = "battery-floor")]
+        Some(SocResetReason::CoreDeepSleep) if woke_on_timer() => ResetCause::WokeAlarm,
         Some(SocResetReason::CoreDeepSleep) => ResetCause::WokeButton,
         _ => ResetCause::Warm,
     }
+}
+
+/// Whether the RTC timer alone ended the last sleep.
+/// A light sleep replaces the wake source of the boot.
+#[cfg(feature = "battery-floor")]
+fn woke_on_timer() -> bool {
+    use esp_hal::rtc_cntl::{WakeupSource, wakeup_cause};
+
+    let cause = wakeup_cause();
+    !cause.is_empty() && cause.iter().all(|source| source == WakeupSource::Timer)
 }
 
 /// Persistent 8-byte checkpoint record in `rtc_fast` RAM (magic, warm-boot count, and Unix epoch)

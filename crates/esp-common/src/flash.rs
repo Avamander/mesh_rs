@@ -92,7 +92,7 @@ pub struct Flash {
 }
 
 impl Flash {
-    /// Take ownership of `FlashStorage` after the boot-time identity read
+    /// Take ownership of `FlashStorage`, with store sessions restricted to `window`
     #[must_use]
     pub fn new(inner: FlashStorage<'static>, window: Window) -> Flash {
         #[cfg(feature = "wide-flash")]
@@ -101,7 +101,7 @@ impl Flash {
     }
 
     /// The ROM-path driver, for the identity and calibration partitions below 16 MiB
-    fn low(&mut self) -> &mut FlashStorage<'static> {
+    pub(crate) fn low(&mut self) -> &mut FlashStorage<'static> {
         #[cfg(feature = "wide-flash")]
         return self.inner.low();
         #[cfg(not(feature = "wide-flash"))]

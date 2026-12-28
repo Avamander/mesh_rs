@@ -22,7 +22,7 @@ The default template is `meshcore/{iata}/{device}/{type}`.
 | Type        | Writer            | Content                                                                     |
 |-------------|-------------------|-----------------------------------------------------------------------------|
 | `packets`   | `write_packet`    | One received or sent packet: raw bytes, route, path, SNR, RSSI, score and `freq_err` |
-| `status`    | `write_status`    | Observer name, model, firmware, radio settings, statistics and position     |
+| `status`    | `write_status`    | Observer name, model, firmware, radio settings, statistics, position and `power_source` |
 | `neighbors` | `write_neighbors` | Zero-hop neighbours with their SNR, age and region scopes                   |
 
 Every writer takes a `core::fmt::Write` sink and allocates nothing.

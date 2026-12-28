@@ -116,6 +116,16 @@ impl Curve {
     }
 }
 
+/// Cell voltage limits of the low-battery hold in millivolts
+#[cfg(feature = "battery-floor")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Limits {
+    /// Cell voltage under which the node does not boot without bus power
+    pub floor_mv: u16,
+    /// Cell voltage that ends the hold
+    pub wake_mv: u16,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

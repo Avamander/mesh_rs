@@ -62,8 +62,9 @@ The reading is reported in telemetry and by the `battery` command.
 
 ### Boot lock
 
-Below 3.3 V without USB the node sleeps, and a comparator on the divider wakes it at about 4.04 V, so a solar input can recharge the cell before the node restarts.
-Pressing USER also wakes it.
+Without USB the node stops when the cell falls below 3.3 V, and restarts when the solar input has charged it to 3.6 V.
+Connecting USB restarts it, and pressing USER restarts it if the cell is at or above the floor voltage.
+With an LTO, LFP or sodium-ion cell, update over USB and set `battery floor <floor mV> <wake mV>` before unplugging it.
 
 ## Button and LED
 

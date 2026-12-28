@@ -15,7 +15,7 @@ use crate::records;
 mod boot;
 mod queries;
 
-pub use boot::{Boot, BootExt, default_contacts_kept, open};
+pub use boot::{Boot, BootExt, Mounted, default_contacts_kept, mount, open, open_mounted};
 use queries::{enumerate_contacts, export_contacts, read_advert_blob, read_contacts};
 
 /// Maximum record size in bytes written by a consumer

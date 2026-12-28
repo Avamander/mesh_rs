@@ -354,6 +354,9 @@ fn supply_readback() -> SupplyReadback {
             PowerSource::Charging => (None, Some(true), Some(true)),
             PowerSource::Unknown => (None, None, None),
         },
+        // Battery detection by voltage reports no external power while battery operation is assumed
+        #[cfg(feature = "battery-assume")]
+        SupplySense::Unsensed if crate::power::effective_source().on_battery() => (None, Some(false), None),
         SupplySense::Unsensed => (None, None, None),
     };
     SupplyReadback {

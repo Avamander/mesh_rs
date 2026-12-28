@@ -677,7 +677,13 @@ pub(crate) fn settle_write(write: StorageWrite, outcome: WriteOutcome) {
 }
 
 /// One slot per [`records::ConfigKey`] byte, through the highest
-const CONFIG_FP_SLOTS: usize = 49;
+const CONFIG_FP_SLOTS: usize = if cfg!(feature = "battery-floor") {
+    51
+} else if cfg!(feature = "battery-assume") {
+    50
+} else {
+    49
+};
 
 /// Every key files inside the table, so a new one cannot fall past its end
 const _: () = {

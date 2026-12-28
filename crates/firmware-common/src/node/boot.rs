@@ -145,6 +145,10 @@ pub fn open_settings<X>(boot: &mut Boot<X>, cfg: &mut BoardConfig, name_suffix: 
     // trimmed board reads true from its first reading rather than at the divider's nominal ratio.
     crate::battery::restore_adc_cal(boot.adc_cal.take().map(|r| r.milli));
 
+    // Restore the `battery assume` voltage before the first battery sample
+    #[cfg(feature = "battery-assume")]
+    crate::battery::restore_assume(&boot.settings);
+
     // Restore discovery settings before UI or companion access, defaulting to disabled
     crate::discovery::restore(boot.discovery.take());
 

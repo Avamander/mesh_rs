@@ -18,11 +18,12 @@ use embassy_executor::Spawner;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
+use esp_common::battery_hold::SleepPads;
 use esp_common::flash::Window;
 use esp_common::headless_node::{Board, ConsoleLink, RadioWiring, Role};
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{ADC1, GPIO5, GPIO6, GPIO33, GPIO34, GPIO47, GPIO48, I2C1, SPI3, UART1, UART2};
+use esp_hal::peripherals::{GPIO5, GPIO6, GPIO33, GPIO34, GPIO47, GPIO48, I2C1, SPI3, UART1, UART2};
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
@@ -47,6 +48,15 @@ pub const TX_LED_DUTY_PCT: u8 = 10;
 /// The `storage` partition at 0x41_0000 and the identity partition in the last sector of the 8 MB
 /// part (partitions.csv), checked not to overlap.
 pub const PARTITIONS: Window = Window::new(0x0041_0000, 0x003E_F000, 0x007F_F000, FlashStorage::SECTOR_SIZE);
+
+/// Pads in deep sleep.
+/// PRG (GPIO0) wakes the chip.
+/// The SX1262 is powered in deep sleep and wakes on a falling edge of NSS (GPIO8), so NSS is held high.
+/// Undriven, GPIO36 turns Vext off and GPIO37 disconnects the battery divider through their external resistors.
+const SLEEP_PADS: SleepPads = SleepPads {
+    button: 0,
+    held: &[(8, Level::High)],
+};
 
 // Shared ESP32-S3 modules re-exported from `esp_common`
 pub use esp_common::clock;
@@ -212,7 +222,11 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
             tx_led: move || led::tx_led(peripherals.LEDC, peripherals.GPIO35, TX_LED_DUTY_PCT),
             panel,
             // Gated by the divider switch
-            battery: move |adc1: ADC1<'static>| battery::battery_task(adc1, peripherals.GPIO1, peripherals.GPIO37),
+            battery: battery::Divider {
+                vbat: peripherals.GPIO1,
+                gate: peripherals.GPIO37,
+            },
+            sleep_pads: SLEEP_PADS,
             sources: move |spawner: Spawner| {
                 sources(
                     spawner,

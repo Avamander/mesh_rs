@@ -20,8 +20,8 @@ use crate::battery::{SENSE, SETTLE};
 /// The level that lights the green LED, which the pin sinks through 330 Ω
 pub const LED_ACTIVE: ActiveLevel = ActiveLevel::Low;
 
-/// The USER button, pressed low against its 10 kΩ pull-up: held through reset it enters DFU, and a press wakes the node
-/// from the boot lock's sleep and from a power-off.
+/// The USER button, pressed low against its 10 kΩ pull-up: held through reset it enters DFU, and a press ends the
+/// low-battery hold and wakes the node from a power-off.
 pub const USER: EarlyPin = EarlyPin::new(pac::P1, 10);
 pub const USER_PRESSED: Pressed = Pressed::Low;
 

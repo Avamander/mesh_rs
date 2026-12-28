@@ -332,6 +332,11 @@ fn persistable_settings_round_trip() {
             mode: LbtMode::Cad,
             rssi_threshold: -90,
         },
+        #[cfg(feature = "battery-assume")]
+        NodeSetting::BatteryAssume(Some(3900)),
+        // Off, which differs from an absent record
+        #[cfg(feature = "battery-floor")]
+        NodeSetting::BatteryFloor(None),
     ];
 
     let mut buf = [0u8; 512];
@@ -573,7 +578,12 @@ fn key_byte_matches_cbor() {
 #[test]
 fn key_all_dense() {
     // 32 and 33 are the relay filter's two single-value records
-    const SKIPPED_BYTES: [u8; 4] = [13, 18, 32, 33];
+    const SKIPPED_BYTES: &[u8] = if cfg!(feature = "battery-assume") {
+        &[13, 18, 32, 33]
+    } else {
+        // 49 is `BatteryAssume`
+        &[13, 18, 32, 33, 49]
+    };
     let mut expected = 0u8;
     for key in ConfigKey::ALL {
         while SKIPPED_BYTES.contains(&expected) {

@@ -180,6 +180,7 @@ fn status_omits_unknowns() {
                 lat_micros: 59_437_000,
                 lon_micros: 24_753_600,
             }),
+            power_source: None,
             #[cfg(feature = "repeater")]
             qos: None,
             #[cfg(feature = "repeater")]
@@ -227,6 +228,7 @@ fn status_without_stats() {
             repeat: None,
             stats: Stats::default(),
             position: None,
+            power_source: None,
             #[cfg(feature = "repeater")]
             qos: None,
             #[cfg(feature = "repeater")]
@@ -275,6 +277,7 @@ fn status_with_qos_snapshot_is_valid_json() {
             repeat: Some(true),
             stats: Stats::default(),
             position: None,
+            power_source: None,
             qos: Some(snap),
             pacing: Some(mesh_observer::PacingStats {
                 alpha_pm: 1350,
@@ -323,6 +326,7 @@ fn status_with_qos_snapshot_is_valid_json() {
             repeat: Some(true),
             stats: Stats::default(),
             position: None,
+            power_source: None,
             qos: Some(snap),
             pacing: None,
         },
@@ -349,6 +353,7 @@ fn status_with_qos_snapshot_is_valid_json() {
             repeat: Some(true),
             stats: Stats::default(),
             position: None,
+            power_source: None,
             qos: Some(snap),
             pacing: Some(mesh_observer::PacingStats {
                 alpha_pm: 1000,

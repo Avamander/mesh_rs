@@ -122,14 +122,7 @@ pub fn open_with<X: BootExt + 'static>(
 ) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_>> {
     let read = move || async move {
         let Ok(session) = session(flash);
-        // Allocate retained contacts in PSRAM when available to reduce peak internal RAM usage at
-        // boot.
-        #[cfg(feature = "psram")]
-        let contacts_kept = crate::psram::external_vec(mesh_core::budget::MAX_CONTACTS)
-            .expect("the retained contacts did not fit at boot");
-        #[cfg(not(feature = "psram"))]
-        let contacts_kept = store_task::default_contacts_kept();
-        store_task::open::<_, X>(session, contacts_kept).await
+        store_task::open::<_, X>(session, contacts_kept()).await
     };
     #[cfg(not(feature = "esp32"))]
     let fut: alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_> =
@@ -139,6 +132,41 @@ pub fn open_with<X: BootExt + 'static>(
     let fut: alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_> =
         alloc::boxed::Box::new(read());
     alloc::boxed::Box::into_pin(fut)
+}
+
+/// Mounts the store and reads the records of the low-battery boot check, before [`open_mounted`] and without writing.
+/// The future is boxed in internal heap for the same reasons as in [`open_mounted`].
+#[cfg(feature = "battery-floor")]
+#[inline(never)]
+pub fn mount(
+    flash: &mut Flash,
+) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = store_task::Mounted> + '_>> {
+    crate::psram::internal_dyn(move || async move {
+        let Ok(mut session) = session(flash);
+        store_task::mount(&mut session).await
+    })
+}
+
+/// [`open_with`] for the store in `mounted`, which [`mount`] returned
+#[cfg(feature = "battery-floor")]
+#[inline(never)]
+pub fn open_mounted<X: BootExt + 'static>(
+    flash: &mut Flash,
+    mounted: store_task::Mounted,
+) -> core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = store_task::Boot<X>> + '_>> {
+    crate::psram::internal_dyn(move || async move {
+        let Ok(session) = session(flash);
+        store_task::open_mounted::<_, X>(session, mounted, contacts_kept()).await
+    })
+}
+
+/// Buffer for the resident contacts, in PSRAM when available to reduce peak internal RAM usage at boot
+fn contacts_kept() -> alloc::vec::Vec<firmware_common::records::ContactRecord> {
+    #[cfg(feature = "psram")]
+    return crate::psram::external_vec(mesh_core::budget::MAX_CONTACTS)
+        .expect("the retained contacts did not fit at boot");
+    #[cfg(not(feature = "psram"))]
+    return store_task::default_contacts_kept();
 }
 
 /// Owns the flash and serves queued writes or erases

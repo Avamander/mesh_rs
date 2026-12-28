@@ -11,6 +11,7 @@ use core::pin::Pin;
 
 use embassy_executor::Spawner;
 use embassy_nrf::gpio::{Input, Pull};
+use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::{bind_interrupts, peripherals, saadc, spim, usb};
 use firmware_common::addon::AddonSet;
 use nrf52_common::boot::DfuButton;
@@ -65,20 +66,26 @@ pub fn reboot_into_dfu() -> ! {
 /// `sources` spawns the tasks that publish readings, and runs after every other task is spawned.
 pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOnce(Spawner, board::Spare)) {
     let started = nrf52_common::boot::start(&BOARD, None, &[], init_heap);
-    // Drives the accessory lines and the divider's gate, which the System OFF of a blocked boot latches
+    // Drive the accessory lines and the divider gate to their off levels before the boot check
     let b = board::split(started.peripherals);
     let mut cell = b.power.cell(Irqs);
+    let (mut spi, mut pins) = b.radio.sx1262(Irqs);
 
-    // Cleared ahead of the boot lock's System OFF, so its wake bit cannot outlive the sleep and read as a wake on a
-    // later reset, which skips the DFU button check.
+    // Read and clear `RESETREAS` before the boot check, so the reset that ends a hold is not added to this boot's cause
     nrf52_common::clock::capture_reset_reason();
 
-    // Read once before the radio comes up
     let wake = Some((board::USER, board::USER_PRESSED));
-    let cell_mv = nrf52_common::battery::read_once(&mut cell).await;
-    nrf52_common::boot_lock::check(&battery::BOOT_LOCK, cell_mv, wake).await;
+    let mut nvmc = Nvmc::new(b.nvmc);
+    let mounted = nrf52_common::internal_store::mount(&mut nvmc, node_config::LAYOUT).await;
+    nrf52_common::boot_lock::check(
+        &battery::BOOT_LOCK,
+        &mounted,
+        &mut cell,
+        wake,
+        async || nrf52_common::sx1262::sleep(&mut spi, &mut pins).await,
+    )
+    .await;
 
-    let (spi, pins) = b.radio.sx1262(Irqs);
     let user = Input::new(b.user, Pull::Up);
 
     nrf52_common::repeater::run::<X, A>(
@@ -88,9 +95,10 @@ pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: im
             usbd: b.usbd,
             irqs: Irqs,
             rng: b.rng,
-            nvmc: b.nvmc,
+            nvmc,
             hfxo: started.hfxo,
             store: node_config::LAYOUT,
+            mounted,
             cfg: node_config::sensor_config(),
             spi,
             pins,

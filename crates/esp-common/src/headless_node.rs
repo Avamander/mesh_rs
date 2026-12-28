@@ -35,6 +35,7 @@ use mesh_core::RadioConfig;
 use mesh_core::proto::meshcore::state::State;
 use mesh_core::proto::meshcore::{NoFilter, PacketFilter};
 
+use crate::battery_hold::{self, CellGauge, SleepPads};
 use crate::flash::{Flash, Window};
 use crate::led::TxLed;
 use crate::radio::{Diag, Fei, Rssi, Sched};
@@ -311,7 +312,7 @@ pub struct Board<X, A, R, Con, SpawnCon, Wire, Task, Led, Pnl, Bat, Src> {
     pub rtc: RTC_TIMER<'static>,
     pub flash: FLASH<'static>,
     pub rng: RNG<'static>,
-    /// Lent to the TRNG at boot, then passed to [`Board::battery`]
+    /// Used by the low-battery check and the TRNG at boot, then passed to the task of [`Board::battery`]
     pub adc1: ADC1<'static>,
     pub aes: AES<'static>,
     pub sha: SHA<'static>,
@@ -331,13 +332,31 @@ pub struct Board<X, A, R, Con, SpawnCon, Wire, Task, Led, Pnl, Bat, Src> {
     pub panel: Pnl,
     /// The battery gauge on ADC1
     pub battery: Bat,
+    /// Wake button and pad levels of deep sleep
+    pub sleep_pads: SleepPads,
     /// Spawn the tasks that publish the build's readings, after the engine, radio and battery tasks are spawned
     pub sources: Src,
 }
 
+/// Wait until the console can deliver its first lines
+async fn wait_console(link: ConsoleLink) {
+    match link {
+        // The bridge's port exists even while the MCU is down, so this wait lets a serial monitor attach before the
+        // banner.
+        ConsoleLink::Bridge => Timer::after_secs(1).await,
+        // JTAG-serial drops bytes until the USB host enumerates, so wait only when a host is attached
+        ConsoleLink::UsbSerialJtag => {
+            if crate::usb_present::host_attached().await {
+                Timer::after_secs(5).await;
+            }
+        }
+    }
+}
+
 /// Bring the accelerators, the console, the identity, the store, the radio, the engine, the network and the panel up in
 /// turn, then run the power loop.
-pub async fn run<X, A, R, Con, S, Ctrl, Hold, WireFut, TaskTok, BatTok>(
+/// A cell too low to boot enters the low-battery hold before any of them except the accelerators.
+pub async fn run<X, A, R, Con, S, Ctrl, Hold, WireFut, TaskTok>(
     spawner: Spawner,
     board: Board<
         X,
@@ -360,7 +379,7 @@ pub async fn run<X, A, R, Con, S, Ctrl, Hold, WireFut, TaskTok, BatTok>(
         ) -> Result<SpawnToken<TaskTok>, SpawnError>,
         impl FnOnce() -> TxLed,
         impl FnOnce(Spawner, PanelBoot),
-        impl FnOnce(ADC1<'static>) -> Result<SpawnToken<BatTok>, SpawnError>,
+        impl CellGauge,
         impl FnOnce(Spawner),
     >,
 ) -> !
@@ -397,7 +416,8 @@ where
         radio_task,
         tx_led,
         panel,
-        battery,
+        mut battery,
+        sleep_pads,
         sources,
     } = board;
 
@@ -407,7 +427,29 @@ where
     #[cfg(not(feature = "hwcrypto"))]
     let _ = (aes, sha);
 
-    let _deep_sleep = crate::sleep::start_scheduler(spawner, timg0, lpwr);
+    let deep_sleep = crate::sleep::start_scheduler(spawner, timg0, lpwr);
+
+    // One flash handle, taken before the network link so the radio's stored calibration reaches the PHY in time
+    let mut flash = Flash::new(crate::flash::take(flash), partitions);
+
+    // Before the console, the radio and Wi-Fi, so a timed recheck of the hold draws current only briefly.
+    // SAFETY: the check drops its ADC driver before it returns, and the TRNG borrows ADC1 after that.
+    #[allow(unsafe_code, reason = "the ADC driver of the check needs a 'static ADC1")]
+    let cell_adc = unsafe { adc1.clone_unchecked() };
+    let mounted = crate::storage::mount(&mut flash).await;
+    if let Some(low) = battery_hold::check(&mounted, &mut battery, cell_adc).await {
+        if !low.recheck {
+            spawn_console(spawner, console);
+            wait_console(console_link).await;
+        }
+        match battery_hold::hold(low, deep_sleep, sleep_pads, radio).await {}
+    }
+
+    // Declare `Unsensed` because the board lacks charger status sensing.
+    // The battery task reports battery operation detected from the cell voltage, which the power loop uses as the
+    // source, and `powersaving on` selects `SleepListen` instead of `Auto` only with `battery assume off`.
+    firmware_common::power::declare_supply(firmware_common::power::SupplySense::Unsensed);
+    firmware_common::power::enable_cell_inference();
 
     // The console comes up first, so the store, radio and link can report a failure through it.
     // No bootloader takes a DFU handoff here, so `identify` reports only the board and version.
@@ -415,18 +457,9 @@ where
     spawn_console(spawner, console);
     // Spawned ahead of the identity load, as wiping is the only recovery from a damaged record
     spawner.spawn(crate::tasks::identity_wipe_task().expect("spawn identity wipe"));
-
-    match console_link {
-        // The bridge's port exists even while the MCU is down, so this wait lets a serial monitor attach before the
-        // banner.
-        ConsoleLink::Bridge => Timer::after_secs(1).await,
-        // JTAG-serial drops bytes until the USB host enumerates, so wait only when a host is attached
-        ConsoleLink::UsbSerialJtag => {
-            if crate::usb_present::host_attached().await {
-                Timer::after_secs(5).await;
-            }
-        }
-    }
+    // Spawned ahead of the identity load, so a node without an identity also powers off
+    spawner.spawn(battery_hold::power_off_task(deep_sleep, sleep_pads).expect("spawn power off"));
+    wait_console(console_link).await;
 
     let mut cfg = config();
     info!(
@@ -453,15 +486,16 @@ where
     info!("clock: warm boots {}, restored {}", facts.warm_boots, facts.restored);
     spawner.spawn(crate::clock::refresh_task(rtc).expect("spawn clock refresh"));
 
-    // One flash handle, taken before the network link so the radio's stored calibration reaches the PHY in time.
-    // Identity is read raw next, then the same part is wrapped for the store.
-    let mut fs = crate::flash::take(flash);
     // The gauge samples the same ADC1, so the TRNG borrows it here and releases it below
     let mut entropy = crate::entropy::Entropy::new(rng, adc1.reborrow());
-    let node_id =
-        firmware_common::identity::provision(&mut fs, partitions.identity(), partitions.identity_len(), &cfg, |s| {
-            *s = entropy.seed()
-        });
+    // The identity partition is outside the store window, so it is read through the raw driver
+    let node_id = firmware_common::identity::provision(
+        flash.low(),
+        partitions.identity(),
+        partitions.identity_len(),
+        &cfg,
+        |s| *s = entropy.seed(),
+    );
     let name_suffix = node_id.name_suffix;
     // The stack's own seed, so its ports and sequence numbers cannot be derived from the device MAC
     #[cfg(feature = "wifi")]
@@ -471,13 +505,13 @@ where
     let ota_seed = entropy.seed_u64();
     core::mem::drop(entropy);
 
-    // Mount the store, which never writes, so a blank part leaves the node on build defaults
-    let mut flash = Flash::new(fs, partitions);
-    let mut boot = crate::storage::open_with::<AddonRecords<A, X::Records>>(&mut flash).await;
+    // Read the records, which writes only to lay out a blank store
+    let mut boot = crate::storage::open_mounted::<AddonRecords<A, X::Records>>(&mut flash, mounted).await;
     let headless = crate::headless::boot();
     let key = match node_id.node.into_key() {
         Ok(key) => key,
-        // Without an identity only the storage task, the console and the panel run, and the panel names the fault
+        // Without an identity only the storage, console, panel, battery and power-off tasks run.
+        // The panel displays the fault.
         Err(fault) => {
             let (_, preset) = firmware_common::boot::open_settings(&mut boot, &mut cfg, name_suffix);
             spawner.spawn(
@@ -495,6 +529,7 @@ where
                     state: headless.init_engine_state(State::default()),
                 },
             );
+            spawner.spawn(battery.task(adc1).expect("spawn battery"));
             firmware_common::identity::halt(fault, |line| defmt::error!("{=str}", line)).await
         }
     };
@@ -624,17 +659,14 @@ where
     );
 
     // The gauge, on ADC1 released by the TRNG above
-    spawner.spawn(battery(adc1).expect("spawn battery"));
+    spawner.spawn(battery.task(adc1).expect("spawn battery"));
     sources(spawner);
 
     // The once-a-minute census log line.
     // The panel reads the same values live, so these sinks discard them.
     spawner.spawn(crate::census::heartbeat_silent().expect("spawn heartbeat"));
 
-    // Reconcile the active power mode with policy.
-    // Declare `Unsensed` because the board lacks charger status sensing, so `powersaving on` selects `SleepListen`
-    // instead of `Auto`.
-    firmware_common::power::declare_supply(firmware_common::power::SupplySense::Unsensed);
+    // Reconcile the active power mode with policy
     firmware_common::power::declare_slow_cpu();
     firmware_common::power::power_loop(firmware_common::power::PowerChannels::default()).await
 }

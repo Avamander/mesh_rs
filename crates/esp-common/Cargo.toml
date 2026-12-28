@@ -75,8 +75,12 @@ status-panel = [
 ]
 status-panel-room = ["status-panel"]
 login = ["firmware-common/login"]
+# Battery detection by cell voltage in the battery sampler, for a board that cannot sense external power
+battery-assume = ["firmware-common/battery-assume"]
+# Low-battery hold in timed deep sleep and its runtime cutoff, for a board that cannot sense external power
+battery-floor = ["battery-assume", "firmware-common/battery-floor"]
 # The headless SX1262 repeater and room boot the Heltec V3 and V4 share
-headless-node = ["panic-stash"]
+headless-node = ["panic-stash", "battery-floor"]
 # Raw I/Q captures through the ESP32-S3 Wi-Fi PHY for cellular broadcast time
 cell-time = ["esp32s3", "dep:esp-phy", "dep:embassy-sync", "firmware-common/cell-time"]
 # Cell captures into dump bank 2 above the CPU0 stack end, shortened to the stack room, in place of bank 1

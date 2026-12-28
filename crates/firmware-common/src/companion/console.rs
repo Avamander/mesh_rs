@@ -90,6 +90,12 @@ pub enum ConsoleCommand {
     Config,
     /// Report the battery gauge's pin and cell millivolts, its estimate, percent and curve
     Battery,
+    /// Report or set the cell voltage under which battery operation is assumed (`battery assume [<mV>|off]`)
+    #[cfg(feature = "battery-assume")]
+    BatteryAssume(BatteryAssumeCmd),
+    /// Report or set the low-battery floor and wake voltages (`battery floor [<floor mV> <wake mV>|off]`)
+    #[cfg(feature = "battery-floor")]
+    BatteryFloor(BatteryFloorCmd),
     /// Report the radio loop's duty-cycle sniff guard tallies
     Radio,
     /// Report each radio's channel line: noise floor, listen-before-talk results and the ambient CAD calibration
@@ -182,6 +188,60 @@ pub enum TzCommand {
     GetNetwork,
     /// `set tz.offset <hours>` (in seconds) or `get tz.offset` (`None`)
     Offset(Option<i32>),
+}
+
+/// Console `battery assume` subcommand
+#[cfg(feature = "battery-assume")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryAssumeCmd {
+    /// Report the setting, the latest sample and whether battery operation is assumed
+    Report,
+    /// Turn battery detection by voltage off
+    Off,
+    /// Set the voltage in millivolts, checked against the accepted range by the handler
+    Set(i32),
+    /// A value that is neither `off` nor a decimal number, or trailing words
+    Invalid,
+}
+
+/// Parse the words after `battery assume`
+#[cfg(feature = "battery-assume")]
+fn battery_assume_cmd(value: Option<&[u8]>, trailing: Option<&[u8]>) -> BatteryAssumeCmd {
+    match (value, trailing) {
+        (None, _) => BatteryAssumeCmd::Report,
+        (Some(b"off"), None) => BatteryAssumeCmd::Off,
+        (Some(word), None) => decimal(word).map_or(BatteryAssumeCmd::Invalid, BatteryAssumeCmd::Set),
+        (Some(_), Some(_)) => BatteryAssumeCmd::Invalid,
+    }
+}
+
+/// Console `battery floor` subcommand
+#[cfg(feature = "battery-floor")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryFloorCmd {
+    /// Report both voltages or off
+    Report,
+    /// Set both voltages, checked against the accepted range by the handler, or turn the floor off with `None`
+    Set(Option<mesh_core::battery::Limits>),
+    /// A line that is neither `off` nor two decimal numbers
+    Invalid,
+}
+
+/// Parse the words after `battery floor`
+#[cfg(feature = "battery-floor")]
+fn battery_floor_cmd(floor: Option<&[u8]>, wake: Option<&[u8]>, trailing: Option<&[u8]>) -> BatteryFloorCmd {
+    let millivolts = |word| u16::try_from(decimal(word)?).ok();
+    match (floor, wake, trailing) {
+        (None, _, _) => BatteryFloorCmd::Report,
+        (Some(b"off"), None, _) => BatteryFloorCmd::Set(None),
+        (Some(floor), Some(wake), None) => match (millivolts(floor), millivolts(wake)) {
+            (Some(floor_mv), Some(wake_mv)) => {
+                BatteryFloorCmd::Set(Some(mesh_core::battery::Limits { floor_mv, wake_mv }))
+            }
+            _ => BatteryFloorCmd::Invalid,
+        },
+        _ => BatteryFloorCmd::Invalid,
+    }
 }
 
 /// Console `set/get adc.multiplier` subcommand.
@@ -550,6 +610,15 @@ impl ConsoleCommand {
             }),
             b"storage" => Some(Self::StorageStatus),
             b"config" => Some(Self::Config),
+            #[cfg(feature = "battery-assume")]
+            b"battery" if second == Some(b"assume") => {
+                Some(Self::BatteryAssume(battery_assume_cmd(rest.next(), rest.next())))
+            }
+            #[cfg(feature = "battery-floor")]
+            b"battery" if second == Some(b"floor") => {
+                let (floor, wake, trailing) = (rest.next(), rest.next(), rest.next());
+                Some(Self::BatteryFloor(battery_floor_cmd(floor, wake, trailing)))
+            }
             b"battery" => Some(Self::Battery),
             // A `radio` line with a subcommand is left to the vendor hook
             b"radio" if second.is_none() => Some(Self::Radio),

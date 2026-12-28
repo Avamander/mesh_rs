@@ -165,7 +165,7 @@ impl GaugeCheck {
         let resting = resting.filter(|_| source.on_battery());
         if let Some(resting) = resting {
             self.passed = gauge.is_some_and(|percent| percent.abs_diff(resting) <= GAUGE_TOLERANCE);
-            // An empty cell has no gauge reading either
+            // The gauge also omits a reading on an empty cell
             let agrees = self.passed || (gauge.is_none() && resting <= GAUGE_TOLERANCE);
             self.failures = if agrees { 0 } else { self.failures.saturating_add(1) };
         }
@@ -180,14 +180,16 @@ impl GaugeCheck {
         self.external = external;
 
         let gauge = gauge.filter(|_| self.passed);
+        let nearly_empty = resting.is_some_and(|resting| resting < SOC_FLOOR_BATTERY_PCT);
         let target = match gauge {
             // The tolerance would otherwise hide an empty cell from the low-battery limits
-            Some(percent) if resting.is_some_and(|resting| resting < SOC_FLOOR_BATTERY_PCT) => percent.min(voltage),
+            Some(percent) if nearly_empty => percent.min(voltage),
             Some(percent) => percent,
             None => voltage,
         };
         let percent = match self.published {
-            Some(previous) if gauge.is_some() || self.stepping => step_toward(previous, target),
+            // A nearly empty cell is published at once, because one point per sample delays the low-battery limits
+            Some(previous) if !nearly_empty && (gauge.is_some() || self.stepping) => step_toward(previous, target),
             _ => target,
         };
         self.published = Some(percent);
@@ -416,8 +418,167 @@ fn scale(mv: i32, milli: u16) -> i32 {
     mv * i32::from(milli) / 1000
 }
 
-fn apply_multiplier(mv: i32) -> i32 {
+/// Cell voltage in millivolts after `adc.multiplier`, from the voltage after divider scaling
+#[must_use]
+pub fn apply_multiplier(mv: i32) -> i32 {
     scale(mv, multiplier_milli())
+}
+
+/// Time between the end of a transmission and a cell sample, so the sample excludes the transmit sag
+pub const SAMPLE_AFTER_TX: embassy_time::Duration = embassy_time::Duration::from_millis(250);
+/// Longest wait for [`SAMPLE_AFTER_TX`], after which the sample is taken even if a transmission was more recent
+pub const SAMPLE_WAIT_MAX: embassy_time::Duration = embassy_time::Duration::from_secs(10);
+
+/// Calibrated cell voltage in millivolts under which the divider has no cell connected
+pub const NO_CELL_MV: i32 = 1000;
+
+/// Default `battery assume` voltage in millivolts
+#[cfg(feature = "battery-assume")]
+pub const ASSUME_DEFAULT_MV: u16 = 3900;
+/// Lowest accepted `battery assume` voltage in millivolts
+#[cfg(feature = "battery-assume")]
+pub const ASSUME_MIN_MV: u16 = 2000;
+/// Highest accepted `battery assume` voltage in millivolts
+#[cfg(feature = "battery-assume")]
+pub const ASSUME_MAX_MV: u16 = 4100;
+/// Margin in millivolts above the `battery assume` voltage at which assumed battery operation ends
+#[cfg(feature = "battery-assume")]
+const ASSUME_RETURN_MARGIN_MV: u16 = 100;
+/// Highest voltage in millivolts required to end assumed battery operation, 50 mV under the 4.2 V charge voltage
+#[cfg(feature = "battery-assume")]
+const ASSUME_RETURN_MAX_MV: u16 = 4150;
+/// Consecutive samples required to start or end assumed battery operation
+#[cfg(feature = "battery-assume")]
+const ASSUME_SAMPLES: u8 = 3;
+
+/// `battery assume` voltage in millivolts, where zero stores off and [`assume_mv`] returns `None`
+#[cfg(feature = "battery-assume")]
+static ASSUME_MV: portable_atomic::AtomicU16 = portable_atomic::AtomicU16::new(ASSUME_DEFAULT_MV);
+
+/// Calibrated cell voltage in millivolts of the latest sample passed to [`AssumeDetector::update`].
+/// Zero stores no sample, which [`assume_sample_mv`] returns as `None`.
+#[cfg(feature = "battery-assume")]
+static ASSUME_SAMPLE_MV: portable_atomic::AtomicU16 = portable_atomic::AtomicU16::new(0);
+
+/// `battery assume` voltage in millivolts, or `None` while battery detection by voltage is off
+#[cfg(feature = "battery-assume")]
+#[must_use]
+pub fn assume_mv() -> Option<u16> {
+    let mv = ASSUME_MV.load(portable_atomic::Ordering::Relaxed);
+    (mv != 0).then_some(mv)
+}
+
+/// Whether `mv` is within the accepted `battery assume` range
+#[cfg(feature = "battery-assume")]
+#[must_use]
+pub fn assume_mv_valid(mv: u16) -> bool {
+    (ASSUME_MIN_MV..=ASSUME_MAX_MV).contains(&mv)
+}
+
+/// Set the `battery assume` voltage, or turn battery detection by voltage off with `None`.
+/// The next sample uses the new value.
+#[cfg(feature = "battery-assume")]
+pub fn set_assume_mv(mv: Option<u16>) {
+    ASSUME_MV.store(mv.unwrap_or(0), portable_atomic::Ordering::Relaxed);
+}
+
+/// Restore the stored `battery assume` setting at boot, ignoring a stored voltage outside the accepted range
+#[cfg(feature = "battery-assume")]
+pub fn restore_assume(settings: &[mesh_core::proto::meshcore::NodeSetting]) {
+    use mesh_core::proto::meshcore::NodeSetting;
+
+    let stored = settings.iter().rev().find_map(|setting| match setting {
+        NodeSetting::BatteryAssume(mv) => Some(*mv),
+        _ => None,
+    });
+    match stored {
+        Some(Some(mv)) if assume_mv_valid(mv) => set_assume_mv(Some(mv)),
+        Some(None) => set_assume_mv(None),
+        _ => {}
+    }
+}
+
+/// Calibrated cell voltage in millivolts of the latest sample used for battery detection, or `None` before the first
+#[cfg(feature = "battery-assume")]
+#[must_use]
+pub fn assume_sample_mv() -> Option<u16> {
+    let mv = ASSUME_SAMPLE_MV.load(portable_atomic::Ordering::Relaxed);
+    (mv != 0).then_some(mv)
+}
+
+/// Battery detection by cell voltage for a board that cannot sense external power.
+/// Battery operation is assumed after [`ASSUME_SAMPLES`] consecutive samples under the `battery assume` voltage.
+/// It ends after the same number of consecutive samples at or above the return voltage or without a cell.
+#[cfg(feature = "battery-assume")]
+#[derive(Default)]
+pub struct AssumeDetector {
+    /// Consecutive samples under the `battery assume` voltage
+    under: u8,
+    /// Consecutive samples at or above the return voltage, or without a cell
+    over: u8,
+    assumed: bool,
+}
+
+#[cfg(feature = "battery-assume")]
+impl AssumeDetector {
+    #[must_use]
+    pub const fn new() -> AssumeDetector {
+        AssumeDetector {
+            under: 0,
+            over: 0,
+            assumed: false,
+        }
+    }
+
+    /// Process a cell-voltage sample taken after divider scaling, and return whether battery operation is assumed.
+    /// `threshold` is [`assume_mv`], and `None` ends assumed battery operation at once.
+    pub fn update(&mut self, mv: i32, threshold: Option<u16>) -> bool {
+        let mv = apply_multiplier(mv);
+        ASSUME_SAMPLE_MV.store(
+            mv.max(0).min(i32::from(u16::MAX)) as u16,
+            portable_atomic::Ordering::Relaxed,
+        );
+        let Some(threshold) = threshold else {
+            if self.assumed {
+                defmt::info!(
+                    "battery: sample {=i32} mV, detection off, assumed battery operation ended",
+                    mv
+                );
+            }
+            *self = AssumeDetector::new();
+            return false;
+        };
+        let back = threshold
+            .saturating_add(ASSUME_RETURN_MARGIN_MV)
+            .min(ASSUME_RETURN_MAX_MV);
+        if mv < NO_CELL_MV || mv >= i32::from(back) {
+            self.under = 0;
+            self.over = self.over.saturating_add(1);
+        } else if mv < i32::from(threshold) {
+            self.over = 0;
+            self.under = self.under.saturating_add(1);
+        } else {
+            self.under = 0;
+            self.over = 0;
+        }
+        if !self.assumed && self.under >= ASSUME_SAMPLES {
+            self.assumed = true;
+            defmt::info!(
+                "battery: sample {=i32} mV, threshold {=u16} mV, battery operation assumed",
+                mv,
+                threshold
+            );
+        } else if self.assumed && self.over >= ASSUME_SAMPLES {
+            self.assumed = false;
+            defmt::info!(
+                "battery: sample {=i32} mV, threshold {=u16} mV, assumed battery operation ended at {=u16} mV",
+                mv,
+                threshold,
+                back
+            );
+        }
+        self.assumed
+    }
 }
 
 /// Voltage margin below full used by the battery-power heuristic
@@ -556,7 +717,7 @@ mod tests {
             ),
             (
                 "empty cell within the tolerance",
-                &[(30, Some(28), Battery, 1, 28), (5, Some(28), Battery, 23, 5)],
+                &[(30, Some(28), Battery, 1, 28), (5, Some(28), Battery, 1, 5)],
             ),
         ];
         for (name, steps) in cases {

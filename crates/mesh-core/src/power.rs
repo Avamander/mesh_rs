@@ -202,7 +202,9 @@ pub const SOC_FLOOR_RECOVER_PCT: u8 = 3;
 /// The lowest power-saving level a draining cell allows.
 /// Engages as charge falls through each threshold, releases past the recovery margin, and caps every policy only on
 /// the cell (see [`effective_mode`]).
-/// Power off is never automatic: a floored node keeps meshing until the battery is depleted.
+/// The floor only selects the power mode.
+/// A board with the `battery floor` setting powers off when the cell voltage falls under that setting, and other
+/// boards run until the cell is empty.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
 pub enum SocFloor {
     /// The cell allows every mode

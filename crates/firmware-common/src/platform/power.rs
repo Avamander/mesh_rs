@@ -29,11 +29,11 @@ static MODE: AtomicU8 = AtomicU8::new(PowerMode::Full.as_u8());
 static POLICY: AtomicU8 = AtomicU8::new(PowerPolicy::Auto.as_u8());
 /// Power source reported by the board
 static SOURCE: AtomicU8 = AtomicU8::new(PowerSource::Unknown.as_u8());
-/// Set at boot by a board whose only supply sense is a USB host, so an idle handheld on its cell is not stuck reading
-/// `Unknown` and running at full.
-/// Off where a real `Battery` is sensed, and off on a repeater whose unsensed supply must read `Full`.
+/// Set at boot by a board that detects battery operation from the cell voltage, so [`effective_source`] returns
+/// `Battery` for an `Unknown` source while [`ON_CELL`] is set.
+/// Such a board senses only a USB host, or has battery detection by voltage (`battery assume`).
 static INFER_CELL: AtomicBool = AtomicBool::new(false);
-/// Whether the gauge has detected the pack running on its cell, fed by the battery task.
+/// Whether the battery task has detected battery operation from the cell voltage.
 /// Acted on only where [`INFER_CELL`] is set.
 static ON_CELL: AtomicBool = AtomicBool::new(false);
 /// Idle seconds before `Auto` sleep-listens, as configured, `0` never and read through
@@ -861,15 +861,14 @@ pub fn console_suspended() -> bool {
     CONSOLE_SUSPENDED.load(Ordering::Relaxed)
 }
 
-/// Opt this board into treating a gauge that detects a cell as `Battery` for the mode decision.
-/// For a handheld whose supply sense cannot report `Battery`, so a permanent `Unknown` never
-/// blocks power saving.
+/// Make [`effective_source`] return `Battery` for an `Unknown` source while [`note_on_cell`] reports battery operation.
+/// For a board whose supply sense cannot report `Battery`, so a permanent `Unknown` never blocks power saving.
 pub fn enable_cell_inference() {
     INFER_CELL.store(true, Ordering::Relaxed);
 }
 
-/// Report whether the gauge has detected that the pack runs on its cell.
-/// Wakes the loop when the value changes on a board that infers, so the mode follows at once.
+/// Report whether battery operation is detected from the cell voltage.
+/// Wakes the loop when the value changes on a board with cell inference enabled, so the mode follows at once.
 pub fn note_on_cell(certain: bool) {
     let moved = ON_CELL.swap(certain, Ordering::Relaxed) != certain;
     if moved && INFER_CELL.load(Ordering::Relaxed) {
@@ -889,6 +888,138 @@ pub fn effective_source() -> PowerSource {
     } else {
         raw
     }
+}
+
+/// Whether battery operation is assumed from the cell voltage, on a board that cannot sense external power
+#[cfg(feature = "battery-assume")]
+#[must_use]
+pub fn battery_assumed() -> bool {
+    supply_sense() == SupplySense::Unsensed && effective_source().on_battery()
+}
+
+/// Longest wait for the observer to report battery operation before Wi-Fi turns off
+#[cfg(feature = "battery-assume")]
+pub const BATTERY_REPORT_WAIT: Duration = Duration::from_secs(15);
+
+/// Progress of the Wi-Fi shutdown on assumed battery operation
+#[cfg(feature = "battery-assume")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum WifiShutdown {
+    /// Battery operation is not assumed, or the policy selects Full mode
+    Inactive = 0,
+    /// The power loop waits for the observer reports and for the release of every [`LinkHold`]
+    Pending = 1,
+    /// Wi-Fi is off, except during a [`LinkHold`] in Battery mode
+    Complete = 2,
+}
+
+/// Current [`WifiShutdown`], written by the power loop
+#[cfg(feature = "battery-assume")]
+static WIFI_SHUTDOWN: AtomicU8 = AtomicU8::new(WifiShutdown::Inactive as u8);
+
+#[cfg(feature = "battery-assume")]
+impl WifiShutdown {
+    fn current() -> WifiShutdown {
+        match WIFI_SHUTDOWN.load(Ordering::Relaxed) {
+            1 => WifiShutdown::Pending,
+            2 => WifiShutdown::Complete,
+            _ => WifiShutdown::Inactive,
+        }
+    }
+
+    fn publish(self) {
+        WIFI_SHUTDOWN.store(self as u8, Ordering::Relaxed);
+    }
+}
+
+/// Whether Wi-Fi is turning off or is off because battery operation is assumed.
+/// An observer slot reports battery operation and disconnects while this is true, and does not connect again.
+#[cfg(feature = "battery-assume")]
+#[must_use]
+pub fn wifi_shutdown_active() -> bool {
+    WifiShutdown::current() != WifiShutdown::Inactive
+}
+
+#[cfg(feature = "battery-assume")]
+type WifiShutdownHook = BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn()>>>;
+
+/// Callback that wakes the observer slots at the start of a Wi-Fi shutdown
+#[cfg(feature = "battery-assume")]
+static WIFI_SHUTDOWN_HOOK: WifiShutdownHook = BlockingMutex::new(Cell::new(None));
+
+/// Register the callback called by the power loop at the start of a Wi-Fi shutdown
+#[cfg(feature = "battery-assume")]
+pub fn register_wifi_shutdown_hook(wake: fn()) {
+    WIFI_SHUTDOWN_HOOK.lock(|hook| hook.set(Some(wake)));
+}
+
+/// Number of active [`BrokerSession`] guards
+#[cfg(feature = "battery-assume")]
+static BROKER_SESSIONS: AtomicU32 = AtomicU32::new(0);
+
+/// Guard for one connected broker session, which a Wi-Fi shutdown waits for until it is dropped.
+/// The wait ends after [`BATTERY_REPORT_WAIT`] at the latest.
+#[cfg(feature = "battery-assume")]
+#[must_use = "the session is only counted until the guard is dropped"]
+pub struct BrokerSession(());
+
+#[cfg(feature = "battery-assume")]
+impl Drop for BrokerSession {
+    fn drop(&mut self) {
+        if BROKER_SESSIONS.fetch_sub(1, Ordering::Relaxed) == 1 {
+            WAKE.signal(());
+        }
+    }
+}
+
+/// Count a connected broker session until the guard is dropped
+#[cfg(feature = "battery-assume")]
+pub fn note_broker_session() -> BrokerSession {
+    BROKER_SESSIONS.fetch_add(1, Ordering::Relaxed);
+    BrokerSession(())
+}
+
+/// Start, continue or cancel the Wi-Fi shutdown for `want`, the mode selected by the policy.
+/// `deadline` is the end of the wait for the observer reports, set when the shutdown starts.
+/// Returns the time left until `deadline` while a broker session is connected.
+#[cfg(feature = "battery-assume")]
+fn reconcile_wifi_shutdown(want: PowerMode, deadline: &mut Option<Instant>) -> Option<Duration> {
+    if want == PowerMode::Full || !battery_assumed() {
+        *deadline = None;
+        WifiShutdown::Inactive.publish();
+        return None;
+    }
+    let now = Instant::now();
+    match WifiShutdown::current() {
+        WifiShutdown::Complete => return None,
+        WifiShutdown::Pending => {}
+        WifiShutdown::Inactive => {
+            WifiShutdown::Pending.publish();
+            if let Some(wake) = WIFI_SHUTDOWN_HOOK.lock(Cell::get) {
+                wake();
+            }
+        }
+    }
+    let left = deadline
+        .get_or_insert(now + BATTERY_REPORT_WAIT)
+        .saturating_duration_since(now);
+    let connected = BROKER_SESSIONS.load(Ordering::Relaxed) > 0;
+    if connected && left.as_ticks() > 0 {
+        return Some(left);
+    }
+    // The release of the last link hold wakes the loop
+    if link_hold_taken() {
+        return None;
+    }
+    if connected {
+        defmt::warn!(
+            "power: observer did not report battery operation within {=u64} s",
+            BATTERY_REPORT_WAIT.as_secs()
+        );
+    }
+    WifiShutdown::Complete.publish();
+    None
 }
 
 /// Request an immediate re-read from a charger-pin sampler on a VBUS edge its slow beat would
@@ -1071,9 +1202,42 @@ pub fn attach_power_off() {
 
 /// Wait until a power-off is requested.
 /// The board main task awaits `wait_power_off`, runs shared shutdown preparation, and enters platform sleep.
-pub fn wait_power_off() -> impl Future<Output = ()> {
-    POWER_OFF.wait()
+pub async fn wait_power_off() {
+    POWER_OFF.wait().await;
+    #[cfg(feature = "battery-floor")]
+    POWER_OFF_TAKEN.store(true, Ordering::Relaxed);
 }
+
+/// Whether the low-battery cutoff requested the pending or running power-off
+#[cfg(feature = "battery-floor")]
+static BATTERY_EMPTY: AtomicBool = AtomicBool::new(false);
+/// Whether [`wait_power_off`] has returned a request to the power-off task
+#[cfg(feature = "battery-floor")]
+static POWER_OFF_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Request the power-off of the low-battery cutoff, which ends in the low-battery hold instead of the platform sleep.
+/// A power-off that is already requested or running ends in the platform sleep.
+/// Returns `false` where no power-off task runs.
+#[cfg(feature = "battery-floor")]
+pub fn request_battery_cutoff() -> bool {
+    let served = power_off_available();
+    if served && !POWER_OFF_TAKEN.load(Ordering::Relaxed) && !POWER_OFF.signaled() {
+        BATTERY_EMPTY.store(true, Ordering::Relaxed);
+        POWER_OFF.signal(());
+    }
+    served
+}
+
+/// Whether the low-battery cutoff requested the pending or running power-off, which ends in the low-battery hold
+#[cfg(feature = "battery-floor")]
+#[must_use]
+pub fn battery_empty() -> bool {
+    BATTERY_EMPTY.load(Ordering::Relaxed)
+}
+
+/// Text on the display before the shutdown of the low-battery cutoff
+#[cfg(feature = "battery-floor")]
+pub const BATTERY_EMPTY_TEXT: &str = "Battery empty: powering off";
 
 /// Claim the power-off request with [`attach_power_off`], wait for it, and log the power-off
 pub async fn serve_power_off() {
@@ -1235,7 +1399,18 @@ pub const WIFI_IDLE_HOLD_SECS: u32 = 30 * 60;
 /// A board with no sensed cell runs in Full, where only a selected wired link drops the Wi-Fi link.
 #[must_use]
 pub fn wifi_link_held() -> bool {
-    !wired_link() && wifi_held_at(mode(), idle().secs, link_hold_taken(), association_hold_taken())
+    !wired_link() && wifi_held(mode(), idle().secs)
+}
+
+/// [`wifi_link_held`] in `mode` after `idle_secs`, without the wired link.
+/// After the Wi-Fi shutdown on assumed battery operation, only a [`LinkHold`] in Battery mode keeps the link, with no
+/// [`WIFI_IDLE_HOLD_SECS`].
+fn wifi_held(mode: PowerMode, idle_secs: u32) -> bool {
+    #[cfg(feature = "battery-assume")]
+    if WifiShutdown::current() == WifiShutdown::Complete {
+        return mode != PowerMode::SleepListen && link_hold_taken();
+    }
+    wifi_held_at(mode, idle_secs, link_hold_taken(), association_hold_taken())
 }
 
 /// Whether the network stack uses the wired link of a board that also has Wi-Fi
@@ -1486,14 +1661,29 @@ pub struct PowerChannels {
 pub async fn power_loop(channels: PowerChannels) -> ! {
     GNSS_SWITCH.lock(|held| held.set(channels.gnss));
     let mut gnss_hold = GnssHold::Free;
-    let mut wifi_held = wifi_held_at(mode(), idle().secs, link_hold_taken(), association_hold_taken());
+    let mut link_held = wifi_held(mode(), idle().secs);
     let mut wifi_power_save = wifi_power_save_at(mode(), link_hold_taken());
+    #[cfg(feature = "battery-assume")]
+    let mut assumed = false;
+    #[cfg(feature = "battery-assume")]
+    let mut report_deadline = None;
     loop {
         let policy = power_policy();
         let source = effective_source();
         let idle = idle();
         let want = effective_mode(policy, source, idle, soc_floor());
         let from = mode();
+        #[cfg(feature = "battery-assume")]
+        let report_due = reconcile_wifi_shutdown(want, &mut report_deadline);
+        #[cfg(not(feature = "battery-assume"))]
+        let report_due: Option<Duration> = None;
+        // Keep the current mode while the Wi-Fi shutdown is pending, since SleepListen drops the link at once
+        #[cfg(feature = "battery-assume")]
+        let want = if WifiShutdown::current() == WifiShutdown::Pending {
+            from
+        } else {
+            want
+        };
         if want != from {
             MODE.store(want.as_u8(), Ordering::Relaxed);
             CHANGED.iter().for_each(|changed| changed.signal(()));
@@ -1510,12 +1700,18 @@ pub async fn power_loop(channels: PowerChannels) -> ! {
         // with the mode and both edges of a fix window.
         publish_may_sleep();
         // Signal the Wi-Fi link task when the hold decision or the power-save decision changes
-        let link_hold = link_hold_taken();
-        let now_held = wifi_held_at(want, idle.secs, link_hold, association_hold_taken());
-        let now_power_save = wifi_power_save_at(want, link_hold);
-        if now_held != wifi_held || now_power_save != wifi_power_save {
-            wifi_held = now_held;
+        let now_held = wifi_held(want, idle.secs);
+        let now_power_save = wifi_power_save_at(want, link_hold_taken());
+        if now_held != link_held || now_power_save != wifi_power_save {
+            link_held = now_held;
             wifi_power_save = now_power_save;
+            NET_CHANGED.signal(());
+        }
+        // Signal the Wi-Fi link task as well when only the power source changes, since assumed battery operation blocks
+        // its beacon time sweeps.
+        #[cfg(feature = "battery-assume")]
+        if battery_assumed() != assumed {
+            assumed = !assumed;
             NET_CHANGED.signal(());
         }
         // Idle deadlines and the receiver's requests require timed wakeups.
@@ -1532,6 +1728,7 @@ pub async fn power_loop(channels: PowerChannels) -> ! {
         .map(|secs| Duration::from_secs(u64::from(secs)))
         .chain(gnss_due)
         .chain(restored_due)
+        .chain(report_due)
         .min();
         match wait {
             Some(wait) => {
@@ -1841,6 +2038,12 @@ pub(crate) fn reset_for_test() {
     CONSOLE_SUSPENDED.store(false, Ordering::Relaxed);
     BATTERY_LIGHT_SLEEP.store(false, Ordering::Relaxed);
     SLOW_CPU_BOARD.store(false, Ordering::Relaxed);
+    #[cfg(feature = "battery-assume")]
+    WifiShutdown::Inactive.publish();
+    #[cfg(feature = "battery-floor")]
+    BATTERY_EMPTY.store(false, Ordering::Relaxed);
+    #[cfg(feature = "battery-floor")]
+    POWER_OFF_TAKEN.store(false, Ordering::Relaxed);
     WAKE.reset();
     CHANGED.iter().for_each(Signal::reset);
     ADV_CHANGED.reset();

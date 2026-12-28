@@ -165,7 +165,8 @@ pub struct PacingStats {
 pub struct Status<'a> {
     pub origin: Origin<'a>,
     pub at: Timestamp,
-    /// False in the last will, which the broker publishes when the connection drops
+    /// False in the last will, which the broker publishes when the connection drops, and in the final message of a node
+    /// that turns off its network.
     pub online: bool,
     pub model: &'a str,
     pub firmware_version: &'a str,
@@ -177,6 +178,8 @@ pub struct Status<'a> {
     pub stats: Stats,
     /// Observer position, written as `lat` and `lon` in degrees, which the observer firmware does not send
     pub position: Option<Position>,
+    /// Power source of the node, such as `battery`, which the observer firmware does not send
+    pub power_source: Option<&'a str>,
     /// Repeater QoS telemetry snapshot, included only when enabled for this observer slot
     #[cfg(feature = "repeater")]
     pub qos: Option<mesh_core::mesh_qos::QosSnapshot>,
@@ -236,6 +239,10 @@ pub fn write_status<W: Write>(w: &mut W, s: &Status<'_>) -> fmt::Result {
         write_micros(w, pos.lat_micros)?;
         w.write_str(",\"lon\":")?;
         write_micros(w, pos.lon_micros)?;
+    }
+    if let Some(source) = s.power_source {
+        w.write_str(",\"power_source\":")?;
+        write_str(w, source)?;
     }
     #[cfg(feature = "repeater")]
     if let Some(qos) = &s.qos {

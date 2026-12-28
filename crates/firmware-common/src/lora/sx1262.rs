@@ -13,7 +13,7 @@ use alloc::boxed::Box;
 use core::future::Future;
 use core::pin::Pin;
 
-use embassy_time::Delay;
+use embassy_time::{Delay, Duration, Timer, with_timeout};
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
@@ -31,6 +31,38 @@ use crate::radio::{RadioSched, SharedSpiDev, TxPath, build_sched};
 
 /// The future a board's reset function returns
 pub type BoardResetFuture = Pin<Box<dyn Future<Output = ()>>>;
+
+/// SetSleep opcode (SX1261/2 DS §13.1.1)
+const SET_SLEEP: u8 = 0x84;
+/// `sleepConfig` for a cold start with the RTC timeout disabled (DS table 13-2)
+const SLEEP_COLD: u8 = 0x00;
+
+/// Reset the chip and send SetSleep, for a boot that stops before the radio driver starts.
+/// SetSleep is accepted only in STDBY (DS §13.1.1), and an NRESET pulse of 100 µs returns the chip to STDBY_RC from
+/// every mode (DS §8.1).
+///
+/// # Errors
+///
+/// `Reset` if the NRST line cannot be driven, `Busy` if BUSY is not low within 100 ms, and `SPI` if the transfer fails
+pub async fn reset_and_sleep(
+    spi: &mut impl SpiDevice,
+    reset: &mut impl OutputPin,
+    busy: &mut impl Wait,
+) -> Result<(), RadioError> {
+    reset.set_low().map_err(|_| RadioError::Reset)?;
+    Timer::after(Duration::from_millis(1)).await;
+    reset.set_high().map_err(|_| RadioError::Reset)?;
+    // BUSY is high during the start-up calibration and falls in STDBY_RC, 3.5 ms after a cold start (DS table 8-2)
+    Timer::after(Duration::from_millis(5)).await;
+    match with_timeout(Duration::from_millis(100), busy.wait_for_low()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) | Err(_) => return Err(RadioError::Busy),
+    }
+    spi.write(&[SET_SLEEP, SLEEP_COLD]).await.map_err(|_| RadioError::SPI)?;
+    // The chip accepts no command for 500 µs after SetSleep (DS §13.1.1)
+    Timer::after(Duration::from_millis(1)).await;
+    Ok(())
+}
 
 /// Reset method of the chip
 pub enum Reset<CTRL> {
