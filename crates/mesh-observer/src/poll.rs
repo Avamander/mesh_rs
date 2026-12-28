@@ -1,7 +1,8 @@
-//! Repeater-poller messages (`telemetry` reading, `pollkey` binding, `fwinfo` firmware version) and poll reply
-//! decoders.
+//! Repeater-poller messages (`telemetry` reading, `polling` claim, `pollkey` binding, `fwinfo` firmware version) and
+//! poll reply decoders.
 //!
 //! A reading contains one poll result for a repeater and is signed by the publisher's node key.
+//! A claim lists the repeaters polled by the publisher and is signed by the publisher's node key.
 //! A binding associates the polling key with the publisher and is signed by both the node key and the polling key.
 //! A `fwinfo` message contains the firmware version text for a repeater and is signed by the publisher's node key.
 //! The signatures are Ed25519 over the signed line of the message, an ASCII text built from its fields.
@@ -24,6 +25,12 @@ pub const LPP_MAX: usize = 160;
 pub const READING_JSON_MAX: usize = 1800;
 /// Maximum published length of a `pollkey` message in bytes
 pub const BINDING_JSON_MAX: usize = 1184;
+/// Maximum number of nodes in a claim accepted by a Beacon server
+pub const CLAIM_NODES_MAX: usize = 32;
+/// Maximum length of a `polling` message in bytes accepted by a Beacon server
+pub const CLAIM_JSON_MAX: usize = 16 * 1024;
+/// `v` of a `polling` message
+const CLAIM_VERSION: u8 = 2;
 /// `v` of a `telemetry` message
 const READING_VERSION: u8 = 2;
 /// Maximum length of the `firmware` text of a `fwinfo` message in bytes
@@ -476,6 +483,218 @@ pub fn write_binding<W: Write>(
     w.write_char('}')
 }
 
+/// Lowercase `host[:port]` of the server that coordinates the poller, with only bytes of `[a-z0-9.:\[\]-]`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollHost<'a>(&'a str);
+
+impl<'a> PollHost<'a> {
+    /// Returns `None` when `host` is empty or contains a disallowed byte
+    #[must_use]
+    pub fn parse(host: &'a str) -> Option<PollHost<'a>> {
+        let allowed = |byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'.' | b':' | b'[' | b']' | b'-');
+        (!host.is_empty() && host.bytes().all(allowed)).then_some(PollHost(host))
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'a str {
+        self.0
+    }
+}
+
+/// Poll state of a repeater in a claim
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimState {
+    /// Not polled yet
+    Pending,
+    /// The last poll received a reply
+    Ok,
+    /// The last poll did not receive a reply
+    NoReply,
+    /// Logins with the repeater's password did not receive a reply
+    LoginFailed,
+    /// Polling ended after a login reply with admin rights
+    AdminStop,
+    /// The repeater does not have a direct route
+    NotDirect,
+}
+
+impl ClaimState {
+    /// Value of the `state` field
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClaimState::Pending => "pending",
+            ClaimState::Ok => "ok",
+            ClaimState::NoReply => "no_reply",
+            ClaimState::LoginFailed => "login_failed",
+            ClaimState::AdminStop => "admin_stop",
+            ClaimState::NotDirect => "not_direct",
+        }
+    }
+}
+
+/// Repeater listed in a claim, which the poller reaches without a hop
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimNode<'a> {
+    /// Public key of the repeater
+    pub node_id: &'a [u8; 32],
+    /// Kind of password sent in a login
+    pub key: KeyKind,
+    /// SNR of the repeater's adverts in quarter-dB
+    pub snr_quarter_db: Option<i16>,
+    /// Whether an analyzer requested the repeater
+    pub requested: bool,
+    pub state: ClaimState,
+    /// Rights granted by the last accepted login
+    pub access: Option<Access>,
+    /// Consecutive polls without a reply
+    pub misses: u8,
+    /// Time of the last poll
+    pub last_attempt: Option<Timestamp>,
+    /// Time of the last reply
+    pub last_ok: Option<Timestamp>,
+}
+
+/// Content of a `polling` message
+#[derive(Debug, Clone, Copy)]
+pub struct Claim<'a> {
+    /// Publisher, whose node key signs the claim
+    pub origin: Origin<'a>,
+    /// Time of publication
+    pub at: Timestamp,
+    /// Name and version of the poller software
+    pub plugin: &'a str,
+    /// Version text of the server policy in use
+    pub policy_version: &'a str,
+    /// Whether the server may coordinate the listed repeaters with other pollers
+    pub community: bool,
+    /// Whether the server may assign repeaters requested by its users
+    pub accepts_requests: bool,
+    /// Number of further requested repeaters that the poller accepts
+    pub request_slots: u8,
+    /// Maximum number of repeaters in a claim of the poller
+    pub max_slots: u8,
+    /// Poll interval in minutes
+    pub poll_interval_min: u32,
+    pub poll_host: PollHost<'a>,
+    /// Public key of the polling identity
+    pub poll_key: &'a [u8; 32],
+    /// At most [`CLAIM_NODES_MAX`] repeaters with distinct `node_id`, or none to withdraw the previous claim
+    pub nodes: &'a [ClaimNode<'a>],
+}
+
+/// Write the signed line of a claim, with its nodes sorted by `node_id`.
+///
+/// # Errors
+/// Returns the error of the sink.
+pub fn write_claim_signed_line<W: Write>(w: &mut W, c: &Claim<'_>) -> fmt::Result {
+    write!(w, "corescope-claim/v{CLAIM_VERSION}|")?;
+    write_hex(w, c.origin.public_key)?;
+    write!(w, "|{}|", c.poll_host.as_str())?;
+    c.at.write_iso8601(w)?;
+    write!(
+        w,
+        "|{}|{}|{}|{}|",
+        c.community, c.accepts_requests, c.request_slots, c.max_slots
+    )?;
+    write_hex(w, c.poll_key)?;
+    w.write_char('|')?;
+    let mut previous: Option<&[u8; 32]> = None;
+    loop {
+        // Next node in key order after `previous`
+        let next = c
+            .nodes
+            .iter()
+            .filter(|node| previous.is_none_or(|key| node.node_id > key))
+            .min_by_key(|node| node.node_id);
+        let Some(node) = next else {
+            return Ok(());
+        };
+        if previous.is_some() {
+            w.write_char(',')?;
+        }
+        write_hex(w, node.node_id)?;
+        write!(
+            w,
+            ":{}:{}:{}:{}:{}",
+            node.state.as_str(),
+            node.misses,
+            u8::from(node.requested),
+            node.key.as_str(),
+            node.access.map_or("", Access::as_str)
+        )?;
+        previous = Some(node.node_id);
+    }
+}
+
+/// Write a `polling` message with `sig`, the signature of the signed line by the node key.
+///
+/// # Errors
+/// Returns the error of the sink, including when a fixed-capacity sink is full.
+pub fn write_claim<W: Write>(w: &mut W, c: &Claim<'_>, sig: &[u8; 64]) -> fmt::Result {
+    write!(w, "{{\"v\":{CLAIM_VERSION}")?;
+    write_envelope(w, c.origin, c.at, c.plugin)?;
+    w.write_str(",\"policy_version\":")?;
+    write_str(w, c.policy_version)?;
+    write!(
+        w,
+        ",\"community\":{},\"accepts_requests\":{},\"request_slots\":{},\"max_slots\":{}",
+        c.community, c.accepts_requests, c.request_slots, c.max_slots
+    )?;
+    write!(
+        w,
+        ",\"poll_interval\":{},\"poll_url\":\"{}\",\"poll_key\":",
+        c.poll_interval_min,
+        c.poll_host.as_str()
+    )?;
+    write_hex_lower(w, c.poll_key)?;
+    w.write_str(",\"nodes\":[")?;
+    let mut sep = "";
+    for node in c.nodes {
+        w.write_str(sep)?;
+        write_claim_node(w, node)?;
+        sep = ",";
+    }
+    w.write_str("],\"sig\":")?;
+    write_hex_lower(w, sig)?;
+    w.write_char('}')
+}
+
+/// Write one element of the `nodes` array of a claim
+fn write_claim_node<W: Write>(w: &mut W, node: &ClaimNode<'_>) -> fmt::Result {
+    w.write_str("{\"node_id\":")?;
+    write_hex_lower(w, node.node_id)?;
+    write!(
+        w,
+        ",\"reply_hops\":0,\"via\":null,\"key\":\"{}\",\"snr\":",
+        node.key.as_str()
+    )?;
+    match node.snr_quarter_db {
+        Some(snr) => write_scaled(w, i64::from(snr_tenths(snr)), 1)?,
+        None => w.write_str("null")?,
+    }
+    if node.requested {
+        w.write_str(",\"requested\":true")?;
+    }
+    write!(w, ",\"state\":\"{}\"", node.state.as_str())?;
+    if let Some(access) = node.access {
+        write!(w, ",\"access\":\"{}\"", access.as_str())?;
+    }
+    write!(w, ",\"misses\":{}", node.misses)?;
+    for (name, at) in [("last_attempt", node.last_attempt), ("last_ok", node.last_ok)] {
+        write!(w, ",\"{name}\":")?;
+        match at {
+            Some(at) => {
+                w.write_char('"')?;
+                at.write_iso8601(w)?;
+                w.write_char('"')?;
+            }
+            None => w.write_str("null")?,
+        }
+    }
+    w.write_char('}')
+}
+
 /// Firmware version text of a `fwinfo` message: 1 to [`FIRMWARE_MAX`] bytes of `0x20..=0x7E` without `|`, `"` and `\`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmwareText<'a>(&'a str);
@@ -757,6 +976,88 @@ mod tests {
         let json = s(|w| write_binding(w, &binding, &node_sig, &poll_key_sig));
         assert_eq!(json, POLLKEY_JSON);
         assert_eq!(json.len(), 548);
+    }
+
+    const CLAIM_LINE: &str = concat!(
+        "corescope-claim/v2|2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12|live.meshcore.ca|",
+        "2025-11-28T14:26:40.000000+00:00|true|true|3|6|",
+        "22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6|",
+        "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a:ok:3:1:password:read_only,",
+        "abababababababababababababababababababababababababababababababab:admin_stop:12:0:own:,",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd:ok:0:0:own:guest",
+    );
+    const CLAIM_JSON: &str = concat!(
+        r#"{"v":2,"origin":"Bench","#,
+        r#""origin_id":"2152F8D19B791D24453242E15F2EAB6CB7CFFA7B6A5ED30097960E069881DB12","#,
+        r#""timestamp":"2025-11-28T14:26:40.000000+00:00","plugin":"meshcore.observer_fw/test","#,
+        r#""policy_version":"p1","community":true,"accepts_requests":true,"request_slots":3,"max_slots":6,"#,
+        r#""poll_interval":60,"poll_url":"live.meshcore.ca","#,
+        r#""poll_key":"22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6","nodes":["#,
+        r#"{"node_id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","reply_hops":0,"#,
+        r#""via":null,"key":"own","snr":null,"state":"ok","access":"guest","misses":0,"#,
+        r#""last_attempt":null,"last_ok":null},"#,
+        r#"{"node_id":"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a","reply_hops":0,"#,
+        r#""via":null,"key":"password","snr":null,"requested":true,"state":"ok","access":"read_only","#,
+        r#""misses":3,"last_attempt":null,"last_ok":null},"#,
+        r#"{"node_id":"abababababababababababababababababababababababababababababababab","reply_hops":0,"#,
+        r#""via":null,"key":"own","snr":null,"state":"admin_stop","misses":12,"#,
+        r#""last_attempt":null,"last_ok":null}],"#,
+        r#""sig":"8b07345ae07cbf3eb4769ba22366a24ac4905b60a2d691c438cd6e1a22a097cf"#,
+        r#"45f8edadbefb5d02f65a17f15eb2ed46516bcacc957b7e3b46ab1cd9eeebbe06"}"#,
+    );
+
+    /// The signed line and the signature of the claim vector are reproduced.
+    /// The JSON is the vector without spaces and with `poll_interval`, neither of which the signature covers.
+    #[test]
+    fn claim_vector_reproduced() {
+        let (node, poller) = (identity(0x42), identity(0x43));
+        let (node_key, poll_key) = (node.public_key(), poller.public_key());
+        let target = |node_id, key, state, access, misses| ClaimNode {
+            node_id,
+            key,
+            snr_quarter_db: None,
+            requested: false,
+            state,
+            access,
+            misses,
+            last_attempt: None,
+            last_ok: None,
+        };
+        let nodes = [
+            target(&[0xcd; 32], KeyKind::Own, ClaimState::Ok, Some(Access::Guest), 0),
+            ClaimNode {
+                requested: true,
+                ..target(
+                    &[0x0a; 32],
+                    KeyKind::Password,
+                    ClaimState::Ok,
+                    Some(Access::ReadOnly),
+                    3,
+                )
+            },
+            target(&[0xab; 32], KeyKind::Own, ClaimState::AdminStop, None, 12),
+        ];
+        let claim = Claim {
+            origin: Origin {
+                name: "Bench",
+                public_key: &node_key,
+            },
+            at: Timestamp::from_unix(1_764_340_000, 0),
+            plugin: "meshcore.observer_fw/test",
+            policy_version: "p1",
+            community: true,
+            accepts_requests: true,
+            request_slots: 3,
+            max_slots: 6,
+            poll_interval_min: 60,
+            poll_host: PollHost::parse("live.meshcore.ca").unwrap(),
+            poll_key: &poll_key,
+            nodes: &nodes,
+        };
+        let line = s(|w| write_claim_signed_line(w, &claim));
+        assert_eq!(line, CLAIM_LINE);
+        let json = s(|w| write_claim(w, &claim, &node.sign(line.as_bytes())));
+        assert_eq!(json, CLAIM_JSON);
     }
 
     const FWINFO_LINE: &str = concat!(

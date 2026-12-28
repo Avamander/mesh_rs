@@ -24,6 +24,8 @@ pub enum MessageType {
     Owner,
     /// Signed poll result for one repeater
     Telemetry,
+    /// Signed list of the repeaters that the observer polls
+    Polling,
     /// Signed binding of the polling key to the observer, retained
     PollKey,
     /// Signed firmware version of one polled repeater
@@ -40,6 +42,7 @@ impl MessageType {
             MessageType::Neighbors => "neighbors",
             MessageType::Owner => "owner",
             MessageType::Telemetry => "telemetry",
+            MessageType::Polling => "polling",
             MessageType::PollKey => "pollkey",
             MessageType::FirmwareInfo => "fwinfo",
         }

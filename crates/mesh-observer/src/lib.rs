@@ -15,8 +15,8 @@
 //! The `{device}` level of a topic and the `origin_id` of a message are the same uppercase hex public key.
 //!
 //! [`survey`] schedules the queries that collect the region scopes of each neighbour.
-//! [`poll`] defines the signed `telemetry`, `pollkey`, and `fwinfo` messages of a repeater poller and decodes poll
-//! replies.
+//! [`poll`] defines the signed `telemetry`, `polling`, `pollkey` and `fwinfo` messages of a repeater poller and decodes
+//! poll replies.
 
 // Entry storage of `survey` is a `Vec` passed in at construction and never grown
 extern crate alloc;
