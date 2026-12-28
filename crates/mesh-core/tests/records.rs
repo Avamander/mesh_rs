@@ -10,6 +10,7 @@ use mesh_core::proto::meshcore::{AdvertLocPolicy, LbtMode, NodeSetting, transpor
 use mesh_core::records;
 use mesh_core::tz::{TzRule, TzSource};
 use minicbor::{Decode, Encode};
+use records::cbor::Fault;
 use records::{
     AdvertRecord, ChannelRecord, ConfigKey, ConfigRecord, ConfigValue, ContactRecord, Error, LatLon, LayoutRecord,
     PathRecord, RECORD_VERSION, Record, RegionEntry, RegionKey, TzState, from_slice, timezone_state, to_slice,
@@ -171,11 +172,53 @@ fn same_key_rewrite_keeps_scope() {
     );
 }
 
-/// A buffer too small for the record is an error, not a truncated record on the flash
+/// A buffer too small for the record is an error, not a truncated record on the flash.
+/// A truncated or malformed record is a decode fault, and a definite, indefinite or longer array decodes.
+/// `minicbor::Decode` reports the same kind of fault as `from_slice`.
 #[test]
-fn to_slice_rejects_short_buffer() {
+fn malformed_records_rejected() {
     let mut buf = [0u8; 8];
     assert!(matches!(to_slice(&contact(), &mut buf), Err(Error::TooLong)));
+
+    let mut buf = [0u8; 512];
+    let n = to_slice(&contact(), &mut buf).expect("the record fits");
+    for len in 0..n {
+        let read = from_slice::<ContactRecord>(&buf[..len]);
+        assert!(
+            matches!(read, Err(Error::Cbor(Fault::EndOfInput))),
+            "{len} of {n} bytes: {read:?}"
+        );
+        let err = minicbor::decode::<ContactRecord>(&buf[..len]).expect_err("truncated");
+        assert!(err.is_end_of_input(), "{len} of {n} bytes: {err}");
+    }
+
+    let cases: [(&str, &[u8], Result<(), Fault>); 8] = [
+        ("definite array", &[0x82, 1, 1], Ok(())),
+        ("indefinite array", &[0x9F, 1, 1, 0xFF], Ok(())),
+        ("field of a later build", &[0x83, 1, 1, 0x82, 5, 6], Ok(())),
+        (
+            "indefinite array without a break",
+            &[0x9F, 1, 1],
+            Err(Fault::EndOfInput),
+        ),
+        ("map", &[0xA1, 1, 1], Err(Fault::Invalid)),
+        ("required field absent", &[0x81, 1], Err(Fault::Invalid)),
+        ("version over 255", &[0x82, 0x19, 1, 0, 1], Err(Fault::Invalid)),
+        ("byte string for an integer", &[0x82, 1, 0x41, 1], Err(Fault::Invalid)),
+    ];
+    for (name, bytes, expected) in cases {
+        let read = match from_slice::<LayoutRecord>(bytes) {
+            Ok(record) => {
+                assert_eq!(record, LayoutRecord::new(), "{name}");
+                Ok(())
+            }
+            Err(Error::Cbor(fault)) => Err(fault),
+            Err(err) => panic!("{name}: {err:?}"),
+        };
+        assert_eq!(read, expected, "{name}");
+        let through_minicbor = minicbor::decode::<LayoutRecord>(bytes).map(|_| ()).map_err(Fault::from);
+        assert_eq!(through_minicbor, expected, "{name} through minicbor");
+    }
 }
 
 /// A field this build has but a *later* one dropped comes back as absent rather than as a decode

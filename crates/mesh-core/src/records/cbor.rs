@@ -6,55 +6,115 @@ pub use minicbor;
 use minicbor::data::Type;
 use minicbor::decode::{self, Decoder};
 
-/// Shared compact decode error for range, length, presence and unknown-index failures
+/// Decode fault of a record.
+/// Stored as one byte because `minicbor::decode::Error` is 40 bytes and each `?` in a decoder would copy it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The input ends inside the record
+    EndOfInput,
+    /// Wrong type, range, length, presence or enum index
+    Invalid,
+}
+
+impl From<decode::Error> for Fault {
+    #[inline(never)]
+    fn from(err: decode::Error) -> Fault {
+        if err.is_end_of_input() {
+            Fault::EndOfInput
+        } else {
+            Fault::Invalid
+        }
+    }
+}
+
+impl From<Fault> for decode::Error {
+    #[inline(never)]
+    fn from(fault: Fault) -> decode::Error {
+        match fault {
+            Fault::EndOfInput => decode::Error::end_of_input(),
+            Fault::Invalid => decode::Error::message(""),
+        }
+    }
+}
+
+/// Decode an unsigned CBOR integer
 #[inline(never)]
-#[must_use]
-pub fn err() -> decode::Error {
-    decode::Error::message("")
+pub fn decode_u64(d: &mut Decoder<'_>) -> Result<u64, Fault> {
+    Ok(d.u64()?)
+}
+
+/// Decode a signed CBOR integer
+#[inline(never)]
+pub fn decode_i64(d: &mut Decoder<'_>) -> Result<i64, Fault> {
+    Ok(d.i64()?)
+}
+
+/// Decode a CBOR boolean
+#[inline(never)]
+pub fn decode_bool(d: &mut Decoder<'_>) -> Result<bool, Fault> {
+    Ok(d.bool()?)
+}
+
+/// Decode a CBOR byte string
+#[inline(never)]
+pub fn decode_bytes<'b>(d: &mut Decoder<'b>) -> Result<&'b [u8], Fault> {
+    Ok(d.bytes()?)
+}
+
+/// Skip one CBOR element
+#[inline(never)]
+pub fn skip(d: &mut Decoder<'_>) -> Result<(), Fault> {
+    Ok(d.skip()?)
+}
+
+/// Type of the next CBOR element
+#[inline(never)]
+pub fn datatype(d: &Decoder<'_>) -> Result<Type, Fault> {
+    Ok(d.datatype()?)
 }
 
 /// Decode an unsigned CBOR integer and narrow it to `u8`
 #[inline(never)]
-pub fn decode_u8(d: &mut Decoder<'_>) -> Result<u8, decode::Error> {
-    u8::try_from(d.u64()?).map_err(|_| err())
+pub fn decode_u8(d: &mut Decoder<'_>) -> Result<u8, Fault> {
+    u8::try_from(decode_u64(d)?).map_err(|_| Fault::Invalid)
 }
 
 /// Decode an unsigned CBOR integer and narrow it to `u16`
 #[inline(never)]
-pub fn decode_u16(d: &mut Decoder<'_>) -> Result<u16, decode::Error> {
-    u16::try_from(d.u64()?).map_err(|_| err())
+pub fn decode_u16(d: &mut Decoder<'_>) -> Result<u16, Fault> {
+    u16::try_from(decode_u64(d)?).map_err(|_| Fault::Invalid)
 }
 
 /// Decode an unsigned CBOR integer and narrow it to `u32`
 #[inline(never)]
-pub fn decode_u32(d: &mut Decoder<'_>) -> Result<u32, decode::Error> {
-    u32::try_from(d.u64()?).map_err(|_| err())
+pub fn decode_u32(d: &mut Decoder<'_>) -> Result<u32, Fault> {
+    u32::try_from(decode_u64(d)?).map_err(|_| Fault::Invalid)
 }
 
 /// Decode a signed CBOR integer and narrow it to `i8`
 #[inline(never)]
-pub fn decode_i8(d: &mut Decoder<'_>) -> Result<i8, decode::Error> {
-    i8::try_from(d.i64()?).map_err(|_| err())
+pub fn decode_i8(d: &mut Decoder<'_>) -> Result<i8, Fault> {
+    i8::try_from(decode_i64(d)?).map_err(|_| Fault::Invalid)
 }
 
 /// Decode a signed CBOR integer and narrow it to `i16`
 #[inline(never)]
-pub fn decode_i16(d: &mut Decoder<'_>) -> Result<i16, decode::Error> {
-    i16::try_from(d.i64()?).map_err(|_| err())
+pub fn decode_i16(d: &mut Decoder<'_>) -> Result<i16, Fault> {
+    i16::try_from(decode_i64(d)?).map_err(|_| Fault::Invalid)
 }
 
 /// Decode a signed CBOR integer and narrow it to `i32`
 #[inline(never)]
-pub fn decode_i32(d: &mut Decoder<'_>) -> Result<i32, decode::Error> {
-    i32::try_from(d.i64()?).map_err(|_| err())
+pub fn decode_i32(d: &mut Decoder<'_>) -> Result<i32, Fault> {
+    i32::try_from(decode_i64(d)?).map_err(|_| Fault::Invalid)
 }
 
 /// Decode a CBOR byte string of exact length into `dst`
 #[inline(never)]
-pub fn decode_bytes_into(d: &mut Decoder<'_>, dst: &mut [u8]) -> Result<(), decode::Error> {
-    let slice = d.bytes()?;
+pub fn decode_bytes_into(d: &mut Decoder<'_>, dst: &mut [u8]) -> Result<(), Fault> {
+    let slice = decode_bytes(d)?;
     if slice.len() != dst.len() {
-        return Err(err());
+        return Err(Fault::Invalid);
     }
     dst.copy_from_slice(slice);
     Ok(())
@@ -62,24 +122,24 @@ pub fn decode_bytes_into(d: &mut Decoder<'_>, dst: &mut [u8]) -> Result<(), deco
 
 /// Decode a CBOR array of `u8` values of exact length into `dst`
 #[inline(never)]
-pub fn decode_u8_array_into(d: &mut Decoder<'_>, dst: &mut [u8]) -> Result<(), decode::Error> {
+pub fn decode_u8_array_into(d: &mut Decoder<'_>, dst: &mut [u8]) -> Result<(), Fault> {
     let mut inner = Array::open(d)?;
     for slot in dst.iter_mut() {
         *slot = inner.req_u8()?;
     }
     if inner.next_field()? {
-        return Err(err());
+        return Err(Fault::Invalid);
     }
     Ok(())
 }
 
 /// Decode a CBOR array of three `i16` values
 #[inline(never)]
-pub fn decode_i16x3(d: &mut Decoder<'_>) -> Result<[i16; 3], decode::Error> {
+pub fn decode_i16x3(d: &mut Decoder<'_>) -> Result<[i16; 3], Fault> {
     let mut inner = Array::open(d)?;
     let out = [inner.req_i16()?, inner.req_i16()?, inner.req_i16()?];
     if inner.next_field()? {
-        return Err(err());
+        return Err(Fault::Invalid);
     }
     Ok(out)
 }
@@ -87,10 +147,10 @@ pub fn decode_i16x3(d: &mut Decoder<'_>) -> Result<[i16; 3], decode::Error> {
 /// Open a definite or indefinite `[variant_index, payload]` enum wrapper and return the variant index with the
 /// wrapper positioned at the payload, which [`Array::finish`] closes after the payload is decoded.
 #[inline(never)]
-pub fn open_enum<'b, 'd>(d: &'d mut Decoder<'b>) -> Result<(i64, Array<'b, 'd>), decode::Error> {
+pub fn open_enum<'b, 'd>(d: &'d mut Decoder<'b>) -> Result<(i64, Array<'b, 'd>), Fault> {
     let mut wrapper = Array::open(d)?;
     wrapper.req_present()?;
-    let tag = wrapper.d.i64()?;
+    let tag = decode_i64(wrapper.d)?;
     wrapper.req_present()?;
     Ok((tag, wrapper))
 }
@@ -98,8 +158,8 @@ pub fn open_enum<'b, 'd>(d: &'d mut Decoder<'b>) -> Result<(i64, Array<'b, 'd>),
 /// Decode a single-field enum variant payload (`[value, ...]`) and skip any trailing fields
 pub fn single<'b, 'd, T>(
     d: &'d mut Decoder<'b>,
-    read: fn(&mut Array<'b, 'd>) -> Result<T, decode::Error>,
-) -> Result<T, decode::Error> {
+    read: fn(&mut Array<'b, 'd>) -> Result<T, Fault>,
+) -> Result<T, Fault> {
     let mut arr = Array::open(d)?;
     let value = read(&mut arr)?;
     arr.finish()?;
@@ -109,8 +169,8 @@ pub fn single<'b, 'd, T>(
 /// Decode a definite or indefinite CBOR array into a `Vec` without pre-sizing from the wire length
 pub fn decode_vec<'b, T>(
     d: &mut Decoder<'b>,
-    item: fn(&mut Decoder<'b>) -> Result<T, decode::Error>,
-) -> Result<Vec<T>, decode::Error> {
+    item: fn(&mut Decoder<'b>) -> Result<T, Fault>,
+) -> Result<Vec<T>, Fault> {
     let mut arr = Array::open(d)?;
     let mut out = Vec::new();
     while arr.next_field()? {
@@ -129,7 +189,7 @@ pub struct Array<'b, 'd> {
 impl<'b, 'd> Array<'b, 'd> {
     /// Open a definite or indefinite CBOR array from `d`
     #[inline(never)]
-    pub fn open(d: &'d mut Decoder<'b>) -> Result<Array<'b, 'd>, decode::Error> {
+    pub fn open(d: &'d mut Decoder<'b>) -> Result<Array<'b, 'd>, Fault> {
         let rem = d.array()?;
         Ok(Array { d, rem })
     }
@@ -142,7 +202,7 @@ impl<'b, 'd> Array<'b, 'd> {
     /// Advance to the next element, returning `false` at the end of the array.
     /// For an indefinite array, this consumes the closing `Type::Break` once and latches at the end.
     #[inline(never)]
-    pub fn next_field(&mut self) -> Result<bool, decode::Error> {
+    pub fn next_field(&mut self) -> Result<bool, Fault> {
         match &mut self.rem {
             Some(0) => Ok(false),
             Some(n) => {
@@ -150,8 +210,8 @@ impl<'b, 'd> Array<'b, 'd> {
                 Ok(true)
             }
             None => {
-                if self.d.datatype()? == Type::Break {
-                    self.d.skip()?;
+                if datatype(self.d)? == Type::Break {
+                    skip(self.d)?;
                     self.rem = Some(0);
                     Ok(false)
                 } else {
@@ -163,11 +223,11 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Advance to the next element, returning `false` if the array ended or the element is `null`
     #[inline(never)]
-    pub fn next_non_null(&mut self) -> Result<bool, decode::Error> {
+    pub fn next_non_null(&mut self) -> Result<bool, Fault> {
         if !self.next_field()? {
             return Ok(false);
         }
-        if self.d.datatype()? == Type::Null {
+        if datatype(self.d)? == Type::Null {
             self.d.null()?;
             return Ok(false);
         }
@@ -176,119 +236,119 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Require that another element is present in the array
     #[inline(never)]
-    pub fn req_present(&mut self) -> Result<(), decode::Error> {
-        if self.next_field()? { Ok(()) } else { Err(err()) }
+    pub fn req_present(&mut self) -> Result<(), Fault> {
+        if self.next_field()? { Ok(()) } else { Err(Fault::Invalid) }
     }
 
     /// Skip the element at a retired field index, if present
     #[inline(never)]
-    pub fn skip_field(&mut self) -> Result<(), decode::Error> {
+    pub fn skip_field(&mut self) -> Result<(), Fault> {
         if self.next_field()? {
-            self.d.skip()?;
+            skip(self.d)?;
         }
         Ok(())
     }
 
     /// Skip any unread trailing elements and consume the closing `Type::Break` if indefinite
     #[inline(never)]
-    pub fn finish(mut self) -> Result<(), decode::Error> {
+    pub fn finish(mut self) -> Result<(), Fault> {
         while self.next_field()? {
-            self.d.skip()?;
+            skip(self.d)?;
         }
         Ok(())
     }
 
     /// Decode an optional `index_only` enum index
     #[inline(never)]
-    pub fn opt_index(&mut self) -> Result<Option<i64>, decode::Error> {
+    pub fn opt_index(&mut self) -> Result<Option<i64>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
-        self.d.i64().map(Some)
+        decode_i64(self.d).map(Some)
     }
 
     /// Decode a required `bool` field
     #[inline(never)]
-    pub fn req_bool(&mut self) -> Result<bool, decode::Error> {
+    pub fn req_bool(&mut self) -> Result<bool, Fault> {
         self.req_present()?;
-        self.d.bool()
+        decode_bool(self.d)
     }
 
     /// Decode a required `u8` field
     #[inline(never)]
-    pub fn req_u8(&mut self) -> Result<u8, decode::Error> {
+    pub fn req_u8(&mut self) -> Result<u8, Fault> {
         self.req_present()?;
         decode_u8(self.d)
     }
 
     /// Decode a required `u16` field
     #[inline(never)]
-    pub fn req_u16(&mut self) -> Result<u16, decode::Error> {
+    pub fn req_u16(&mut self) -> Result<u16, Fault> {
         self.req_present()?;
         decode_u16(self.d)
     }
 
     /// Decode a required `u32` field
     #[inline(never)]
-    pub fn req_u32(&mut self) -> Result<u32, decode::Error> {
+    pub fn req_u32(&mut self) -> Result<u32, Fault> {
         self.req_present()?;
         decode_u32(self.d)
     }
 
     /// Decode a required `u64` field
     #[inline(never)]
-    pub fn req_u64(&mut self) -> Result<u64, decode::Error> {
+    pub fn req_u64(&mut self) -> Result<u64, Fault> {
         self.req_present()?;
-        self.d.u64()
+        decode_u64(self.d)
     }
 
     /// Decode a required `i8` field
     #[inline(never)]
-    pub fn req_i8(&mut self) -> Result<i8, decode::Error> {
+    pub fn req_i8(&mut self) -> Result<i8, Fault> {
         self.req_present()?;
         decode_i8(self.d)
     }
 
     /// Decode a required `i16` field
     #[inline(never)]
-    pub fn req_i16(&mut self) -> Result<i16, decode::Error> {
+    pub fn req_i16(&mut self) -> Result<i16, Fault> {
         self.req_present()?;
         decode_i16(self.d)
     }
 
     /// Decode a required `i32` field
     #[inline(never)]
-    pub fn req_i32(&mut self) -> Result<i32, decode::Error> {
+    pub fn req_i32(&mut self) -> Result<i32, Fault> {
         self.req_present()?;
         decode_i32(self.d)
     }
 
     /// Decode a required CBOR byte string into an owned `Vec<u8>`
     #[inline(never)]
-    pub fn req_bytes_vec(&mut self) -> Result<Vec<u8>, decode::Error> {
+    pub fn req_bytes_vec(&mut self) -> Result<Vec<u8>, Fault> {
         self.req_present()?;
-        Ok(self.d.bytes()?.to_vec())
+        Ok(decode_bytes(self.d)?.to_vec())
     }
 
     /// Decode a required fixed-length CBOR byte string into `dst`
     #[inline(never)]
-    pub fn req_bytes_into(&mut self, dst: &mut [u8]) -> Result<(), decode::Error> {
+    pub fn req_bytes_into(&mut self, dst: &mut [u8]) -> Result<(), Fault> {
         self.req_present()?;
         decode_bytes_into(self.d, dst)
     }
 
     /// Decode an optional `bool` field
     #[inline(never)]
-    pub fn opt_bool(&mut self) -> Result<Option<bool>, decode::Error> {
+    pub fn opt_bool(&mut self) -> Result<Option<bool>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
-        self.d.bool().map(Some)
+        decode_bool(self.d).map(Some)
     }
 
     /// Decode an optional `u8` field
     #[inline(never)]
-    pub fn opt_u8(&mut self) -> Result<Option<u8>, decode::Error> {
+    pub fn opt_u8(&mut self) -> Result<Option<u8>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
@@ -297,7 +357,7 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Decode an optional `u16` field
     #[inline(never)]
-    pub fn opt_u16(&mut self) -> Result<Option<u16>, decode::Error> {
+    pub fn opt_u16(&mut self) -> Result<Option<u16>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
@@ -306,7 +366,7 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Decode an optional `u32` field
     #[inline(never)]
-    pub fn opt_u32(&mut self) -> Result<Option<u32>, decode::Error> {
+    pub fn opt_u32(&mut self) -> Result<Option<u32>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
@@ -315,16 +375,16 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Decode an optional `u64` field
     #[inline(never)]
-    pub fn opt_u64(&mut self) -> Result<Option<u64>, decode::Error> {
+    pub fn opt_u64(&mut self) -> Result<Option<u64>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
-        self.d.u64().map(Some)
+        decode_u64(self.d).map(Some)
     }
 
     /// Decode an optional `i8` field
     #[inline(never)]
-    pub fn opt_i8(&mut self) -> Result<Option<i8>, decode::Error> {
+    pub fn opt_i8(&mut self) -> Result<Option<i8>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
@@ -333,7 +393,7 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Decode an optional `i16` field
     #[inline(never)]
-    pub fn opt_i16(&mut self) -> Result<Option<i16>, decode::Error> {
+    pub fn opt_i16(&mut self) -> Result<Option<i16>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
@@ -342,7 +402,7 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Decode an optional `i32` field
     #[inline(never)]
-    pub fn opt_i32(&mut self) -> Result<Option<i32>, decode::Error> {
+    pub fn opt_i32(&mut self) -> Result<Option<i32>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
@@ -351,16 +411,16 @@ impl<'b, 'd> Array<'b, 'd> {
 
     /// Decode an optional CBOR byte string into an owned `Vec<u8>`
     #[inline(never)]
-    pub fn opt_bytes_vec(&mut self) -> Result<Option<Vec<u8>>, decode::Error> {
+    pub fn opt_bytes_vec(&mut self) -> Result<Option<Vec<u8>>, Fault> {
         if !self.next_non_null()? {
             return Ok(None);
         }
-        Ok(Some(self.d.bytes()?.to_vec()))
+        Ok(Some(decode_bytes(self.d)?.to_vec()))
     }
 
     /// Decode an optional fixed-length CBOR byte string into `dst`, returning whether it was present
     #[inline(never)]
-    pub fn opt_bytes_into(&mut self, dst: &mut [u8]) -> Result<bool, decode::Error> {
+    pub fn opt_bytes_into(&mut self, dst: &mut [u8]) -> Result<bool, Fault> {
         if !self.next_non_null()? {
             return Ok(false);
         }
@@ -373,18 +433,18 @@ impl<'b, 'd> Array<'b, 'd> {
 /// A required field fails on an absent element, and an optional field reads an absent or `null` element as `None`.
 pub trait Field: Sized {
     /// Decode the element at the cursor of `d`
-    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, decode::Error>;
+    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, Fault>;
 
     /// Decode the next element of `a` as a required field
     #[inline]
-    fn req(a: &mut Array<'_, '_>) -> Result<Self, decode::Error> {
+    fn req(a: &mut Array<'_, '_>) -> Result<Self, Fault> {
         a.req_present()?;
         Self::decode_field(a.decoder())
     }
 
     /// Decode the next element of `a` as an optional field
     #[inline]
-    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, decode::Error> {
+    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, Fault> {
         if !a.next_non_null()? {
             return Ok(None);
         }
@@ -397,28 +457,28 @@ macro_rules! primitive_field {
     ($ty:ty, $decode:expr, $req:ident, $opt:ident) => {
         impl Field for $ty {
             #[inline]
-            fn decode_field(d: &mut Decoder<'_>) -> Result<Self, decode::Error> {
+            fn decode_field(d: &mut Decoder<'_>) -> Result<Self, Fault> {
                 $decode(d)
             }
 
             #[inline]
-            fn req(a: &mut Array<'_, '_>) -> Result<Self, decode::Error> {
+            fn req(a: &mut Array<'_, '_>) -> Result<Self, Fault> {
                 a.$req()
             }
 
             #[inline]
-            fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, decode::Error> {
+            fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, Fault> {
                 a.$opt()
             }
         }
     };
 }
 
-primitive_field!(bool, Decoder::bool, req_bool, opt_bool);
+primitive_field!(bool, decode_bool, req_bool, opt_bool);
 primitive_field!(u8, decode_u8, req_u8, opt_u8);
 primitive_field!(u16, decode_u16, req_u16, opt_u16);
 primitive_field!(u32, decode_u32, req_u32, opt_u32);
-primitive_field!(u64, Decoder::u64, req_u64, opt_u64);
+primitive_field!(u64, decode_u64, req_u64, opt_u64);
 primitive_field!(i8, decode_i8, req_i8, opt_i8);
 primitive_field!(i16, decode_i16, req_i16, opt_i16);
 primitive_field!(i32, decode_i32, req_i32, opt_i32);
@@ -426,7 +486,7 @@ primitive_field!(i32, decode_i32, req_i32, opt_i32);
 /// CBOR array of exactly `N` integers
 impl<const N: usize> Field for [u8; N] {
     #[inline]
-    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, decode::Error> {
+    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, Fault> {
         let mut out = [0u8; N];
         decode_u8_array_into(d, &mut out)?;
         Ok(out)
@@ -436,7 +496,7 @@ impl<const N: usize> Field for [u8; N] {
 /// CBOR array of exactly three integers
 impl Field for [i16; 3] {
     #[inline]
-    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, decode::Error> {
+    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, Fault> {
         decode_i16x3(d)
     }
 }
@@ -444,7 +504,7 @@ impl Field for [i16; 3] {
 /// Definite or indefinite CBOR array of any length
 impl<T: Field> Field for Vec<T> {
     #[inline]
-    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, decode::Error> {
+    fn decode_field(d: &mut Decoder<'_>) -> Result<Self, Fault> {
         decode_vec(d, T::decode_field)
     }
 }
@@ -452,21 +512,21 @@ impl<T: Field> Field for Vec<T> {
 /// Record field type read from a CBOR byte string, for fields with `with = "minicbor::bytes"`
 pub trait Bytes: Sized {
     /// Decode the next element of `a` as a required byte string
-    fn req(a: &mut Array<'_, '_>) -> Result<Self, decode::Error>;
+    fn req(a: &mut Array<'_, '_>) -> Result<Self, Fault>;
 
     /// Decode the next element of `a` as an optional byte string
-    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, decode::Error>;
+    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, Fault>;
 }
 
 /// Byte string of any length
 impl Bytes for Vec<u8> {
     #[inline]
-    fn req(a: &mut Array<'_, '_>) -> Result<Self, decode::Error> {
+    fn req(a: &mut Array<'_, '_>) -> Result<Self, Fault> {
         a.req_bytes_vec()
     }
 
     #[inline]
-    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, decode::Error> {
+    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, Fault> {
         a.opt_bytes_vec()
     }
 }
@@ -474,14 +534,14 @@ impl Bytes for Vec<u8> {
 /// Byte string of exactly `N` bytes
 impl<const N: usize> Bytes for [u8; N] {
     #[inline]
-    fn req(a: &mut Array<'_, '_>) -> Result<Self, decode::Error> {
+    fn req(a: &mut Array<'_, '_>) -> Result<Self, Fault> {
         let mut out = [0u8; N];
         a.req_bytes_into(&mut out)?;
         Ok(out)
     }
 
     #[inline]
-    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, decode::Error> {
+    fn opt(a: &mut Array<'_, '_>) -> Result<Option<Self>, Fault> {
         let mut out = [0u8; N];
         Ok(if a.opt_bytes_into(&mut out)? { Some(out) } else { None })
     }

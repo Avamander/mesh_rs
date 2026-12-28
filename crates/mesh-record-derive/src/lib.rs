@@ -1,6 +1,6 @@
 //! `derive(RecordDecode)` for on-flash CBOR records.
-//! The derive reads the `#[n(..)]` and `#[cbor(..)]` attributes of `minicbor::Encode` and emits a `minicbor::Decode`
-//! impl built on `mesh_core::records::cbor`, so the encoder and the decoder read one field index list.
+//! The derive reads the `#[n(..)]` and `#[cbor(..)]` attributes of `minicbor::Encode` and emits `cbor::Field` and
+//! `minicbor::Decode` impls built on `mesh_core::records::cbor`, so encoding and decoding read one field index list.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -213,7 +213,7 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
     let name = &input.ident;
     let cbor = cbor_path();
     let arr = format_ident!("__a");
-    let (body, extra) = match &input.data {
+    let (body, IndexEnum { inherent, opt }) = match &input.data {
         Data::Struct(data) => {
             if container.index_only {
                 return Err(Error::new(name.span(), "`index_only` applies to enums"));
@@ -225,10 +225,10 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
                 #arr.finish()?;
                 Ok(#value)
             };
-            (body, field_impl(name))
+            (body, IndexEnum::default())
         }
         Data::Enum(data) if container.index_only => index_enum(name, data)?,
-        Data::Enum(data) => (payload_enum(data)?, field_impl(name)),
+        Data::Enum(data) => (payload_enum(data)?, IndexEnum::default()),
         Data::Union(_) => return Err(Error::new(name.span(), "RecordDecode does not support unions")),
     };
     let inline = if container.inline_never {
@@ -238,35 +238,38 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
     };
     Ok(quote! {
         impl<'__b, __C> #cbor::minicbor::Decode<'__b, __C> for #name {
-            #inline
             fn decode(
                 __d: &mut #cbor::minicbor::Decoder<'__b>,
                 _: &mut __C,
             ) -> ::core::result::Result<Self, #cbor::minicbor::decode::Error> {
-                #body
+                <Self as #cbor::Field>::decode_field(__d).map_err(::core::convert::Into::into)
             }
         }
-        #extra
+        impl #cbor::Field for #name {
+            #inline
+            fn decode_field(
+                __d: &mut #cbor::minicbor::Decoder<'_>,
+            ) -> ::core::result::Result<Self, #cbor::Fault> {
+                #body
+            }
+            #opt
+        }
+        #inherent
     })
 }
 
-/// `cbor::Field` impl reading a nested record through its `Decode` impl
-fn field_impl(name: &Ident) -> TokenStream2 {
-    let cbor = cbor_path();
-    quote! {
-        impl #cbor::Field for #name {
-            fn decode_field(
-                d: &mut #cbor::minicbor::Decoder<'_>,
-            ) -> ::core::result::Result<Self, #cbor::minicbor::decode::Error> {
-                #cbor::minicbor::Decode::decode(d, &mut ())
-            }
-        }
-    }
+/// Items emitted only for an `#[cbor(index_only)]` enum
+#[derive(Default)]
+struct IndexEnum {
+    /// Inherent impl with `from_index`
+    inherent: TokenStream2,
+    /// `cbor::Field::opt`, which reads an unknown index as `None`
+    opt: TokenStream2,
 }
 
 /// `#[cbor(index_only)]` enum as a bare CBOR integer.
 /// An unknown index fails a required field and reads as `None` in an optional field.
-fn index_enum(name: &Ident, data: &syn::DataEnum) -> Result<(TokenStream2, TokenStream2)> {
+fn index_enum(name: &Ident, data: &syn::DataEnum) -> Result<(TokenStream2, IndexEnum)> {
     let cbor = cbor_path();
     let mut arms = Vec::new();
     for variant in &data.variants {
@@ -280,8 +283,8 @@ fn index_enum(name: &Ident, data: &syn::DataEnum) -> Result<(TokenStream2, Token
         let index = LitInt::new(&index.to_string(), variant.span());
         arms.push(quote!(#index => ::core::option::Option::Some(Self::#ident),));
     }
-    let body = quote!(Self::from_index(__d.i64()?).ok_or_else(#cbor::err));
-    let extra = quote! {
+    let body = quote!(Self::from_index(#cbor::decode_i64(__d)?).ok_or(#cbor::Fault::Invalid));
+    let inherent = quote! {
         impl #name {
             fn from_index(index: i64) -> ::core::option::Option<Self> {
                 match index {
@@ -290,20 +293,15 @@ fn index_enum(name: &Ident, data: &syn::DataEnum) -> Result<(TokenStream2, Token
                 }
             }
         }
-        impl #cbor::Field for #name {
-            fn decode_field(
-                d: &mut #cbor::minicbor::Decoder<'_>,
-            ) -> ::core::result::Result<Self, #cbor::minicbor::decode::Error> {
-                #cbor::minicbor::Decode::decode(d, &mut ())
-            }
-            fn opt(
-                a: &mut #cbor::Array<'_, '_>,
-            ) -> ::core::result::Result<::core::option::Option<Self>, #cbor::minicbor::decode::Error> {
-                Ok(a.opt_index()?.and_then(Self::from_index))
-            }
+    };
+    let opt = quote! {
+        fn opt(
+            a: &mut #cbor::Array<'_, '_>,
+        ) -> ::core::result::Result<::core::option::Option<Self>, #cbor::Fault> {
+            Ok(a.opt_index()?.and_then(Self::from_index))
         }
     };
-    Ok((body, extra))
+    Ok((body, IndexEnum { inherent, opt }))
 }
 
 /// Single-field variants sharing one payload decode, keyed by field type and wire form
@@ -371,7 +369,7 @@ fn payload_enum(data: &syn::DataEnum) -> Result<TokenStream2> {
         let __value = match __tag {
             #(#group_arms)*
             #(#arms)*
-            _ => return Err(#cbor::err()),
+            _ => return Err(#cbor::Fault::Invalid),
         };
         #wrapper.finish()?;
         Ok(__value)

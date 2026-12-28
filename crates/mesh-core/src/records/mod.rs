@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 
 use minicbor::encode::write::Cursor;
-use minicbor::{Decode, Encode};
+use minicbor::{Decoder, Encode};
 
 pub use mesh_record_derive::RecordDecode;
 
@@ -36,21 +36,21 @@ pub const LAYOUT_VERSION: u16 = 1;
 #[derive(Debug)]
 pub enum Error {
     /// The bytes are not the record they were read as
-    Cbor(minicbor::decode::Error),
+    Cbor(cbor::Fault),
     /// Written by an unknown build, rejected by the version check
     Version { found: u8, expected: u8 },
     /// The record did not fit the buffer it was being written into
     TooLong,
 }
 
-impl From<minicbor::decode::Error> for Error {
-    fn from(err: minicbor::decode::Error) -> Error {
-        Error::Cbor(err)
+impl From<cbor::Fault> for Error {
+    fn from(fault: cbor::Fault) -> Error {
+        Error::Cbor(fault)
     }
 }
 
 /// A record that provides its version for compatibility checks
-pub trait Record {
+pub trait Record: cbor::Field {
     /// The version this build writes and reads, [`RECORD_VERSION`] unless the record's own layout
     /// has a separate version.
     const CURRENT: u8 = RECORD_VERSION;
@@ -73,8 +73,8 @@ pub fn config_to_slice(record: &ConfigRecord, into: &mut [u8]) -> Result<usize, 
 }
 
 /// Reads a record, returning an error if the version is not the record's current one
-pub fn from_slice<'b, T: Decode<'b, ()> + Record>(bytes: &'b [u8]) -> Result<T, Error> {
-    let record: T = minicbor::decode(bytes)?;
+pub fn from_slice<T: Record>(bytes: &[u8]) -> Result<T, Error> {
+    let record = T::decode_field(&mut Decoder::new(bytes))?;
     if record.version() != T::CURRENT {
         return Err(Error::Version {
             found: record.version(),
