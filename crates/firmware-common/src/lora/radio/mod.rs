@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use embassy_futures::select::{Either, Either4, select, select4};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_deadline, with_timeout};
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::delay::DelayNs;
 use lora_phy::LoRa;
@@ -78,6 +78,8 @@ const SNIFF_RETRY_MS: u64 = 1_000;
 /// Longest a sniff waits before re-arming: bounds a wedged IRQ line and re-syncs a chip that silently left the duty
 /// cycle.
 const SNIFF_GUARD_MS: u64 = 60_000;
+/// Wait for the chip's IRQ past a frame's time on air before a transmission is aborted
+const TX_SLACK: Duration = Duration::from_secs(1);
 /// Symbols the key-up consult correlates over: Semtech's whole clear check is one 4-symbol CAD, and every symbol here
 /// is one the receiver is deaf for.
 const CONSULT_CAD_SYMBOLS: u8 = 4;
@@ -2070,11 +2072,11 @@ async fn cad_probe<RK: RadioKind, DLY: DelayNs>(
     match with_timeout(bound, state.lora.wait_for_irq()).await {
         Ok(Ok(())) => state.lora.finish_cad().await,
         Ok(Err(err)) => {
-            let _ = state.lora.abort_cad().await;
+            let _ = state.lora.abort().await;
             Err(err)
         }
         Err(_) => {
-            let _ = state.lora.abort_cad().await;
+            let _ = state.lora.abort().await;
             Err(RadioError::CadTimeout)
         }
     }
@@ -2294,6 +2296,30 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
     }
 }
 
+/// Transmit the prepared frame, whose time on air is `airtime_us`.
+/// Without the chip's IRQ within [`TX_SLACK`] after that time, return the chip to standby and fail with
+/// [`RadioError::TransmitTimeout`].
+async fn transmit<RK: RadioKind, DLY: DelayNs>(
+    state: &mut RadioSched<RK, DLY>,
+    airtime_us: u32,
+) -> Result<(), RadioError> {
+    let deadline = Instant::now() + Duration::from_micros(u64::from(airtime_us)) + TX_SLACK;
+    state.lora.start_tx().await?;
+    loop {
+        // Only the IRQ wait is cancelled at the deadline, because `finish_tx` must run to completion
+        match with_deadline(deadline, state.lora.wait_for_irq()).await {
+            Ok(irq) => irq?,
+            Err(_) => {
+                let _ = state.lora.abort().await;
+                return Err(RadioError::TransmitTimeout);
+            }
+        }
+        if state.lora.finish_tx().await? {
+            return Ok(());
+        }
+    }
+}
+
 /// Transmit `frame` at once: the channel was judged clear for this instant
 async fn key_up<RK: RadioKind, DLY: DelayNs>(
     transport: usize,
@@ -2316,7 +2342,7 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
         .await?;
     {
         let _in_progress = TxInProgress::start();
-        state.lora.tx().await?;
+        transmit(state, airtime_us).await?;
     }
     // Account airtime at completion, and report it so the engine anchors this frame's retransmit deadline here rather
     // than at build time.

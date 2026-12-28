@@ -179,6 +179,15 @@ pub enum SubGhzPa {
     HighPower,
 }
 
+/// Interrupt output of the chip that is wired to the host
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IrqDio {
+    #[default]
+    Dio9,
+    /// Excludes a 32 kHz crystal and an external 32 kHz clock, which use the same pin
+    Dio11,
+}
+
 /// Board-specific hardware configuration.
 /// A reset clears these settings, and lora-phy resets before every cold start, so [`RadioKind::init_lora`] programs
 /// them during initialization.
@@ -190,6 +199,8 @@ pub struct Config {
     pub tcxo: Option<Tcxo>,
     /// PA used in the sub-GHz band
     pub sub_ghz_pa: SubGhzPa,
+    /// Interrupt output wired to the host
+    pub irq_dio: IrqDio,
     /// 32 kHz source.
     /// `Rc` needs no part, the others need one wired to the chip, and selecting a crystal that is not fitted fails the
     /// configure.
@@ -202,12 +213,13 @@ impl Default for Config {
             rf_switch: None,
             tcxo: None,
             sub_ghz_pa: SubGhzPa::ByPower,
+            irq_dio: IrqDio::Dio9,
             lf_clock: ops::LfClkSel::Rc,
         }
     }
 }
 
-/// Radio device and the interrupt pin used by lora-phy's event loop (DIO9).
+/// Radio device and the host pin on [`Config::irq_dio`], which lora-phy's event loop waits on.
 /// The inner [`Lr11xx`] is accessible for operations outside [`RadioKind`].
 pub struct Lr11xxRadio<S, B, I> {
     pub dev: Lr11xx<S, B>,
@@ -655,10 +667,13 @@ impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S,
     }
 
     async fn set_irq_params(&mut self, radio_mode: Option<RadioMode>) -> Result<(), RadioError> {
-        // Route all enabled interrupts to DIO9 and leave DIO11 unused
-        self.dev
-            .set_dio_irq(Self::irq_mask(radio_mode), ops::Interrupt::default())
-            .await?;
+        let enabled = Self::irq_mask(radio_mode);
+        let unused = ops::Interrupt::default();
+        let (dio9, dio11) = match self.config.irq_dio {
+            IrqDio::Dio9 => (enabled, unused),
+            IrqDio::Dio11 => (unused, enabled),
+        };
+        self.dev.set_dio_irq(dio9, dio11).await?;
         Ok(())
     }
 

@@ -7,7 +7,7 @@ use esp_hal::gpio::{Input, Output};
 use firmware_common::BoardConfig;
 use firmware_common::lr11xx::{self as shared, Module};
 use lora_phy::mod_params::RadioError;
-use lr11xx::{RfSwitchTable, SubGhzPa, ops};
+use lr11xx::{IrqDio, RfSwitchTable, SubGhzPa, ops};
 use mesh_core::RadioConfig;
 use static_cell::StaticCell;
 
@@ -43,6 +43,7 @@ fn module() -> Module {
         },
         tcxo: ops::TcxoTune::V1p8,
         sub_ghz_pa: SubGhzPa::ByPower,
+        irq_dio: IrqDio::Dio9,
     }
 }
 

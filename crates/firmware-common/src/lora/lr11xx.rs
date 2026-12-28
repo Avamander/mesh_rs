@@ -1,13 +1,13 @@
 //! Shared LR11xx bring-up for supported boards.
 //!
 //! A board supplies its SPI device, reset and wait lines, and a [`Module`] with the antenna-switch truth table, the
-//! TCXO supply voltage, and the sub-GHz PA selection.
+//! TCXO supply voltage, the sub-GHz PA selection, and the interrupt output pin.
 //! The switch table and TCXO settings populate `lr11xx::Config`, which the driver reprograms on every cold start
 //! because a chip reset clears them.
 //! The carrier-sense reader reads RSSI through the driver, because a `GetRssiInst` reply is valid only after BUSY goes
 //! low.
 
-use ::lr11xx::{Config, Lr11xx, Lr11xxRadio, RfSwitchTable, SubGhzPa, Tcxo, ops};
+use ::lr11xx::{Config, IrqDio, Lr11xx, Lr11xxRadio, RfSwitchTable, SubGhzPa, Tcxo, ops};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Delay;
@@ -24,7 +24,7 @@ use crate::radio::{RadioSched, SharedSpiDev, TxPath, build_sched};
 
 /// Radio SPI handle on the board's static SPI device
 pub type RadioSpi<S> = SharedSpiDev<S>;
-/// The device, its BUSY line `B` and the DIO9 IRQ line `I` lora-phy waits on
+/// The device, its BUSY line `B` and the IRQ line `I` lora-phy waits on
 pub type Radio<S, B, I> = Lr11xxRadio<RadioSpi<S>, B, I>;
 /// Scheduler state
 pub type Sched<S, B, I> = RadioSched<Radio<S, B, I>, Delay>;
@@ -39,6 +39,8 @@ pub struct Module {
     pub tcxo: ops::TcxoTune,
     /// PA used in the sub-GHz band
     pub sub_ghz_pa: SubGhzPa,
+    /// Interrupt output wired to the MCU
+    pub irq_dio: IrqDio,
 }
 
 impl Module {
@@ -51,6 +53,7 @@ impl Module {
                 startup_steps: Tcxo::steps_from_us(wake_us),
             }),
             sub_ghz_pa: self.sub_ghz_pa,
+            irq_dio: self.irq_dio,
             // No supported board feeds a 32 kHz part to the chip, and the sleeps are untimed
             lf_clock: ops::LfClkSel::Rc,
         }

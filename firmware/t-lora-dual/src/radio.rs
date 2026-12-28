@@ -21,7 +21,7 @@ use esp_hal::time::Rate;
 use firmware_common::BoardConfig;
 use firmware_common::lr11xx::{self as shared, Module};
 use lora_phy::mod_params::RadioError;
-use lr11xx::{RfSwitchTable, SubGhzPa, ops};
+use lr11xx::{IrqDio, RfSwitchTable, SubGhzPa, ops};
 use mesh_core::RadioConfig;
 use static_cell::StaticCell;
 
@@ -93,6 +93,7 @@ fn module(band: Band) -> Module {
         rf_switch,
         tcxo: ops::TcxoTune::V3p3,
         sub_ghz_pa: SubGhzPa::ByPower,
+        irq_dio: IrqDio::Dio9,
     }
 }
 

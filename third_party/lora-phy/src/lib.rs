@@ -311,27 +311,50 @@ where
     /// This function is not safe to drop or cancel, as it calls `process_irq_event`,
     /// which must run to completion to avoid radio lockups.
     /// Do not call this function within a select branch or in any context where it may be prematurely canceled.
+    /// Use [`LoRa::start_tx`], [`LoRa::wait_for_irq`], and [`LoRa::finish_tx`] with [`LoRa::abort`] on expiry for a
+    /// bounded transmit wait.
     pub async fn tx(&mut self) -> Result<(), RadioError> {
-        if let RadioMode::Transmit = self.radio_mode {
-            self.radio_kind.do_tx().await?;
-            loop {
-                self.wait_for_irq().await?;
-                match self.radio_kind.process_irq_event(self.radio_mode, None, true).await {
-                    Ok(Some(IrqState::Done | IrqState::PreambleReceived)) => {
-                        self.radio_mode = RadioMode::Standby;
-                        return Ok(());
-                    }
-                    Ok(None) => continue,
-                    Err(err) => {
-                        self.radio_kind.ensure_ready(self.radio_mode).await?;
-                        self.radio_kind.set_standby().await?;
-                        self.radio_mode = RadioMode::Standby;
-                        return Err(err);
-                    }
-                }
+        self.start_tx().await?;
+        loop {
+            self.wait_for_irq().await?;
+            if self.finish_tx().await? {
+                return Ok(());
             }
+        }
+    }
+
+    /// Start the prepared transmission.
+    /// Its end is signalled by an IRQ, waited on with [`LoRa::wait_for_irq`] (which may be used in a select branch) and
+    /// read with [`LoRa::finish_tx`].
+    pub async fn start_tx(&mut self) -> Result<(), RadioError> {
+        if self.radio_mode == RadioMode::Transmit {
+            self.radio_kind.do_tx().await
         } else {
             Err(RadioError::InvalidRadioMode)
+        }
+    }
+
+    /// Read a transmit IRQ: `true` once the transmission has ended, `false` to wait for the next IRQ
+    ///
+    /// # Warning
+    /// This function is not safe to drop or cancel, as it calls `process_irq_event`, which must
+    /// run to completion to avoid radio lockups.
+    pub async fn finish_tx(&mut self) -> Result<bool, RadioError> {
+        if self.radio_mode != RadioMode::Transmit {
+            return Err(RadioError::InvalidRadioMode);
+        }
+        match self.radio_kind.process_irq_event(self.radio_mode, None, true).await {
+            Ok(Some(IrqState::Done | IrqState::PreambleReceived)) => {
+                self.radio_mode = RadioMode::Standby;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(err) => {
+                self.radio_kind.ensure_ready(self.radio_mode).await?;
+                self.radio_kind.set_standby().await?;
+                self.radio_mode = RadioMode::Standby;
+                Err(err)
+            }
         }
     }
 
@@ -500,15 +523,15 @@ where
     /// This function is not safe to drop or cancel, as it calls `process_irq_event`,
     /// which must run to completion to avoid radio lockups.
     /// Do not call this function within a select branch or in any context where it may be prematurely canceled.
-    /// A caller that needs a bound on the wait uses [`LoRa::start_cad`], [`LoRa::wait_for_irq`]
-    /// and [`LoRa::finish_cad`] instead, with [`LoRa::abort_cad`] on expiry.
+    /// Use [`LoRa::start_cad`], [`LoRa::wait_for_irq`], and [`LoRa::finish_cad`] with [`LoRa::abort`] on expiry for a
+    /// bounded CAD wait.
     pub async fn cad(&mut self, mdltn_params: &ModulationParams) -> Result<bool, RadioError> {
         self.start_cad(mdltn_params).await?;
         self.wait_for_irq().await?;
         self.finish_cad().await
     }
 
-    /// Start a channel activity detection the radio was prepared for.
+    /// Start the prepared channel activity detection.
     /// The result arrives as an IRQ, waited on with [`LoRa::wait_for_irq`] (which may be used in a
     /// select branch) and read with [`LoRa::finish_cad`].
     pub async fn start_cad(&mut self, mdltn_params: &ModulationParams) -> Result<(), RadioError> {
@@ -521,7 +544,7 @@ where
         }
     }
 
-    /// Read the verdict of a CAD whose IRQ has fired: `true` when activity was detected
+    /// Read the result of a CAD whose IRQ has fired: `true` when activity was detected
     ///
     /// # Warning
     /// This function is not safe to drop or cancel, as it calls `process_irq_event`, which must
@@ -547,9 +570,9 @@ where
         }
     }
 
-    /// Give up on a CAD whose IRQ never came: return the chip to standby with its interrupts
-    /// cleared, so the next operation starts from a known state
-    pub async fn abort_cad(&mut self) -> Result<(), RadioError> {
+    /// End a reception, a transmission or a CAD without waiting for its IRQ: return the chip to standby with its
+    /// interrupts cleared, so the next operation starts from a known state.
+    pub async fn abort(&mut self) -> Result<(), RadioError> {
         self.radio_kind.ensure_ready(self.radio_mode).await?;
         self.radio_kind.set_standby().await?;
         self.radio_mode = RadioMode::Standby;
