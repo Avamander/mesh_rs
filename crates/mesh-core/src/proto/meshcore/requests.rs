@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Routing of a PATH return to its recipient
+pub(super) enum ReturnRoute {
+    /// Sent DIRECT over the given path
+    Direct(Path),
+    /// Flooded under the region key `scope`, or unscoped without a key
+    Flood { scope: Option<[u8; 16]> },
+}
+
 impl<F: PacketFilter> MeshCoreProto<F> {
     pub(super) fn requester_perms(&self, from: &[u8; 32], st: &State) -> u8 {
         // A live login session takes precedence over the standing ACL role from `setperm`, and an
@@ -227,7 +235,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         };
 
         if pkt.route.is_flood() {
-            self.build_path_return(st, from, &pkt.path, PayloadType::Response as u8, &response, None)
+            let send = ReturnRoute::Flood {
+                scope: self.reply_scope(pkt),
+            };
+            self.build_path_return(st, from, &pkt.path, PayloadType::Response as u8, &response, send)
         } else {
             // RESPONSE: build_dm routes DIRECT over a cached out_path, else FLOOD
             self.build_dm(st, from, PayloadType::Response, &secret, &response, false)
@@ -351,7 +362,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let reply = login::build_reply_perms(self.unix_time, role, perms, keep_alive, blob);
 
         if req.route.is_flood() {
-            self.build_path_return(st, client, &req.path, PayloadType::Response as u8, &reply, None)
+            let send = ReturnRoute::Flood {
+                scope: self.reply_scope(req),
+            };
+            self.build_path_return(st, client, &req.path, PayloadType::Response as u8, &reply, send)
         } else {
             // An upstream sensor floods the reply to every DIRECT login
             let force_flood = role == Role::Sensor;
@@ -449,7 +463,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// DIRECT next), plus an optional piggybacked `extra` (an ACK for a text, a RESPONSE for a
     /// request reply).
     /// With no extra, a reserved type plus a rolling 4-byte blob keeps identical
-    /// returns distinct under dedup. FLOODed unless `direct_via` supplies a route.
+    /// returns distinct under dedup.
     pub(super) fn build_path_return(
         &mut self,
         st: &State,
@@ -457,7 +471,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         traversed: &Path,
         extra_type: u8,
         extra: &[u8],
-        direct_via: Option<Path>,
+        send: ReturnRoute,
     ) -> Option<OutFrame> {
         let secret = self.shared_with(st, dest).ok()?;
         // PATH body = [path_len || path || extra_type || extra], DM-framed to the peer.
@@ -473,12 +487,12 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         payload.push(dest[0]); // dest hash = the peer
         payload.push(self.identity.public_key()[0]); // src hash = us
         payload.extend_from_slice(&dm::encrypt_then_mac(&secret, &inner).ok()?);
-        let (route, out_path) = match direct_via {
-            Some(p) => (RouteType::Direct, p),
-            None => (RouteType::Flood, Path::empty(traversed.hash_size()).ok()?),
+        let (route, out_path, scope) = match send {
+            ReturnRoute::Direct(path) => (RouteType::Direct, path, None),
+            ReturnRoute::Flood { scope } => (RouteType::Flood, Path::empty(traversed.hash_size()).ok()?, scope),
         };
         let mut frame = Frame::originate(route, PayloadType::Path, out_path, payload);
-        self.apply_origin_scope(&mut frame);
+        Self::apply_scope(&mut frame, scope);
         // A return with a delivery confirmation uses ACK priority, while other returns use data
         // priority.
         let prio = if extra_type == PayloadType::Ack as u8 {

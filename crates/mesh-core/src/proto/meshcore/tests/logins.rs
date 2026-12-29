@@ -546,6 +546,88 @@ fn login_reply_route() {
     }
 }
 
+// A server floods its replies under the served region of a flooded request, and unscoped to an unscoped request.
+// A denied or unknown region falls back to `origin_scope`, which a chat node uses for every reply.
+#[test]
+fn flooded_reply_scope() {
+    let [served, denied, own, unknown] = ["#served", "#denied", "#own", "#unknown"].map(transport::region_key);
+    let region = |name: &[u8], key, deny_flood| transport::Region {
+        name: name.to_vec(),
+        key,
+        deny_flood,
+    };
+    let client = ident(1, Role::Chat);
+    // Case tuple: label, server role, request scope, reply scope
+    let cases = [
+        ("unscoped", Role::Repeater, None, None),
+        ("served region", Role::Repeater, Some(served), Some(served)),
+        ("denied region", Role::Repeater, Some(denied), Some(own)),
+        ("unknown region", Role::Repeater, Some(unknown), Some(own)),
+        ("room", Role::Room, Some(served), Some(served)),
+        ("chat node", Role::Chat, None, Some(own)),
+    ];
+    for (label, role, asked, want) in cases {
+        let server_id = ident(2, role);
+        let cfg = Config {
+            origin_scope: Some(own),
+            regions: vec![region(b"served", served, false), region(b"denied", denied, true)],
+            ..login_cfg(None, Some(b"admin123"))
+        };
+        let (mut server, mut st) = resident_node(server_id.clone(), cfg);
+        server.set_unix_time(5000);
+
+        // An admin login, an admin CLI command and a keep-alive request
+        let login = if role == Role::Room {
+            room_login_request(&client, &server_id, b"admin123", 5000, 0)
+        } else {
+            let path = Path::empty(1).unwrap();
+            login_request(&client, &server_id, b"admin123", 5000, RouteType::Flood, path)
+        };
+        let secret = crate::crypto::shared_secret(&client.scalar(), &server_id.public_key()).unwrap();
+        let mut payload = vec![server_id.public_key()[0], client.public_key()[0]];
+        let inner = txt::build(5001, txt::TxtType::CliData, 0, b"get name");
+        payload.extend_from_slice(&dm::encrypt_then_mac(&secret, &inner).unwrap());
+        let command = Frame::originate(RouteType::Flood, PayloadType::TxtMsg, Path::empty(1).unwrap(), payload);
+
+        let (keep_alive, _) = keep_alive_req(&client, &server_id, 5002, 0);
+
+        let mut out = Vec::new();
+        for mut request in [login, command, keep_alive] {
+            request.route = RouteType::Flood;
+            if let Some(key) = asked {
+                let code = transport::calc_transport_code(&key, request.payload_type, &request.payload);
+                request.route = RouteType::TransportFlood;
+                request.transport_codes = Some([code, 0]);
+            }
+            server.ingest_first(request, None, &mut st, 0, &mut out);
+        }
+        let replies: Vec<Frame> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Reply(f) => Some(Frame::parse(&f.bytes).unwrap()),
+                _ => None,
+            })
+            .collect();
+        let kinds: Vec<_> = replies.iter().map(Frame::payload_kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                PayloadType::Path,
+                PayloadType::Path,
+                PayloadType::TxtMsg,
+                PayloadType::Path
+            ]
+            .map(Some),
+            "{label}: the login reply, the PATH return and the reply of the command, then the keep-alive reply"
+        );
+        for reply in replies {
+            assert!(reply.route.is_flood(), "{label}");
+            let code = want.map(|key| transport::calc_transport_code(&key, reply.payload_type, &reply.payload));
+            assert_eq!(reply.transport_codes.map(|codes| codes[0]), code, "{label}");
+        }
+    }
+}
+
 // A login that cannot authenticate produces no response: no reply, no Login event, no session.
 // A malformed or tampered request is rejected at decryption, and a wrong password at the check.
 // allow_read_only opens a room, so on any other role it never turns a wrong password into a
@@ -2038,7 +2120,7 @@ fn room_guest_cannot_post() {
 // End-to-end room replay through a real member node: the member node's ingest decodes the pushed post and
 // confirms it with an ACK, which must equal the CRC the server stored the push with and advances the member's
 // cursor.
-// A stock companion's MULTIPART-wrapped ACK also advances it.
+// A stock companion's MULTIPART-wrapped ACK also advances it, and so does the ACK in the PATH return to a flooded push.
 #[test]
 fn room_push_ack_advances_cursor() {
     let plain: fn(Frame) -> Frame = |ack| ack;
@@ -2051,7 +2133,13 @@ fn room_push_ack_advances_cursor() {
         ack
     };
 
-    for (label, wrap) in [("the plain ACK", plain), ("a multipart-wrapped copy", wrapped)] {
+    // Case tuple: label, ACK transform, whether the reader is a contact of the server with a known return path
+    let cases = [
+        ("the plain ACK", plain, true),
+        ("a multipart-wrapped copy", wrapped, true),
+        ("a PATH return from a member without a contact", plain, false),
+    ];
+    for (label, wrap, routed) in cases {
         let author_id = ident(47, Role::Chat);
         let reader_id = ident(48, Role::Chat);
         let server_id = ident(49, Role::Room);
@@ -2076,13 +2164,18 @@ fn room_push_ack_advances_cursor() {
                 &mut Vec::new(),
             );
         }
-        // A known return path makes the push a DIRECT DM, acknowledged with a standalone ACK
+        // A known return path makes the push a DIRECT DM, acknowledged with a standalone ACK.
+        // A member without a contact does not have a stored path, so its push is flooded.
         let reader_pub = reader_id.public_key();
-        st.contacts
-            .iter_mut()
-            .find(|c| c.public_key == reader_pub)
-            .unwrap()
-            .out_path = Some(Path::empty(1).unwrap());
+        if routed {
+            st.contacts
+                .iter_mut()
+                .find(|c| c.public_key == reader_pub)
+                .unwrap()
+                .out_path = Some(Path::empty(1).unwrap());
+        } else {
+            st.contacts.retain(|c| c.public_key != reader_pub);
+        }
 
         // The author posts, and on the push schedule the server sends it to the reader
         server.ingest_first(
@@ -2098,6 +2191,7 @@ fn room_push_ack_advances_cursor() {
         let pout = tick_until_push(&mut server, &mut st, state::PUSH_NOTIFY_DELAY_MS);
         let pushed = Frame::parse(&reply_bytes(&pout)).unwrap();
         assert_eq!(pushed.payload_kind(), Some(PayloadType::TxtMsg), "{label}");
+        assert_eq!(pushed.route.is_flood(), !routed, "{label}");
         let push = st.sessions.iter().find(|s| s.client == reader_pub).unwrap().push;
         let state::RoomPush::InFlight { crc: expected_ack, .. } = push else {
             panic!("{label}: the push stores the ACK we expect back, got {push:?}");
@@ -2113,12 +2207,16 @@ fn room_push_ack_advances_cursor() {
             other => panic!("{label}: expected a signed post, got {other:?}"),
         }
         let ack = Frame::parse(&reply_bytes(&rout)).unwrap();
-        assert_eq!(ack.payload_kind(), Some(PayloadType::Ack), "{label}");
-        assert_eq!(
-            ack.payload[..4],
-            expected_ack[..],
-            "{label}: the member's ACK matches the CRC the server precomputed"
-        );
+        if routed {
+            assert_eq!(ack.payload_kind(), Some(PayloadType::Ack), "{label}");
+            assert_eq!(
+                ack.payload[..4],
+                expected_ack[..],
+                "{label}: the member's ACK matches the CRC the server precomputed"
+            );
+        } else {
+            assert_eq!(ack.payload_kind(), Some(PayloadType::Path), "{label}");
+        }
 
         // Feeding that copy back resolves the push and advances the cursor
         server.ingest_first(wrap(ack), None, &mut st, 0, &mut Vec::new());

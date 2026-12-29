@@ -3,6 +3,7 @@
 //! This module implements [`MeshProtocol::ingest`](crate::proto::traits::MeshProtocol::ingest), locally addressed
 //! dispatch, and payload-specific handlers.
 
+use super::requests::ReturnRoute;
 use super::*;
 
 impl<F: PacketFilter> MeshCoreProto<F> {
@@ -257,6 +258,20 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             .regions
             .iter()
             .find(|r| transport::transport_code_of(&r.key, &input) == code)
+    }
+
+    /// Flood scope of a reply to `pkt`.
+    /// A server replies to a flood under the served region of the request, or unscoped to an unscoped request.
+    /// The scope of a DIRECT request or an unmatched code is unknown, so that reply is sent under
+    /// [`Config::flood_scope`], as is every reply of a chat node.
+    pub(super) fn reply_scope(&self, pkt: &Frame) -> Option<[u8; 16]> {
+        if self.identity.role != Role::Chat && pkt.route.is_flood() {
+            Self::flood_scope_code(pkt)?;
+            if let Some(region) = self.matching_region(pkt).filter(|r| !r.deny_flood) {
+                return Some(region.key);
+            }
+        }
+        self.cfg.flood_scope()
     }
 
     /// Verify and record an ADVERT payload (received or imported), emitting contact and advert
@@ -601,13 +616,16 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             // FLOOD-routed texts receive a PATH return with the ACK so the sender obtains a direct
             // route. DIRECT texts receive a standalone ACK frame.
             if pkt.route.is_flood() {
+                let send = ReturnRoute::Flood {
+                    scope: self.reply_scope(pkt),
+                };
                 if let Some(f) = self.build_path_return(
                     st,
                     &from,
                     &pkt.path,
                     PayloadType::Ack as u8,
                     ackp.as_deref().unwrap_or_default(),
-                    None,
+                    send,
                 ) {
                     out.push(Action::Reply(f));
                 }
@@ -635,14 +653,14 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // Any other text, including a non-admin's CLI_DATA, is surfaced as the event its type calls for.
         if admin_cli {
             if !cli_retry {
-                self.handle_remote_cli(&from, line, msg.timestamp, st, now, out);
+                self.handle_remote_cli(&from, line, msg.timestamp, self.reply_scope(pkt), st, now, out);
             }
         } else if msg.txt_type == txt::TxtType::CliCommand
             && st
                 .contact(&from)
                 .is_some_and(|c| c.flags & companion::CONTACT_FLAG_REMOTE_CLI != 0)
         {
-            self.handle_remote_cli(&from, line, msg.timestamp, st, now, out);
+            self.handle_remote_cli(&from, line, msg.timestamp, self.reply_scope(pkt), st, now, out);
         } else {
             Self::deliver_txt_event(from, msg, pkt, meta, out, scope);
         }
@@ -658,6 +676,25 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             AckOutcome::First { announced } => Event::Ack { crc: announced },
             AckOutcome::Repeat { announced, count } => Event::AckRepeated { crc: announced, count },
         }
+    }
+
+    /// Match an ACK payload against the room pushes in flight, then the pending text sends, and deliver the event of a
+    /// matched text.
+    /// The payload arrives as a standalone ACK, a MULTIPART fragment or the extra of a PATH return.
+    /// Returns whether it resolved a push or was the first ACK of a text.
+    fn accept_ack(payload: &[u8], st: &mut State, out: &mut Vec<Action<Event>>) -> bool {
+        let Ok(crc) = ack::parse_payload(payload) else {
+            return false;
+        };
+        if st.resolve_push_ack(&crc) {
+            return true;
+        }
+        let Some(outcome) = st.resolve_ack(&crc) else {
+            return false;
+        };
+        let first = matches!(outcome, AckOutcome::First { .. });
+        out.push(Action::Deliver(Self::ack_event(outcome)));
+        first
     }
 
     fn deliver_txt_event(
@@ -756,20 +793,14 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if info.extra_type == PayloadType::Response as u8 {
             Self::handle_contact_response(&from, &info.extra, st, out);
         } else if info.extra_type == PayloadType::Ack as u8 {
-            // Resolve like a standalone ACK: stop retransmitting and surface it, but only when it
-            // matches a pending send of ours.
-            if let Ok(crc) = ack::parse_payload(&info.extra)
-                && let Some(outcome) = st.resolve_ack(&crc)
-            {
-                out.push(Action::Deliver(Self::ack_event(outcome)));
-            }
+            Self::accept_ack(&info.extra, st, out);
         }
         // A flood-routed PATH triggers a reciprocal, extra-less PATH return sent DIRECT via the
         // learned route, so the peer obtains a return path without a further exchange.
         // Matching upstream, only the chat role sends this reciprocal PATH.
-        if pkt.route.is_flood()
-            && self.identity.role == Role::Chat
-            && let Some(f) = self.build_path_return(st, &from, &pkt.path, 0, &[], learned)
+        if self.identity.role == Role::Chat
+            && let Some(via) = learned
+            && let Some(f) = self.build_path_return(st, &from, &pkt.path, 0, &[], ReturnRoute::Direct(via))
         {
             out.push(Action::Reply(f));
         }
@@ -786,7 +817,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let Some(via) = st.contact(peer).and_then(|c| c.out_path.clone()) else {
             return;
         };
-        if let Some(f) = self.build_path_return(st, peer, &pkt.path, 0, &[], Some(via)) {
+        if let Some(f) = self.build_path_return(st, peer, &pkt.path, 0, &[], ReturnRoute::Direct(via)) {
             out.push(Action::Reply(f.with_pacing(TxPacing::Hold {
                 ms: RETURN_PATH_RETRY_MS,
             })));
@@ -935,18 +966,13 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             Some(PayloadType::Ack) => {
                 // Match the ACK against pending room pushes or pending text sends.
                 // A matched ACK is marked `for_us` so a repeater does not relay an ACK addressed to itself.
-                if let Ok(crc) = ack::parse_payload(&pkt.payload) {
-                    // Recipient of the pending send, read before the match removes the entry
-                    let peer = st.pending_acks.iter().find(|e| e.crcs.contains(&crc)).map(|e| e.to);
-                    if st.resolve_push_ack(&crc) {
-                        for_us = true;
-                    } else if let Some(outcome) = st.resolve_ack(&crc) {
-                        for_us = matches!(outcome, state::AckOutcome::First { .. });
-                        out.push(Action::Deliver(Self::ack_event(outcome)));
-                        if let Some(peer) = peer.filter(|_| for_us) {
-                            self.retry_path_return(pkt, &peer, st, out);
-                        }
-                    }
+                // The recipient of the pending send is read before the match removes the entry.
+                let peer = ack::parse_payload(&pkt.payload)
+                    .ok()
+                    .and_then(|crc| st.pending_acks.iter().find(|e| e.crcs.contains(&crc)).map(|e| e.to));
+                for_us = Self::accept_ack(&pkt.payload, st, out);
+                if let Some(peer) = peer.filter(|_| for_us) {
+                    self.retry_path_return(pkt, &peer, st, out);
                 }
             }
             Some(PayloadType::Multipart) => {
@@ -958,14 +984,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                     if inner == PayloadType::Ack as u8 {
                         // A multipart ACK is duplicate-ACK reliability: every fragment is a complete, self-contained
                         // ACK.
-                        // A room client's ACK of a pushed post advances its sync cursor instead, matching the plain-ACK
-                        // branch.
-                        if let Ok(crc) = ack::parse_payload(body)
-                            && !st.resolve_push_ack(&crc)
-                            && let Some(outcome) = st.resolve_ack(&crc)
-                        {
-                            out.push(Action::Deliver(Self::ack_event(outcome)));
-                        }
+                        Self::accept_ack(body, st, out);
                     } else if inner != PayloadType::Multipart as u8
                         && let Some(full) = st.accept_multipart_fragment(inner, remaining, body)
                         && let Some(kind) = PayloadType::from_u8(inner)

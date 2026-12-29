@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use crate::types::{Action, Instant, OutFrame, TxPriority};
 
 use super::advert::Role;
-use super::header::{Frame, PayloadType, RouteType};
+use super::header::{Frame, PayloadType};
 use super::response::{self, LPP_GPS, Record};
 use super::state::{Session, State};
 use super::{Event, MeshCoreProto, PacketFilter};
@@ -334,11 +334,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             let Ok(mut frame) = self.build_dm(st, &client, PayloadType::Response, &secret, &body, false) else {
                 continue;
             };
-            if frame.route.is_flood() {
-                frame.route = RouteType::Flood;
-                frame.transport_codes = None;
-                Self::apply_scope(&mut frame, Some(scope));
-            }
+            Self::apply_scope(&mut frame, Some(scope));
             if let Ok(bytes) = frame.serialize() {
                 out.push(Action::Reply(OutFrame::new(bytes, TxPriority::Data)));
             }

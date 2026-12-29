@@ -73,11 +73,17 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// Run a CLI command DM from an authenticated admin or a contact granted remote CLI access, and send the reply as
     /// a CLI_DATA DM.
     /// Any correlation prefix is stripped before dispatch and prepended to the reply (e.g., `xx|Unknown command`).
+    /// A flooded reply is sent under `scope`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of one CLI command DM, arriving together"
+    )]
     pub(super) fn handle_remote_cli(
         &mut self,
         from: &[u8; 32],
         line: &str,
         sender_ts: u32,
+        scope: Option<[u8; 16]>,
         st: &mut State,
         now: Instant,
         out: &mut Vec<Action<Event>>,
@@ -86,19 +92,29 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let mut reply = String::from(prefix);
         reply.push_str(&self.apply_remote_line(bare, sender_ts, st, now, out));
         let stamp = self.cli_reply_stamp(sender_ts);
-        self.send_cli_reply(st, from, stamp, reply.as_bytes(), out);
+        self.send_cli_reply(st, from, stamp, reply.as_bytes(), scope, out);
     }
 
     /// Send a CLI reply as a CLI_DATA text DM under `stamp`, DIRECT if a return path is known,
-    /// else flooded.
-    fn send_cli_reply(&mut self, st: &State, to: &[u8; 32], stamp: u32, reply: &[u8], out: &mut Vec<Action<Event>>) {
+    /// else flooded under `scope`.
+    fn send_cli_reply(
+        &mut self,
+        st: &State,
+        to: &[u8; 32],
+        stamp: u32,
+        reply: &[u8],
+        scope: Option<[u8; 16]>,
+        out: &mut Vec<Action<Event>>,
+    ) {
         let Ok(secret) = self.shared_with(st, to) else {
             return;
         };
         let inner = txt::build(stamp, txt::TxtType::CliData, 0, reply);
-        if let Ok(frame) = self.build_dm(st, to, PayloadType::TxtMsg, &secret, &inner, false)
-            && let Ok(bytes) = frame.serialize()
-        {
+        let Ok(mut frame) = self.build_dm(st, to, PayloadType::TxtMsg, &secret, &inner, false) else {
+            return;
+        };
+        Self::apply_scope(&mut frame, scope);
+        if let Ok(bytes) = frame.serialize() {
             self.reply_echoes.note(&inner);
             out.push(Action::Reply(OutFrame::new(bytes, TxPriority::Data)));
         }

@@ -11,6 +11,7 @@ use crate::types::{Action, Instant, OutFrame, TxPriority};
 
 use super::advert::Role;
 use super::header::{Frame, PayloadType};
+use super::requests::ReturnRoute;
 use super::state::{self, RoomPost, State};
 use super::{Event, MeshCoreProto, PERM_ACL_GUEST, PERM_ACL_ROLE_MASK, PacketFilter, ack, txt};
 
@@ -96,7 +97,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let mut payload = ack::ack_crc(&inner, from).to_vec();
         payload.push(st.unsynced_count(from));
         if pkt.route.is_flood() {
-            return self.build_path_return(st, from, &pkt.path, PayloadType::Ack as u8, &payload, None);
+            let send = ReturnRoute::Flood {
+                scope: self.reply_scope(pkt),
+            };
+            return self.build_path_return(st, from, &pkt.path, PayloadType::Ack as u8, &payload, send);
         }
         let bytes = self.ack_frame(st, from, payload)?.serialize().ok()?;
         Some(OutFrame::new(bytes, TxPriority::Ack))

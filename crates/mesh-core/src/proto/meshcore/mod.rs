@@ -467,17 +467,21 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         Self::apply_scope(frame, self.cfg.flood_scope());
     }
 
-    /// Scope a just-originated FLOOD frame under `key`: rewrite it as TRANSPORT_FLOOD with
-    /// `[calc_transport_code(key, type, payload), 0]` (second code is the reserved return slot).
-    /// DIRECT frames are unchanged.
+    /// Set the scope of an originated FLOOD frame, replacing any earlier one.
+    /// A frame under `key` is a TRANSPORT_FLOOD with `[calc_transport_code(key, type, payload), 0]` (second code is the
+    /// reserved return slot), and a frame without a key is a plain FLOOD.
+    /// Ignored for DIRECT frames.
     fn apply_scope(frame: &mut Frame, key: Option<[u8; 16]>) {
-        if frame.route == RouteType::Flood
-            && let Some(key) = key
-        {
-            let code = transport::calc_transport_code(&key, frame.payload_type, &frame.payload);
-            frame.route = RouteType::TransportFlood;
-            frame.transport_codes = Some([code, 0]);
+        if !frame.route.is_flood() {
+            return;
         }
+        let code = key.map(|key| transport::calc_transport_code(&key, frame.payload_type, &frame.payload));
+        frame.transport_codes = code.map(|code| [code, 0]);
+        frame.route = if code.is_some() {
+            RouteType::TransportFlood
+        } else {
+            RouteType::Flood
+        };
     }
 
     /// Flood scope for a group origination on `ch`, in precedence order: a pinned channel key

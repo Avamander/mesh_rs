@@ -3,6 +3,7 @@
 //! Applications issue [`Command`] values, which the `build` dispatcher passes to the corresponding
 //! per-command frame builder.
 
+use super::requests::ReturnRoute;
 use super::*;
 use crate::sync::Arc;
 
@@ -1244,7 +1245,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         };
         let built = route.and_then(|route| {
             let hop_count = route.hop_count();
-            self.build_path_return(st, &to, path, 0, &[], Some(route))
+            self.build_path_return(st, &to, path, 0, &[], ReturnRoute::Direct(route))
                 .map(|frame| (frame, hop_count))
                 .ok_or(SendFailReason::Internal)
         });
