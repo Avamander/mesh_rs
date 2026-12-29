@@ -217,10 +217,7 @@ pub fn open_enum<'b, 'd>(d: &'d mut Decoder<'b>) -> Result<(i64, Array<'b, 'd>),
 }
 
 /// Decode a single-field enum variant payload (`[value, ...]`) and skip any trailing fields
-pub fn single<'b, 'd, T>(
-    d: &'d mut Decoder<'b>,
-    read: fn(&mut Array<'b, 'd>) -> Result<T, Fault>,
-) -> Result<T, Fault> {
+pub fn single<'b, 'd, T>(d: &'d mut Decoder<'b>, read: fn(&mut Array<'b, 'd>) -> Result<T, Fault>) -> Result<T, Fault> {
     let mut arr = Array::open(d)?;
     let value = read(&mut arr)?;
     arr.finish()?;
@@ -228,10 +225,7 @@ pub fn single<'b, 'd, T>(
 }
 
 /// Decode a definite or indefinite CBOR array into a `Vec` without pre-sizing from the wire length
-pub fn decode_vec<'b, T>(
-    d: &mut Decoder<'b>,
-    item: fn(&mut Decoder<'b>) -> Result<T, Fault>,
-) -> Result<Vec<T>, Fault> {
+pub fn decode_vec<'b, T>(d: &mut Decoder<'b>, item: fn(&mut Decoder<'b>) -> Result<T, Fault>) -> Result<Vec<T>, Fault> {
     let mut arr = Array::open(d)?;
     let mut out = Vec::new();
     while arr.next_field()? {
@@ -298,7 +292,11 @@ impl<'b, 'd> Array<'b, 'd> {
     /// Require that another element is present in the array
     #[inline(never)]
     pub fn req_present(&mut self) -> Result<(), Fault> {
-        if self.next_field()? { Ok(()) } else { Err(Fault::Invalid) }
+        if self.next_field()? {
+            Ok(())
+        } else {
+            Err(Fault::Invalid)
+        }
     }
 
     /// Skip the element at a retired field index, if present

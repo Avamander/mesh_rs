@@ -298,7 +298,7 @@ pub fn report(product: &str, cfg: &BoardConfig, hfxo: bool) -> Option<&'static s
     }
     if let Some(found) = regout0_mismatch() {
         defmt::warn!(
-            "UICR.REGOUT0 already holds output {=u8}, not this board's, and only a UICR erase changes it",
+            "UICR.REGOUT0 is set to output {=u8}, not this board's voltage, and only a UICR erase changes it",
             found
         );
     }
