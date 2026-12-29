@@ -359,7 +359,7 @@ pub(super) fn battery_assume(cmd: crate::console::BatteryAssumeCmd) {
         Some(mv) => write!(line, ", latest sample {} mV", u32::from(mv)),
         None => line.write_str(", no sample"),
     };
-    let assumed = crate::power::effective_source().on_battery();
+    let assumed = crate::power::battery_assumed();
     let _ = write!(
         line,
         ", battery operation {}{}",

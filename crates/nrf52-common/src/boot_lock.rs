@@ -6,7 +6,8 @@
 //! The hold ends with a system reset when the cell reaches the wake voltage, when bus power arrives, or when the wake
 //! button is pressed and released.
 //!
-//! With a hold request in retained RAM the boot check compares the cell with the wake voltage instead of the floor.
+//! The hold stores a hold request in retained RAM.
+//! With a hold request the boot check compares the cell with the wake voltage instead of the floor.
 //! Every release clears the request.
 //!
 //! The limits are the stored `battery floor` setting, or the board default from [`BootLock`] when none is stored.
@@ -106,7 +107,7 @@ pub async fn check(
     }
 }
 
-/// Switch everything off, wait for a release event, and reset
+/// Store the hold request, switch everything off, wait for a release event, and reset
 async fn hold(
     lock: &BootLock,
     limits: Limits,
@@ -115,6 +116,7 @@ async fn hold(
     sleep_radio: impl AsyncFnOnce(),
     mut cell_mv: i32,
 ) -> ! {
+    crate::retained::request_hold();
     defmt::warn!(
         "battery: low-battery hold entered, cell {=i32} mV, floor {=u16} mV, wake {=u16} mV",
         cell_mv,
@@ -123,6 +125,7 @@ async fn hold(
     );
 
     sleep_radio().await;
+    disable_spims();
     for pin in lock.low_pins {
         drive_low(*pin);
     }
@@ -130,24 +133,28 @@ async fn hold(
     pac::CLOCK.tasks_hfclkstop().write_value(1);
     crate::config::exit_constant_latency();
     set_saadc_enabled(false);
-    if let Some((pin, pressed)) = wake {
-        // `LATCH` records a press shorter than `HOLD_POLL`, and the GPIOTE handler would clear it
-        crate::power_off::silence_gpiote();
-        crate::power_off::arm_sense(pin, pressed);
-    }
+    // `LATCH` records a press shorter than `HOLD_POLL`, and the GPIOTE handler would clear it
+    crate::power_off::silence_gpiote();
 
+    let mut armed = false;
     let mut pressed_seen = false;
     let mut recheck = Instant::now() + HOLD_RECHECK;
     let release = loop {
-        Timer::after(HOLD_POLL).await;
         if crate::supply::bus_powered() {
             break Release::BusPower;
         }
         if let Some((pin, pressed)) = wake {
-            pressed_seen |= pin.latched();
-            // Reset after the release, because the DFU button check at boot reads the same pin
-            if pressed_seen && !button_held(pin, pressed) {
-                break Release::Button;
+            if armed {
+                pressed_seen |= pin.latched();
+                // Reset after the release, because the DFU button check at boot reads the same pin
+                if pressed_seen && !button_held(pin, pressed) {
+                    break Release::Button;
+                }
+            } else if !button_held(pin, pressed) {
+                // Arm after the release, so the press that woke the node from System OFF does not end the hold
+                crate::power_off::arm_sense(pin, pressed);
+                pin.clear_latch();
+                armed = true;
             }
         }
         if Instant::now() >= recheck {
@@ -159,6 +166,7 @@ async fn hold(
                 break Release::Cell;
             }
         }
+        Timer::after(HOLD_POLL).await;
     };
 
     crate::retained::clear_hold_request();
@@ -170,6 +178,20 @@ async fn hold(
         limits.wake_mv,
     );
     cortex_m::peripheral::SCB::sys_reset()
+}
+
+/// Disable the SPI masters of the radio and the display, which draw current while enabled.
+/// Only a reset makes SPIM3 usable again.
+fn disable_spims() {
+    for spim in [pac::SPIM2, pac::SPIM3] {
+        spim.enable().write(|w| w.set_enable(pac::spim::vals::Enable::Disabled));
+    }
+    // SAFETY: the write that nRF52840 anomaly 195 specifies after `ENABLE` is cleared, without which SPIM3 draws about
+    // 900 µA. The register belongs to SPIM3, which no driver uses until the reset at the end of the hold.
+    #[allow(unsafe_code, reason = "the register is not in the PAC")]
+    unsafe {
+        core::ptr::write_volatile(0x4002_F004 as *mut u32, 1);
+    }
 }
 
 /// Enable or disable the SAADC, which retains its channel configuration while disabled

@@ -455,10 +455,16 @@ const ASSUME_SAMPLES: u8 = 3;
 #[cfg(feature = "battery-assume")]
 static ASSUME_MV: portable_atomic::AtomicU16 = portable_atomic::AtomicU16::new(ASSUME_DEFAULT_MV);
 
-/// Calibrated cell voltage in millivolts of the latest sample passed to [`AssumeDetector::update`].
-/// Zero stores no sample, which [`assume_sample_mv`] returns as `None`.
+/// Whether the detection was turned off since the last [`AssumeDetector::update`], which then restarts its counts
 #[cfg(feature = "battery-assume")]
-static ASSUME_SAMPLE_MV: portable_atomic::AtomicU16 = portable_atomic::AtomicU16::new(0);
+static ASSUME_RESTART: portable_atomic::AtomicBool = portable_atomic::AtomicBool::new(false);
+
+/// Calibrated cell voltage in millivolts of the latest sample passed to [`AssumeDetector::update`]
+#[cfg(feature = "battery-assume")]
+static ASSUME_SAMPLE_MV: embassy_sync::blocking_mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    core::cell::Cell<Option<u16>>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(None));
 
 /// `battery assume` voltage in millivolts, or `None` while battery detection by voltage is off
 #[cfg(feature = "battery-assume")]
@@ -480,6 +486,9 @@ pub fn assume_mv_valid(mv: u16) -> bool {
 #[cfg(feature = "battery-assume")]
 pub fn set_assume_mv(mv: Option<u16>) {
     ASSUME_MV.store(mv.unwrap_or(0), portable_atomic::Ordering::Relaxed);
+    if mv.is_none() {
+        ASSUME_RESTART.store(true, portable_atomic::Ordering::Relaxed);
+    }
 }
 
 /// Restore the stored `battery assume` setting at boot, ignoring a stored voltage outside the accepted range
@@ -502,8 +511,7 @@ pub fn restore_assume(settings: &[mesh_core::proto::meshcore::NodeSetting]) {
 #[cfg(feature = "battery-assume")]
 #[must_use]
 pub fn assume_sample_mv() -> Option<u16> {
-    let mv = ASSUME_SAMPLE_MV.load(portable_atomic::Ordering::Relaxed);
-    (mv != 0).then_some(mv)
+    ASSUME_SAMPLE_MV.lock(core::cell::Cell::get)
 }
 
 /// Battery detection by cell voltage for a board that cannot sense external power.
@@ -532,12 +540,11 @@ impl AssumeDetector {
 
     /// Process a cell-voltage sample taken after divider scaling, and return whether battery operation is assumed.
     /// `threshold` is [`assume_mv`], and `None` ends assumed battery operation at once.
+    /// Assumed battery operation also ends when the detection was off for less than the time between two samples.
     pub fn update(&mut self, mv: i32, threshold: Option<u16>) -> bool {
         let mv = apply_multiplier(mv);
-        ASSUME_SAMPLE_MV.store(
-            mv.max(0).min(i32::from(u16::MAX)) as u16,
-            portable_atomic::Ordering::Relaxed,
-        );
+        ASSUME_SAMPLE_MV.lock(|cell| cell.set(Some(mv.max(0).min(i32::from(u16::MAX)) as u16)));
+        let restart = ASSUME_RESTART.swap(false, portable_atomic::Ordering::Relaxed);
         let Some(threshold) = threshold else {
             if self.assumed {
                 defmt::info!(
@@ -548,6 +555,9 @@ impl AssumeDetector {
             *self = AssumeDetector::new();
             return false;
         };
+        if restart {
+            *self = AssumeDetector::new();
+        }
         let back = threshold
             .saturating_add(ASSUME_RETURN_MARGIN_MV)
             .min(ASSUME_RETURN_MAX_MV);

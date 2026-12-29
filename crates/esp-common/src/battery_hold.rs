@@ -128,7 +128,7 @@ fn violated_limits(requested: bool, cell_mv: i32) -> Option<Limits> {
 }
 
 /// Store the hold request, put the LoRa chip to sleep, and enter deep sleep, for a boot that [`check`] stopped.
-/// `radio` wires the radio's bus and lines.
+/// `radio` wires the radio's bus and lines, and is not called on a timed recheck.
 /// Boxed in internal heap so the boot future stores only a pointer.
 #[inline(never)]
 pub fn hold<'a, S, Ctrl, Hold, WireFut>(
@@ -164,17 +164,19 @@ where
         low.limits.floor_mv,
         low.limits.wake_mv,
     );
-    let RadioWiring {
-        spi,
-        mut reset,
-        mut busy,
-        ..
-    } = radio().await;
-    if let Err(err) = firmware_common::sx1262::reset_and_sleep(spi.get_mut(), &mut reset, &mut busy).await {
-        defmt::warn!("sx1262: SetSleep failed: {=?}", err);
-    }
-    // The console of a timed recheck is not started, so there is no output to wait for
+    // On a timed recheck the radio is asleep, the pad holds are set, and no console is started
     if !low.recheck {
+        let RadioWiring {
+            spi,
+            mut reset,
+            mut busy,
+            ..
+        } = radio().await;
+        if let Err(err) = firmware_common::sx1262::reset_and_sleep(spi.get_mut(), &mut reset, &mut busy).await {
+            defmt::warn!("sx1262: SetSleep failed: {=?}", err);
+        }
+        // Turn the front end off before the waits for the console and the button
+        hold_pads(pads);
         Timer::after_millis(250).await;
     }
     deep_sleep(sleep, pads, Some(HOLD_RECHECK)).await
@@ -230,12 +232,7 @@ async fn deep_sleep(mut sleep: DeepSleep, pads: SleepPads, recheck: Option<Durat
         }
     };
 
-    for &(gpio, level) in pads.held {
-        // SAFETY: no await follows before the reset, so no driver that owns the pads runs again
-        #[allow(unsafe_code, reason = "the radio and front end drivers own the pads")]
-        let pad = unsafe { AnyPin::steal(gpio) };
-        Output::new(pad, level, OutputConfig::default()).set_pad_hold(true);
-    }
+    hold_pads(pads);
     if released {
         button
             .apply_wakeup_config(&WakeupConfig::default().with_low_power_path(true))
@@ -243,19 +240,28 @@ async fn deep_sleep(mut sleep: DeepSleep, pads: SleepPads, recheck: Option<Durat
         // The interrupt trigger of the pin is the wake condition
         button.listen(Event::LowLevel);
     }
-    // SAFETY: the idle hook, the other user of the wake timer, runs only while this task waits
-    #[allow(unsafe_code, reason = "the scheduler's idle hook owns LPWR")]
-    let mut timer = LowPower::new(unsafe { LPWR::steal() });
     match recheck {
         Some(after) => {
-            timer.set_wakeup_deadline(
+            // SAFETY: the idle hook, the other user of the wake timer, does not run while this core is busy
+            #[allow(unsafe_code, reason = "the scheduler's idle hook owns LPWR")]
+            LowPower::new(unsafe { LPWR::steal() }).set_wakeup_deadline(
                 esp_hal::time::Instant::now() + esp_hal::time::Duration::from_micros(after.as_micros()),
             );
         }
-        // The idle hook leaves the deadline of its last light sleep armed
-        None => timer.clear_wakeup_deadline(),
+        None => crate::power_off::clear_wake_timer(),
     }
     sleep.deep_sleep()
+}
+
+/// Drive each pin in `pads.held` to its sleep level and hold it through deep sleep.
+/// Called once the drivers that own the pads have stopped.
+fn hold_pads(pads: SleepPads) {
+    for &(gpio, level) in pads.held {
+        // SAFETY: the hold has dropped the drivers, and `deep_sleep` does not await between this call and the reset
+        #[allow(unsafe_code, reason = "the radio and front end drivers own the pads")]
+        let pad = unsafe { AnyPin::steal(gpio) };
+        Output::new(pad, level, OutputConfig::default()).set_pad_hold(true);
+    }
 }
 
 /// Hold request in `rtc_fast` memory, which is retained through deep sleep

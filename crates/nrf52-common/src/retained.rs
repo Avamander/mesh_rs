@@ -90,7 +90,7 @@ mod hold {
     }
 
     /// Request that the next boot holds until the cell reaches the wake voltage.
-    /// Called by the runtime cutoff before its reset.
+    /// Called by the runtime cutoff before its reset, and by the hold when it starts.
     pub fn request_hold() {
         // SAFETY: single-core, and this static is the sole owner of the region
         unsafe { core::ptr::write_volatile(&raw mut HOLD.bytes, HOLD_REQUESTED) };

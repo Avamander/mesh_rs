@@ -31,6 +31,12 @@ impl EarlyPin {
     pub(crate) fn latched(self) -> bool {
         self.port.latch().read().0 & self.mask() != 0
     }
+
+    /// Clear the pin's `LATCH` bit, which the chip sets again at once while the pin is at its sense level
+    #[cfg(feature = "battery-floor")]
+    pub(crate) fn clear_latch(self) {
+        self.port.latch().write(|w| w.0 = self.mask());
+    }
 }
 
 /// Whether any `LATCH` bit is set, which before HAL initialization means that a pin woke the chip from System OFF

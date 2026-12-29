@@ -14,6 +14,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use esp_hal::gpio::{Event, Input, InputConfig, InputPin, Level, LpPin, Pull, WakeupConfig};
+use esp_hal::peripherals::LPWR;
+use esp_hal::rtc_cntl::sleep::LowPower;
 use esp_rtos::sleep::DeepSleep;
 
 /// Wait 250 ms so the console sends its last lines, then enter [`deep_sleep`]
@@ -70,5 +72,14 @@ pub fn deep_sleep(mut sleep: DeepSleep, pin: impl LpPin + InputPin + 'static, le
         .expect("wake pad reaches the low-power domain");
     // The interrupt trigger of the pin is the wake condition
     wake.listen(event);
+    clear_wake_timer();
     sleep.deep_sleep()
+}
+
+/// Disarm the wake timer, which the scheduler's idle hook leaves armed for the next task deadline.
+/// An armed timer ends the deep sleep at that deadline, and a deadline in the past makes the sleep call panic.
+pub(crate) fn clear_wake_timer() {
+    // SAFETY: the idle hook, the other user of the wake timer, does not run while this core is busy
+    #[allow(unsafe_code, reason = "the scheduler's idle hook owns LPWR")]
+    LowPower::new(unsafe { LPWR::steal() }).clear_wakeup_deadline();
 }

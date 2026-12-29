@@ -323,8 +323,9 @@ pub async fn wait_tx_quiet(quiet: Duration, limit: Duration) {
     let deadline = Instant::now() + limit;
     loop {
         let active = TX_ACTIVE.load(Ordering::Acquire) > 0;
-        let ended_ms = TX_ENDED_MS.load(Ordering::Relaxed);
-        // Read after `ended_ms`, since an end time later than `now` would wrap the subtraction below
+        // `Acquire` orders the read of `now` after this load, since an end time later than `now` would wrap the
+        // subtraction below.
+        let ended_ms = TX_ENDED_MS.load(Ordering::Acquire);
         let now = Instant::now();
         let Some(left) = deadline.checked_duration_since(now).filter(|left| left.as_ticks() > 0) else {
             return;
