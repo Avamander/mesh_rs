@@ -228,7 +228,7 @@ impl<'b, 'd> Array<'b, 'd> {
             return Ok(false);
         }
         if datatype(self.d)? == Type::Null {
-            self.d.null()?;
+            skip(self.d)?;
             return Ok(false);
         }
         Ok(true)
