@@ -182,7 +182,10 @@ fn export_names(names: &mut dyn Iterator<Item = &[u8]>, lead_wildcard: bool) -> 
     out
 }
 
-/// Whether `name` is a discoverable public hashtag channel: a leading `#` and then 1..=29 bytes of
+/// Longest hashtag channel name in bytes after the `#`, which fits the NUL-terminated channel name field
+pub const MAX_HASHTAG_NAME_LEN: usize = super::companion::CHANNEL_NAME_SIZE - 2;
+
+/// Whether `name` is a discoverable public hashtag channel: a leading `#` and then 1..=30 bytes of
 /// UTF-8 with no control, space or `,` byte, hashed verbatim (case included) into the channel key.
 /// `#$` names are reserved and rejected, as is anything a `+` region or bare name spells.
 #[must_use]
@@ -190,7 +193,7 @@ pub fn is_hashtag_channel_name(name: &[u8]) -> bool {
     let Some(rest) = name.strip_prefix(b"#") else {
         return false;
     };
-    (1..=MAX_REGION_NAME_LEN).contains(&rest.len())
+    (1..=MAX_HASHTAG_NAME_LEN).contains(&rest.len())
         && rest[0] != b'$'
         && core::str::from_utf8(rest).is_ok()
         && !rest.iter().any(|&b| b <= b' ' || b == 0x7F || b == b',')

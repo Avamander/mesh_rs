@@ -2,7 +2,7 @@
 //! hashtag-name validation of a reply, and the reply bounded to one payload.
 
 use super::*;
-use crate::proto::meshcore::transport::{self, MAX_REGION_NAME_LEN, Region};
+use crate::proto::meshcore::transport::{self, MAX_HASHTAG_NAME_LEN, Region};
 
 // One peer holds a regions and a channels query at once, and each reply resolves to its own event
 // by tag and kind, whichever arrives first.
@@ -82,13 +82,20 @@ fn queries_resolve_separately() {
 // A reply's names are untrusted: a bare token, a '+' region channel, a reserved '#$' name, a bare
 // '#', an over-long name, a name with a space and a repeat are dropped, and the valid names keep
 // their '#' and case.
+// The longest valid name fills the 31 bytes that upstream stores of a channel name.
 #[test]
 fn invalid_names_dropped() {
-    let long = alloc::format!("#{}", "x".repeat(MAX_REGION_NAME_LEN + 1));
-    let input = alloc::format!("#foo,bar,#$private,+nl-li,#Foo,#foo,#,{long},#a b,#ok\0\0");
+    let longest = alloc::format!("#{}", "x".repeat(MAX_HASHTAG_NAME_LEN));
+    assert_eq!(longest.len(), 31);
+    let input = alloc::format!("#foo,bar,#$private,+nl-li,#Foo,#foo,#,{longest}x,#a b,{longest},#ok\0\0");
     assert_eq!(
         transport::parse_channel_names(input.as_bytes()),
-        vec![b"#foo".to_vec(), b"#Foo".to_vec(), b"#ok".to_vec()]
+        vec![
+            b"#foo".to_vec(),
+            b"#Foo".to_vec(),
+            longest.into_bytes(),
+            b"#ok".to_vec()
+        ]
     );
 }
 
