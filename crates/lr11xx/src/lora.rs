@@ -184,7 +184,7 @@ pub enum SubGhzPa {
 pub enum IrqDio {
     #[default]
     Dio9,
-    /// Excludes a 32 kHz crystal and an external 32 kHz clock, which use the same pin
+    /// Requires [`ops::LfClkSel::Rc`], because a 32 kHz crystal or external clock uses the same pin
     Dio11,
 }
 
@@ -374,6 +374,9 @@ fn irq_state(
 
 impl<S: SpiDevice<u8>, B: InputPin + Wait, I: Wait> RadioKind for Lr11xxRadio<S, B, I> {
     async fn init_lora(&mut self, sync_word: u8) -> Result<(), RadioError> {
+        if self.config.irq_dio == IrqDio::Dio11 && self.config.lf_clock != ops::LfClkSel::Rc {
+            return Err(RadioError::InvalidConfiguration);
+        }
         self.dev.set_reg_mode(true).await?;
 
         if let Some(rf_switch) = self.config.rf_switch {
