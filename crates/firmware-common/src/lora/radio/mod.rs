@@ -649,11 +649,12 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                     // Cold sleep rather than warm, since no configuration is retained and cold sleep draws less.
                     // The loop stops here, so nothing re-arms the receiver after the sleep.
                     RadioControl::Sleep => {
-                        match state.lora.sleep(false).await {
+                        let slept = state.lora.sleep(false).await;
+                        match &slept {
                             Ok(()) => defmt::info!("radio asleep for power off"),
                             Err(err) => defmt::warn!("radio cold sleep failed: {}", err),
                         }
-                        signal_asleep(transport);
+                        signal_asleep(transport, slept.is_ok());
                         core::future::pending::<()>().await;
                     }
                 }

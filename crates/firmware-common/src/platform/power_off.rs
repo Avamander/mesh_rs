@@ -57,11 +57,12 @@ impl PrepareHooks for NoHooks {}
 ///
 /// Every step is best-effort and bounded.
 /// A node that cannot finish one still powers off, since the user requested it.
+/// Return whether the radio loop put the chip to sleep.
 pub async fn prepare<H: PrepareHooks>(
     radio_ctrl: Option<crate::RadioCtrlSender>,
     gnss: Option<GnssStop>,
     mut hooks: H,
-) {
+) -> bool {
     defmt::info!("power off: preparing");
     // Nothing further reaches anyone, so stop drawing first
     crate::power::hooks().note_screen(false);
@@ -80,7 +81,7 @@ pub async fn prepare<H: PrepareHooks>(
 
     // The chip has its own supply that stays on through the platform's sleep, so a receiver left
     // enabled determines the node's off-current.
-    sleep_radio(radio_ctrl).await;
+    let radio_asleep = sleep_radio(radio_ctrl).await;
 
     // Capture after the radio sleeps so totals include every frame from this boot and dedup keys
     // reflect the final state before power-off.
@@ -92,27 +93,28 @@ pub async fn prepare<H: PrepareHooks>(
 
     hooks.after_drain().await;
     defmt::info!("power off: ready");
+    radio_asleep
 }
 
-/// Signal the radio loop to cold-sleep its chip and wait for its acknowledgement.
-/// A board with no live radio, with no control channel or a bring-up that never reached the loop,
-/// has nothing to await.
-async fn sleep_radio(radio_ctrl: Option<crate::RadioCtrlSender>) {
+/// Signal the radio loop to cold-sleep its chip, and return whether the chip is asleep.
+/// A board without a control channel, or with a bring-up that never reached the loop, has nothing to await and returns
+/// false.
+async fn sleep_radio(radio_ctrl: Option<crate::RadioCtrlSender>) -> bool {
     let Some(ctrl) = radio_ctrl else {
-        return;
+        return false;
     };
     if !crate::radio::radio_serving() {
         defmt::info!("power off: radio loop unavailable");
-        return;
+        return false;
     }
     if ctrl.try_send(crate::RadioControl::Sleep).is_err() {
         defmt::warn!("power off: radio sleep request queue full");
-        return;
+        return false;
     }
-    if with_timeout(RADIO_SLEEP_TIMEOUT, crate::radio::wait_radio_asleep())
+    with_timeout(RADIO_SLEEP_TIMEOUT, crate::radio::wait_radio_asleep())
         .await
-        .is_err()
-    {
-        defmt::warn!("power off: radio sleep request timed out");
-    }
+        .unwrap_or_else(|_| {
+            defmt::warn!("power off: radio sleep request timed out");
+            false
+        })
 }

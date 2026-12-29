@@ -70,6 +70,8 @@ pub struct LowCell {
     limits: Limits,
     /// Whether the RTC timer started this boot
     pub recheck: bool,
+    /// Whether an earlier boot put the LoRa chip to sleep
+    radio_asleep: bool,
 }
 
 /// Apply the battery settings in `store`, read the cell, and return the reading if the node must not boot.
@@ -97,14 +99,16 @@ async fn read_low_cell<G: CellGauge>(store: &Mounted, gauge: &mut G, adc1: ADC1<
     let cell_mv = apply_multiplier(sampled_mv);
 
     let cause = crate::clock::reset_cause();
-    if let Some(limits) = violated_limits(requested && cause != ResetCause::WokeButton, cell_mv) {
+    if let Some(limits) = violated_limits(requested.is_some() && cause != ResetCause::WokeButton, cell_mv) {
+        let recheck = cause == ResetCause::WokeAlarm;
         return Some(LowCell {
             cell_mv,
             limits,
-            recheck: cause == ResetCause::WokeAlarm,
+            recheck,
+            radio_asleep: recheck && requested == Some(Radio::Asleep),
         });
     }
-    if requested {
+    if requested.is_some() {
         request::clear();
         defmt::info!(
             "battery: low-battery hold ended, {=str}, cell {=i32} mV",
@@ -128,7 +132,7 @@ fn violated_limits(requested: bool, cell_mv: i32) -> Option<Limits> {
 }
 
 /// Store the hold request, put the LoRa chip to sleep, and enter deep sleep, for a boot that [`check`] stopped.
-/// `radio` wires the radio's bus and lines, and is not called on a timed recheck.
+/// `radio` wires the radio's bus and lines, and is not called on a timed recheck with the chip asleep.
 /// Boxed in internal heap so the boot future stores only a pointer.
 #[inline(never)]
 pub fn hold<'a, S, Ctrl, Hold, WireFut>(
@@ -157,26 +161,32 @@ where
     Ctrl: OutputPin,
     WireFut: Future<Output = RadioWiring<S, Ctrl, Hold>>,
 {
-    request::store();
+    if !low.radio_asleep {
+        request::store(Radio::Awake);
+    }
     defmt::warn!(
         "battery: low-battery hold entered, cell {=i32} mV, floor {=u16} mV, wake {=u16} mV",
         low.cell_mv,
         low.limits.floor_mv,
         low.limits.wake_mv,
     );
-    // On a timed recheck the radio is asleep, the pad holds are set, and no console is started
-    if !low.recheck {
+    // A chip that is asleep has its pad holds set
+    if !low.radio_asleep {
         let RadioWiring {
             spi,
             mut reset,
             mut busy,
             ..
         } = radio().await;
-        if let Err(err) = firmware_common::sx1262::reset_and_sleep(spi.get_mut(), &mut reset, &mut busy).await {
-            defmt::warn!("sx1262: SetSleep failed: {=?}", err);
+        match firmware_common::sx1262::reset_and_sleep(spi.get_mut(), &mut reset, &mut busy).await {
+            Ok(()) => request::store(Radio::Asleep),
+            Err(err) => defmt::warn!("sx1262: SetSleep failed: {=?}", err),
         }
         // Turn the front end off before the waits for the console and the button
         hold_pads(pads);
+    }
+    // Wait for the console, which a timed recheck does not start, to send its last lines
+    if !low.recheck {
         Timer::after_millis(250).await;
     }
     deep_sleep(sleep, pads, Some(HOLD_RECHECK)).await
@@ -196,11 +206,11 @@ pub async fn power_off_task(sleep: DeepSleep, pads: SleepPads) {
             defmt::warn!("power off: panel did not turn off within 2 s");
         }
     }
-    prepare(Some(crate::headless::boot().radio_ctrl_sender()), None, NoHooks).await;
+    let radio_asleep = prepare(Some(crate::headless::boot().radio_ctrl_sender()), None, NoHooks).await;
 
     let recheck = firmware_common::power::battery_empty().then_some(HOLD_RECHECK);
     if recheck.is_some() {
-        request::store();
+        request::store(if radio_asleep { Radio::Asleep } else { Radio::Awake });
         defmt::warn!(
             "battery: low-battery hold entered, next cell reading in {=u64} s",
             HOLD_RECHECK.as_secs()
@@ -216,7 +226,7 @@ pub async fn power_off_task(sleep: DeepSleep, pads: SleepPads) {
 /// A button at its wake level ends the sleep at once, so the sleep starts after the button is released.
 /// With `recheck`, a button that is still pressed after [`RELEASE_TIMEOUT`] is not armed.
 async fn deep_sleep(mut sleep: DeepSleep, pads: SleepPads, recheck: Option<Duration>) -> ! {
-    // SAFETY: the panel task stops reading the button when it turns the panel off for a power-off.
+    // SAFETY: the panel task stops waiting for the button at the power-off request, even during a press.
     // A boot that enters the hold does not spawn the panel task.
     #[allow(unsafe_code, reason = "the panel task owns the button's pin")]
     let button = unsafe { AnyPin::steal(pads.button) };
@@ -265,14 +275,32 @@ fn hold_pads(pads: SleepPads) {
     }
 }
 
+/// State of the LoRa chip in the hold, stored with the hold request.
+/// A timed recheck repeats the sleep command until the chip is [`Radio::Asleep`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Radio {
+    /// The chip received the sleep command
+    Asleep,
+    /// The sleep command failed or was not sent, as on a node without an identity
+    Awake,
+}
+
 /// Hold request in `rtc_fast` memory, which is retained through deep sleep
 #[allow(unsafe_code, reason = "volatile access to a persistent `rtc_fast` record")]
 mod request {
+    use super::Radio;
+
     /// Record length in bytes: magic (2) + request (1) + check (1)
     const LEN: usize = 4;
 
     /// `L H`, the request byte and its complement as the check byte
-    const REQUESTED: [u8; LEN] = [b'L', b'H', 0x01, 0xFE];
+    const fn record(radio: Radio) -> [u8; LEN] {
+        let request = match radio {
+            Radio::Asleep => 0x01,
+            Radio::Awake => 0x02,
+        };
+        [b'L', b'H', request, !request]
+    }
 
     /// Low-battery hold request, validated by its magic and check byte
     #[esp_hal::ram(unstable(rtc_fast, persistent))]
@@ -287,8 +315,8 @@ mod request {
     unsafe impl esp_hal::Persistable for Record {}
 
     /// Request that the next boot holds until the cell reaches the wake voltage
-    pub(super) fn store() {
-        write(REQUESTED);
+    pub(super) fn store(radio: Radio) {
+        write(record(radio));
     }
 
     /// Clear the request, so the next boot check compares the cell with the floor
@@ -296,11 +324,13 @@ mod request {
         write([0; LEN]);
     }
 
-    /// Whether a valid request is stored
-    pub(super) fn stored() -> bool {
+    /// The radio state of the stored request, or `None` without a valid request
+    pub(super) fn stored() -> Option<Radio> {
         // SAFETY: the boot check and the power-off task access the record on one core, and never at the same time
         let bytes = unsafe { core::ptr::read_volatile(&raw const RECORD.bytes) };
-        bytes == REQUESTED
+        [Radio::Asleep, Radio::Awake]
+            .into_iter()
+            .find(|&radio| bytes == record(radio))
     }
 
     fn write(bytes: [u8; LEN]) {

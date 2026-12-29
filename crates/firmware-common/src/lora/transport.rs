@@ -67,9 +67,8 @@ struct TransportState {
     pacing_oversized_drops: AtomicU32,
     /// Whether this radio's task reached the live loop this boot
     ready: AtomicBool,
-    /// Raised once the chip is cold-asleep and the loop has stopped serving, so a power-off path
-    /// stops waiting on this radio.
-    asleep: Signal<CriticalSectionRawMutex, ()>,
+    /// Raised once the loop has served the cold sleep request and stopped, with whether the chip is asleep
+    asleep: Signal<CriticalSectionRawMutex, bool>,
     /// Outcome of the last confirmed retune
     retune: Signal<CriticalSectionRawMutex, bool>,
 }
@@ -584,19 +583,19 @@ pub fn radio_serving() -> bool {
     radio_ready_on(PRIMARY)
 }
 
-/// One transport cold-slept its chip and stopped serving
-pub(crate) fn signal_asleep(transport: usize) {
-    radio(transport).asleep.signal(());
+/// One transport stopped serving after a cold sleep request, with `asleep` false if the sleep command failed
+pub(crate) fn signal_asleep(transport: usize, asleep: bool) {
+    radio(transport).asleep.signal(asleep);
 }
 
-/// Wait until the radio loop has cold-slept the chip.
-/// Answers immediately on a board whose radio never started, as on a node with a damaged identity or a failed bring-up.
-pub fn wait_radio_asleep() -> impl Future<Output = ()> {
+/// Wait until the radio loop has served the cold sleep request, and return whether the chip is asleep.
+/// Never resolves on a board whose radio loop does not run.
+pub fn wait_radio_asleep() -> impl Future<Output = bool> {
     wait_radio_asleep_on(PRIMARY)
 }
 
-/// Wait until one transport's loop has cold-slept its chip
-pub fn wait_radio_asleep_on(transport: usize) -> impl Future<Output = ()> {
+/// Wait until one transport's loop has served the cold sleep request, and return whether its chip is asleep
+pub fn wait_radio_asleep_on(transport: usize) -> impl Future<Output = bool> {
     radio(transport).asleep.wait()
 }
 

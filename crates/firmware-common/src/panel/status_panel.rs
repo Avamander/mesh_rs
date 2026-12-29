@@ -482,7 +482,7 @@ pub async fn run<P: LitPanel, B: Buttons, H: PanelHooks>(
         .await
         .unwrap_or_default();
     // The wake or DFU press that started this boot may still be held, so wait it out before a press counts
-    buttons.all_released().await;
+    or_power_off(buttons.all_released(), &mut panel, p, lit).await;
 
     loop {
         let due = lit.then(|| next_frame(p, &drawn, Instant::now()));
@@ -525,7 +525,7 @@ pub async fn run<P: LitPanel, B: Buttons, H: PanelHooks>(
             if !lit {
                 // A press on a dark panel only lights it, and a hold there is still only a light
                 if !bounced {
-                    buttons.released(step).await;
+                    or_power_off(buttons.released(step), &mut panel, p, lit).await;
                 }
             } else {
                 // Acting on release means the button reads released before the loop re-arms, so a quick second tap is
@@ -533,12 +533,10 @@ pub async fn run<P: LitPanel, B: Buttons, H: PanelHooks>(
                 held = if bounced {
                     false
                 } else if buttons.arms_hold(step) || opens.is_some() {
-                    matches!(
-                        select(buttons.released(step), Timer::after(p.long_press)).await,
-                        Either::Second(())
-                    )
+                    let release = select(buttons.released(step), Timer::after(p.long_press));
+                    matches!(or_power_off(release, &mut panel, p, lit).await, Either::Second(()))
                 } else {
-                    buttons.released(step).await;
+                    or_power_off(buttons.released(step), &mut panel, p, lit).await;
                     false
                 };
                 if !held {
@@ -553,7 +551,7 @@ pub async fn run<P: LitPanel, B: Buttons, H: PanelHooks>(
             }
             if held && let Some(page) = opens {
                 // A long enough hold opens its page on release, in place of the step a short press takes
-                buttons.released(step).await;
+                or_power_off(buttons.released(step), &mut panel, p, lit).await;
                 shown.page = page;
                 shown.band_start = Instant::now();
                 shown.paged_at = shown.band_start;
@@ -579,10 +577,10 @@ pub async fn run<P: LitPanel, B: Buttons, H: PanelHooks>(
                         .unwrap_or(after);
                     }
                     Some(Acted::Message(after)) => {
-                        buttons.released(step).await;
+                        or_power_off(buttons.released(step), &mut panel, p, lit).await;
                         drawn = after;
                     }
-                    None => buttons.released(step).await,
+                    None => or_power_off(buttons.released(step), &mut panel, p, lit).await,
                 }
                 last_active = Instant::now();
                 if any {
@@ -852,7 +850,8 @@ async fn follow_until_released<P: LitPanel, B: Buttons, H: PanelHooks>(
 ) -> Option<Drawn> {
     let mut drawn = None;
     loop {
-        if let Either::First(()) = select(buttons.released(step), Timer::after(FOLLOW_TICK)).await {
+        let release = select(buttons.released(step), Timer::after(FOLLOW_TICK));
+        if let Either::First(()) = or_power_off(release, panel, p, *lit).await {
             return drawn;
         }
         shown.live = gather(Instant::now().as_secs());
@@ -872,6 +871,21 @@ pub fn power_off_rows() -> (&'static str, &'static str) {
         return ROWS;
     }
     ("Powering off", "")
+}
+
+/// Return the result of the button wait `wait`, or show the power-off frame and never return if the node powers off
+/// first.
+/// The power-off request drops `wait`, because the power-off task then reads the wake button.
+async fn or_power_off<T, P: LitPanel>(
+    wait: impl Future<Output = T>,
+    panel: &mut P,
+    p: &Policy<P::Color>,
+    lit: bool,
+) -> T {
+    match select(wait, POWER_OFF.wait()).await {
+        Either::First(done) => done,
+        Either::Second(()) => dark_for_power_off(panel, p, lit).await,
+    }
 }
 
 /// Show the power-off frame long enough to read, put the panel out, signal the power-off task, and never draw again,

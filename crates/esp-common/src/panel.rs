@@ -408,9 +408,16 @@ pub async fn room_panel_task(
         } else {
             second_after(Instant::now())
         };
-        let press = wait_for_press(&mut button, &mut gate, Some(due));
-        let pressed = match select(press, status_panel::dark_requested()).await {
-            Either::First(pressed) => pressed,
+        // The power-off request also ends the wait for the release, because the power-off task then reads the button
+        let input = async {
+            if wait_for_press(&mut button, &mut gate, Some(due)).await {
+                Some(classify_press(&mut button).await)
+            } else {
+                None
+            }
+        };
+        let press = match select(input, status_panel::dark_requested()).await {
+            Either::First(press) => press,
             Either::Second(()) => {
                 if shown == Light::Blank {
                     vext.lock(|v| v.borrow_mut().claim());
@@ -424,8 +431,7 @@ pub async fn room_panel_task(
                 return;
             }
         };
-        if pressed {
-            let press = classify_press(&mut button).await;
+        if let Some(press) = press {
             // A press on a blank display restores the log without changing pages
             if shown != Light::Blank {
                 match press {
