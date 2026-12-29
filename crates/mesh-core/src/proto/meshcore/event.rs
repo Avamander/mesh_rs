@@ -283,10 +283,9 @@ pub enum Event {
         last_advert_ts: u32,
         lastmod: u32,
         is_new: bool,
-        /// Advertised location in 1e-6 degrees, `None` if none declared.
-        /// Its age is `last_advert_ts`.
-        lat: Option<i32>,
-        lon: Option<i32>,
+        /// Advertised latitude and longitude in 1e-6 degrees, `None` if none declared.
+        /// The age of the position is `last_advert_ts`.
+        position: Option<(i32, i32)>,
         /// The table's client-set flag byte for this contact, `0` where none is stored
         flags: u8,
         /// The cached DIRECT return path after this advert, `None` when unknown.
