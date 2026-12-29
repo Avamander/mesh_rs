@@ -1424,6 +1424,19 @@ fn trace_data_upstream_layout() {
             0x0C, // final_snr 12
         ]
     );
+    // A malformed TRACE can have more SNR bytes than hops, and the third reading must not replace the final SNR
+    let surplus = encode_push_trace_data(1, 2, 0x01, &[0x11, 0x22, 0x33, 0x44], &[20, -8, 40], 12);
+    assert_eq!(
+        decode(&surplus).unwrap(),
+        CompanionEvent::TraceData {
+            tag: 1,
+            auth_code: 2,
+            flags: 0x01,
+            path_hashes: vec![0x11, 0x22, 0x33, 0x44],
+            path_snrs: vec![20, -8],
+            final_snr: 12,
+        }
+    );
 }
 
 // Pin the PUSH_CODE_NEW_ADVERT builder layout: a 148-byte contact record with the pubkey at

@@ -2954,6 +2954,7 @@ pub fn encode_push_status_response(pubkey_prefix: &[u8; 6], data: &[u8]) -> Vec<
 /// Encode `PUSH_CODE_TRACE_DATA`:
 /// `reserved(1) | path_len(1) | flags(1) | tag(4 LE) | auth_code(4 LE) | hashes(path_len) | snrs | final_snr(1)`.
 /// `snrs` has one quarter-dB reading per hop, and `final_snr` is the receive SNR at the reporting node.
+/// Readings in `path_snrs` past the last hop are omitted, since the decoder derives their count from `path_len`.
 #[must_use]
 pub fn encode_push_trace_data(
     tag: u32,
@@ -2964,7 +2965,8 @@ pub fn encode_push_trace_data(
     final_snr: i8,
 ) -> Vec<u8> {
     let n = u8::try_from(path_hashes.len()).unwrap_or(u8::MAX);
-    let mut out = Vec::with_capacity(13 + usize::from(n) + path_snrs.len());
+    let hop_count = usize::from(n) >> (flags & 0x03);
+    let mut out = Vec::with_capacity(13 + usize::from(n) + hop_count);
     out.push(PUSH_CODE_TRACE_DATA);
     out.push(0); // reserved
     out.push(n);
@@ -2972,7 +2974,7 @@ pub fn encode_push_trace_data(
     out.extend_from_slice(&tag.to_le_bytes());
     out.extend_from_slice(&auth_code.to_le_bytes());
     out.extend_from_slice(&path_hashes[..usize::from(n)]);
-    out.extend(path_snrs.iter().map(|s| s.cast_unsigned()));
+    out.extend(path_snrs.iter().take(hop_count).map(|s| s.cast_unsigned()));
     out.push(final_snr.cast_unsigned());
     out
 }

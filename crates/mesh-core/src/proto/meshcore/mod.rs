@@ -386,12 +386,15 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         self.stored_contacts = n;
     }
 
-    /// Whether the node is a repeater, or a companion with its repeat mode on in a band with a repeat carrier
+    /// Whether the node has forwarding on and is a repeater, or a companion in a band with a repeat carrier
     fn relays(&self) -> bool {
+        if self.cfg.forwarding_disabled {
+            return false;
+        }
         match self.identity.role {
             Role::Repeater => true,
             #[cfg(feature = "client-repeat")]
-            Role::Chat => !self.cfg.forwarding_disabled && self.has_repeat_carrier(),
+            Role::Chat => self.has_repeat_carrier(),
             _ => false,
         }
     }
@@ -408,7 +411,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     fn forward_policy(&self) -> routing::ForwardPolicy<'_> {
         let fwd = &self.identity.forward;
         routing::ForwardPolicy {
-            repeat_enabled: self.relays() && !self.cfg.forwarding_disabled,
+            repeat_enabled: self.relays(),
             // A companion has no served region set, so it repeats every scope as upstream does
             any_scope: self.identity.role == Role::Chat,
             flood_max: fwd.flood_max,
@@ -620,8 +623,16 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// 3)`-byte hop hashes, the header path accumulating one SNR byte (`SNR_dB * 4` as i8) per hop.
     /// `offset = snr_count * entry_size` indexes the next expected hash: past the path end the local node is the
     /// endpoint, else a repeater whose hash comes next appends its SNR and re-emits DIRECT.
-    /// Returns whether the trace was consumed or re-emitted, the only copies marked seen.
-    fn handle_trace(&mut self, pkt: &Frame, meta: Option<&RxMeta>, now: Instant, out: &mut Vec<Action<Event>>) -> bool {
+    /// Returns whether the trace was consumed, re-emitted, or dropped by the relay filter or QoS, the only copies
+    /// marked seen.
+    fn handle_trace(
+        &mut self,
+        pkt: &Frame,
+        meta: Option<&RxMeta>,
+        key: DedupKey,
+        now: Instant,
+        out: &mut Vec<Action<Event>>,
+    ) -> bool {
         let Ok(t) = trace::parse(&pkt.payload) else {
             return false;
         };
@@ -663,6 +674,12 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if !pkt.path.has_room(1) {
             return false;
         }
+        // Run the relay filter before relaying a DIRECT TRACE, since TRACE frames bypass the flood forwarder.
+        // A DIRECT frame does not have a region scope.
+        let scope = transport::RxScope::Unscoped;
+        if self.filter.enabled() && self.filter_check(pkt, meta, scope, key, pkt.wire_len(), None, now).0 {
+            return true;
+        }
         if let Ok(bytes) = pkt.serialize_extending_path(&[snr_byte]) {
             #[cfg(feature = "repeater")]
             {
@@ -691,7 +708,6 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             #[cfg(not(feature = "repeater"))]
             {
-                let _ = now;
                 let relay = OutFrame::new(bytes, TxPriority::Data);
                 out.push(Action::Rebroadcast(relay.with_pacing(TxPacing::Relay { after_ms: 0 })));
             }

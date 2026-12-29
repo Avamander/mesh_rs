@@ -348,6 +348,13 @@ impl Frame {
         PayloadType::from_u8(self.payload_type)
     }
 
+    /// Serialized length in bytes
+    #[must_use]
+    pub fn wire_len(&self) -> usize {
+        let codes_len = if self.transport_codes.is_some() { 4 } else { 0 };
+        2 + codes_len + self.path.hops().len() + self.payload.len()
+    }
+
     /// Packet hash truncated to 8 bytes: the dedup key.
     ///
     /// SHA-256 over: the payload-type byte, then (TRACE only, since those revisit nodes on the

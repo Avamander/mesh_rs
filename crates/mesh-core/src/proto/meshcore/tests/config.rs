@@ -195,7 +195,7 @@ fn manual_add_storage_gate() {
     );
 }
 
-// The runtime forwarding kill-switch (`set repeat off`) stops a repeater from relaying floods
+// The runtime forwarding kill-switch (`set repeat off`) stops a repeater from relaying floods and DIRECT traces
 #[cfg(feature = "repeater")]
 #[test]
 fn repeat_off_stops_relay() {
@@ -216,12 +216,28 @@ fn repeat_off_stops_relay() {
             payload,
         }
     };
+    // A TRACE over 2-byte hops with this repeater as the first of two, where `tag` varies the packet hash
+    let trace = |tag: u32| {
+        let key = bob.public_key();
+        Frame::originate(
+            RouteType::Direct,
+            PayloadType::Trace,
+            Path::empty(1).unwrap(),
+            trace::build(tag, 0, 0x01, &[key[0], key[1], 0x99, 0x98]),
+        )
+    };
 
     let mut on = Vec::new();
     b.ingest_first(flood(1), None, &mut b_state, 1, &mut on);
     assert!(
         on.iter().any(|a| matches!(a, Action::Rebroadcast(_))),
         "a repeater relays a flood while repeat is on"
+    );
+    let mut on = Vec::new();
+    b.ingest_first(trace(1), None, &mut b_state, 1, &mut on);
+    assert!(
+        on.iter().any(|a| matches!(a, Action::Rebroadcast(_))),
+        "a repeater relays a trace while repeat is on"
     );
 
     let mut cfg = Vec::new();
@@ -234,6 +250,7 @@ fn repeat_off_stops_relay() {
     .unwrap();
     let mut off = Vec::new();
     b.ingest_first(flood(3), None, &mut b_state, 3, &mut off);
+    b.ingest_first(trace(2), None, &mut b_state, 3, &mut off);
     assert!(
         !off.iter().any(|a| matches!(a, Action::Rebroadcast(_))),
         "repeat off relays nothing"

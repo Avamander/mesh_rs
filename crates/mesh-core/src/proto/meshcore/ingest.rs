@@ -16,8 +16,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         dedup: RxDedup,
     ) -> SeenSet {
         let RxDedup { key, already } = dedup;
-        let wire_len =
-            1 + if pkt.transport_codes.is_some() { 4 } else { 0 } + 1 + pkt.path.hops().len() + pkt.payload.len();
+        let wire_len = pkt.wire_len();
         let rx_air_us = self.modeled_airtime_us(wire_len);
         #[cfg(feature = "repeater")]
         if rx_air_us > 0 && self.cfg.channel_readback.is_none() {
@@ -810,8 +809,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         st: &mut State,
         now: Instant,
         out: &mut Vec<Action<Event>>,
-        // `pkt`'s dedup key when the caller already computed it (the RX path), so the own-group-echo check reuses it
-        // instead of re-hashing.
+        // `pkt`'s dedup key when the caller already computed it (the RX path), so the own-group-echo check and the
+        // TRACE relay reuse it instead of re-hashing.
         // `None` when the caller has a fresh frame (a reassembled inner), in which case the check hashes it on demand.
         echo_key: Option<DedupKey>,
         // The frame's resolved transport scope, stamped on every chat event dispatch delivers
@@ -988,7 +987,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 // A consumed or re-emitted trace counts as handled so it is marked seen (a replayed copy must not
                 // re-append SNR).
                 // One not addressed to the local node is not recorded, like any other released DIRECT packet.
-                for_us = self.handle_trace(pkt, meta, now, out);
+                let key = echo_key.unwrap_or_else(|| DedupKey(u64::from_le_bytes(pkt.packet_hash8())));
+                for_us = self.handle_trace(pkt, meta, key, now, out);
             }
             // Control/discovery packets are processed only when DIRECT-routed with the high marker
             // bit set and an empty path (zero-hop).
