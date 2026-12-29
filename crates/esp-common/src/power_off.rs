@@ -73,6 +73,7 @@ pub fn deep_sleep(mut sleep: DeepSleep, pin: impl LpPin + InputPin + 'static, le
     // The interrupt trigger of the pin is the wake condition
     wake.listen(event);
     clear_wake_timer();
+    crate::watchdog::disarm();
     sleep.deep_sleep()
 }
 

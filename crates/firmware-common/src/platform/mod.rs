@@ -1,4 +1,4 @@
-//! Platform support: power, battery, randomness, the panic stash and hardware crypto
+//! Platform support: power, battery, randomness, the panic stash, hardware crypto and the watchdog
 
 pub mod addr_fmt;
 pub mod battery;
@@ -13,6 +13,7 @@ pub mod power;
 pub mod power_off;
 pub mod random;
 pub mod usb_data;
+pub mod watchdog;
 
 /// Register the CC310 backend in a build with `hwcrypto`, called once at boot before the first key operation.
 /// A build without it runs the software implementations.

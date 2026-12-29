@@ -182,6 +182,7 @@ pub async fn run<X: Extension, A: AddonSet>(
             usbd: p.USBD,
             irqs: Irqs,
             rng: p.RNG,
+            wdt: p.WDT,
             nvmc: Nvmc::new(p.NVMC),
             hfxo: started.hfxo,
             store: flash,

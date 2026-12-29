@@ -204,6 +204,11 @@ impl<P: MeshProtocol> NodeEngine<P> {
         self.proto.note_err_events(flags, state);
     }
 
+    /// See [`MeshProtocol::note_boot_err_events`]: error flags of the reset into this boot
+    pub fn note_boot_err_events(&mut self, state: &mut P::State, flags: u16) {
+        self.proto.note_boot_err_events(flags, state);
+    }
+
     /// See [`MeshProtocol::set_channel_readback`]: reader of the radio loop's channel counters
     pub fn set_channel_readback(&mut self, read: Option<ChannelReader>) {
         self.proto.set_channel_readback(read);

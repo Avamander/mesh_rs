@@ -16,9 +16,47 @@ use firmware_common::lora::radio_service::RECORD_LEN as RADIO_LEN;
 use firmware_common::wall_clock::{Checkpoint, LEN, RATE_LEN};
 use mesh_core::reset::ResetCause;
 
-/// Map the SoC reset reason for CPU 0 to [`ResetCause`]
+/// Reset cause decoded once by [`note_boot`]
+static CAUSE: critical_section::Mutex<core::cell::Cell<Option<ResetCause>>> =
+    critical_section::Mutex::new(core::cell::Cell::new(None));
+
+/// Cause of the reset into this boot, as decoded by [`note_boot`].
+/// Before `note_boot`, the cause is decoded from the SoC reset reason without the S3 requested-reset marker.
 #[must_use]
 pub fn reset_cause() -> ResetCause {
+    critical_section::with(|cs| CAUSE.borrow(cs).get()).unwrap_or_else(decode)
+}
+
+/// Decode and store the reset cause, called once by [`note_boot`].
+/// The S3 performs every requested reset with the RWDT, so a marker set by `full_system_reset` decodes an RWDT
+/// system reset as a soft reset.
+fn decode_once() -> ResetCause {
+    let cause = decode();
+    #[cfg(feature = "esp32s3")]
+    let cause =
+        if crate::reset::requested::take() && matches!(reset_reason(Cpu::ProCpu), Some(SocResetReason::SysRtcWdt)) {
+            ResetCause::Soft
+        } else {
+            cause
+        };
+    critical_section::with(|cs| CAUSE.borrow(cs).set(Some(cause)));
+    cause
+}
+
+/// Decode and publish the reset cause, and update the watchdog reset count in `rtc_fast` memory.
+/// Only the first call of a boot has an effect.
+/// Called by [`restore`], and before it by a boot that can end in the low-battery hold.
+pub(crate) fn note_boot() {
+    if critical_section::with(|cs| CAUSE.borrow(cs).get()).is_some() {
+        return;
+    }
+    let cause = decode_once();
+    firmware_common::power::note_reset_cause(cause);
+    save_watchdog(firmware_common::watchdog::restore_count(&load_watchdog(), cause));
+}
+
+/// Map the SoC reset reason for CPU 0 to [`ResetCause`]
+fn decode() -> ResetCause {
     match reset_reason(Cpu::ProCpu) {
         Some(SocResetReason::ChipPowerOn) => ResetCause::PowerOn,
         #[cfg(feature = "esp32")]
@@ -136,6 +174,30 @@ fn save_rate(bytes: &[u8; RATE_LEN]) {
     unsafe { core::ptr::write_volatile(&raw mut RATE_RECORD.bytes, *bytes) };
 }
 
+/// Persistent watchdog reset count in `rtc_fast` RAM, validated by its magic and check byte
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut WATCHDOG_RECORD: WatchdogRecord = WatchdogRecord {
+    bytes: [0; firmware_common::watchdog::COUNT_LEN],
+};
+
+#[repr(C, align(4))]
+struct WatchdogRecord {
+    bytes: [u8; firmware_common::watchdog::COUNT_LEN],
+}
+
+// SAFETY: `WatchdogRecord` contains only a byte array valid for any bit pattern
+unsafe impl esp_hal::Persistable for WatchdogRecord {}
+
+fn load_watchdog() -> [u8; firmware_common::watchdog::COUNT_LEN] {
+    // SAFETY: read once at boot on a single core before any tasks are spawned
+    unsafe { core::ptr::read_volatile(&raw const WATCHDOG_RECORD.bytes) }
+}
+
+fn save_watchdog(bytes: [u8; firmware_common::watchdog::COUNT_LEN]) {
+    // SAFETY: single-core access to the persistent `rtc_fast` record
+    unsafe { core::ptr::write_volatile(&raw mut WATCHDOG_RECORD.bytes, bytes) };
+}
+
 /// Persistent LR11xx radio service request and outcome in `rtc_fast` RAM, validated by its magic and check byte
 #[cfg(feature = "radio-update")]
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
@@ -166,7 +228,7 @@ fn save_radio(bytes: &[u8; RADIO_LEN]) {
 /// Restore the wall clock from `rtc_fast` memory at boot and write the updated boot record
 #[cfg(feature = "esp32")]
 pub fn restore(build_epoch: u32) -> BootFacts {
-    firmware_common::power::note_reset_cause(reset_cause());
+    note_boot();
     // Register the hardware RNG before any task starts
     crate::random::install();
 
@@ -182,6 +244,7 @@ pub fn restore(build_epoch: u32) -> BootFacts {
         facts.cause.label(),
         facts.warm_boots
     );
+    crate::watchdog::report();
     facts
 }
 
@@ -225,7 +288,7 @@ fn timer_epoch(rtc: &esp_hal::rtc_cntl::Rtc<'_>) -> u32 {
 /// uninitialized RTC timer or double-count warm boots.
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub fn restore(rtc: &esp_hal::rtc_cntl::Rtc<'_>, build_epoch: u32) -> BootFacts {
-    firmware_common::power::note_reset_cause(reset_cause());
+    note_boot();
     // `esp_hal::time::Instant`, read by the embassy time driver, is a SYSTIMER count
     firmware_common::wall_clock::note_timebase(firmware_common::wall_clock::Timebase::EspSystimerXtal);
     // Register the hardware RNG before any task starts
@@ -249,6 +312,7 @@ pub fn restore(rtc: &esp_hal::rtc_cntl::Rtc<'_>, build_epoch: u32) -> BootFacts 
         facts.cause.label(),
         facts.warm_boots
     );
+    crate::watchdog::report();
     facts
 }
 

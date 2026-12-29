@@ -1374,7 +1374,8 @@ fn record_push_keeps_cursor() {
 
 // A status request reports the reflected tag in the Sent CRC slot, and the peer replies with its
 // running stats block, surfaced as a StatusResponse echoing the token, not as telemetry.
-// The raised error flags appear in `err_events` and in the `stats-core` errors field until `clear stats`.
+// The raised error flags appear in `err_events` and in the `stats-core` errors field until `clear stats`, and the boot
+// flags appear in both after it.
 #[test]
 fn status_reply_token() {
     let client_id = ident(28, Role::Chat);
@@ -1419,6 +1420,8 @@ fn status_reply_token() {
     server.note_duplicate(&req, &mut sst, &mut Vec::new());
     let raised = status::ERR_EVENT_FULL | status::ERR_EVENT_CAD_TIMEOUT | status::ERR_EVENT_STARTRX_TIMEOUT;
     server.note_err_events(raised, &mut sst);
+    server.note_boot_err_events(status::ERR_EVENT_WATCHDOG_RESET, &mut sst);
+    let reported = raised | status::ERR_EVENT_WATCHDOG_RESET;
 
     let mut sout = Vec::new();
     server.ingest_first(req, None, &mut sst, 0, &mut sout);
@@ -1448,7 +1451,7 @@ fn status_reply_token() {
     assert_eq!(&data[32..36], &2u32.to_le_bytes(), "recv_flood");
     assert_eq!(&data[36..40], &0u32.to_le_bytes(), "recv_direct");
     assert_eq!(&data[46..48], &1u16.to_le_bytes(), "flood_dups");
-    assert_eq!(&data[40..42], &raised.to_le_bytes(), "err_events");
+    assert_eq!(&data[40..42], &reported.to_le_bytes(), "err_events");
     assert_eq!(&data[0..2], &0u16.to_le_bytes(), "batt_mv: no telemetry source");
     assert!(
         !cout
@@ -1476,15 +1479,16 @@ fn status_reply_token() {
             other => panic!("no CLI reply: {other:?}"),
         }
     };
-    let errors = alloc::format!("\"errors\":{raised},");
+    let errors = alloc::format!("\"errors\":{reported},");
     assert!(
         cli(b"stats-core").contains(&errors),
-        "stats-core reports the raised flags"
+        "stats-core reports the raised and boot flags"
     );
     cli(b"clear stats");
+    let boot = alloc::format!("\"errors\":{},", status::ERR_EVENT_WATCHDOG_RESET);
     assert!(
-        cli(b"stats-core").contains("\"errors\":0,"),
-        "clear stats clears the flags"
+        cli(b"stats-core").contains(&boot),
+        "clear stats clears the raised flags and keeps the boot flags"
     );
 }
 

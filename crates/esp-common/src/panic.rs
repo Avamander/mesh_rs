@@ -318,6 +318,8 @@ pub fn record(args: Arguments<'_>) -> bool {
 /// Rebooting on a recursive early-boot panic would loop the board out of reach, and halting keeps it reflashable.
 pub fn halt_if_looping(looping: bool) {
     if looping {
+        // A running RWDT would reset the halted board into the panic loop again
+        crate::watchdog::disarm();
         critical_section::with(|_| {
             loop {
                 core::hint::spin_loop();

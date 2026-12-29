@@ -36,7 +36,7 @@ pub use firmware_common::login;
 pub use firmware_common::battery_floor;
 pub use firmware_common::{
     addr_fmt, battery, console, dfu, flash_store, flash_window, identity_key, link, maintenance, power, radiodiag,
-    records, store_words, tz,
+    records, store_words, tz, watchdog,
 };
 // Network configuration and SNTP state accessed by `wifi` and `time` commands
 #[cfg(feature = "net")]

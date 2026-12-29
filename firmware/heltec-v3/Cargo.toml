@@ -28,6 +28,9 @@ repeater = ["mesh-core/repeater", "firmware-common/repeater", "login"]
 
 room = ["login", "esp-common/status-panel-room"]
 
+# Bench timeout of the hardware watchdog and the `wedge` console command, never in a release build
+watchdog-bench = ["esp-common/watchdog-bench"]
+
 [lib]
 test = false
 

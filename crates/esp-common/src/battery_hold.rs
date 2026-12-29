@@ -250,6 +250,7 @@ async fn deep_sleep(mut sleep: DeepSleep, pads: SleepPads, recheck: Option<Durat
         }
         None => crate::power_off::clear_wake_timer(),
     }
+    crate::watchdog::disarm();
     sleep.deep_sleep()
 }
 

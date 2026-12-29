@@ -99,14 +99,9 @@ fn decode(reas: u32, gpio_wake: bool) -> ResetCause {
 /// Restore the wall clock from the retained checkpoint and save the updated boot record.
 /// Call once at boot before the first advert so the advert uses the restored wall clock.
 pub(crate) fn restore(build_epoch: u32) -> BootFacts {
-    let reset_reason = if CAPTURED.load(Ordering::Relaxed) {
-        reset_reason()
-    } else {
-        read_and_clear_resetreas()
-    };
-    RESET_REASON.store(reset_reason, Ordering::Relaxed);
-    // The register is cleared here, so publish the decoded cause now, as read back from the power module
-    firmware_common::power::note_reset_cause(reset_cause());
+    if !CAPTURED.load(Ordering::Relaxed) {
+        capture_reset_reason();
+    }
 
     let facts = clock_persist::restore(retained::load(), build_epoch);
     WARM_BOOTS.store(facts.warm_boots, Ordering::Relaxed);
@@ -149,12 +144,20 @@ fn quarter_degrees(quarters: i32) -> i16 {
     i16::try_from((quarters + 2).div_euclid(4)).unwrap_or(i16::MAX)
 }
 
-/// Read and clear `RESETREAS` before clock restore so the restore logs the captured value.
+/// Read and clear `RESETREAS`, publish the decoded cause, and count a watchdog reset.
+/// Called once per boot, by the clock restore unless the boot path called it before.
 /// A board whose boot path can enter System OFF must call `capture_reset_reason` first, because a wake bit left set
 /// across System OFF appears as a wake on the next reset and skips the DFU button check.
+/// The same applies to a boot path that can end in the low-battery hold, which resets before the clock restore.
 pub fn capture_reset_reason() {
     RESET_REASON.store(read_and_clear_resetreas(), Ordering::Relaxed);
     CAPTURED.store(true, Ordering::Relaxed);
+    let cause = reset_cause();
+    firmware_common::power::note_reset_cause(cause);
+    retained::save_watchdog(firmware_common::watchdog::restore_count(
+        &retained::load_watchdog(),
+        cause,
+    ));
 }
 
 /// Restore the wall clock from retained RAM and log the restored state

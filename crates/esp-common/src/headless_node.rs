@@ -437,6 +437,8 @@ where
     #[allow(unsafe_code, reason = "the ADC driver of the check needs a 'static ADC1")]
     let cell_adc = unsafe { adc1.clone_unchecked() };
     let mounted = crate::storage::mount(&mut flash).await;
+    // A boot that ends in the hold does not reach `clock::restore`
+    crate::clock::note_boot();
     if let Some(low) = battery_hold::check(&mounted, &mut battery, cell_adc).await {
         if !low.recheck {
             spawn_console(spawner, console);
@@ -444,6 +446,7 @@ where
         }
         match battery_hold::hold(low, deep_sleep, sleep_pads, radio).await {}
     }
+    crate::watchdog::start(spawner);
 
     // Declare `Unsensed` because the board lacks charger status sensing.
     // The battery task reports battery operation detected from the cell voltage, which the power loop uses as the
@@ -536,12 +539,8 @@ where
     let jitter_seed = key.jitter_seed;
     // Read before the engine consumes the record it came from
     let public_key = key.identity.public_key();
-    let mut node = firmware_common::boot::open_node::<_, WithAddons<A, X::Filter>>(
-        &mut boot,
-        &mut cfg,
-        key.identity,
-        name_suffix,
-    );
+    let mut node =
+        firmware_common::boot::open_node::<_, WithAddons<A, X::Filter>>(&mut boot, &mut cfg, key.identity, name_suffix);
     let filter = node.engine.protocol_mut().filter_mut();
     X::restore(&mut boot.ext.inner, filter.inner_mut());
     boot.ext.restore(filter);

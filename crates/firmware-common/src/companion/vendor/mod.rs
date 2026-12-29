@@ -682,6 +682,11 @@ fn dispatch(line: &[u8]) -> Option<Outcome> {
         ConsoleCommand::Discovery(on) => discovery_settings(on),
         ConsoleCommand::PowerSleepAfter(secs) => power_sleep_after(secs),
         ConsoleCommand::PowerGnssFixInterval(secs) => power_gnss_fix_interval(secs),
+        #[cfg(feature = "watchdog-bench")]
+        ConsoleCommand::Wedge(stall) => {
+            log("OK - stalling, the watchdog resets the node");
+            crate::watchdog::request_wedge(stall);
+        }
     }
     Some(Outcome::Done)
 }

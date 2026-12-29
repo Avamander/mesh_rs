@@ -9,7 +9,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Instant, Timer};
 use mesh_core::proto::meshcore::state::State;
-use mesh_core::proto::meshcore::status::ERR_EVENT_FULL;
+use mesh_core::proto::meshcore::status::{ERR_EVENT_FULL, ERR_EVENT_WATCHDOG_RESET};
 use mesh_core::proto::meshcore::{
     AdvertBlobFault, AdvertKeyFault, Command, ContactFault, ContactKeyFault, ContactKeyTarget, ContactSnapshot,
     ContactsFault, Event, GroupChannel, MeshCoreProto, NoFilter, PacketFilter,
@@ -435,6 +435,11 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
 
     // The CLI's channel readbacks answer from what the radio loop publishes
     engine.set_channel_readback(Some(channel_readback));
+
+    // Every GET_STATUS reply of a boot entered by a watchdog reset carries `ERR_EVENT_WATCHDOG_RESET`
+    if crate::power::reset_cause() == Some(crate::power::ResetCause::Watchdog) {
+        engine.note_boot_err_events(&mut *state.borrow_mut(), ERR_EVENT_WATCHDOG_RESET);
+    }
 
     // `power` reads the supply senses, `board` the identity line and `identify` the identity line with the DFU address,
     // each read anew per request.

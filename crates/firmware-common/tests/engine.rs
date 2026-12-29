@@ -108,9 +108,14 @@ pub mod vendor {
 /// The fan-out of delivered events to the companion transports, over this test's own fan-out
 pub type CompanionEventSender = fanout::CompanionSinks<8>;
 
-/// The supply as an unsensed board reports it, and a power-off nothing serves
+/// Stub power module of a board without supply sensing, a decoded reset cause or power-off
 pub mod power {
     pub use mesh_core::power::{PowerSource, SupplySense};
+    pub use mesh_core::reset::ResetCause;
+
+    pub fn reset_cause() -> Option<ResetCause> {
+        None
+    }
 
     pub fn power_source() -> PowerSource {
         PowerSource::Unknown

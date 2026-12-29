@@ -133,6 +133,7 @@ pub struct Board {
     pub user: Peri<'static, peripherals::P1_10>,
     pub usbd: Peri<'static, peripherals::USBD>,
     pub rng: Peri<'static, peripherals::RNG>,
+    pub wdt: Peri<'static, peripherals::WDT>,
     pub nvmc: Peri<'static, peripherals::NVMC>,
     pub spare: Spare,
 }
@@ -172,6 +173,7 @@ pub fn split(p: embassy_nrf::Peripherals) -> Board {
         user: p.P1_10,
         usbd: p.USBD,
         rng: p.RNG,
+        wdt: p.WDT,
         nvmc: p.NVMC,
         spare: Spare {
             p0_07: p.P0_07,

@@ -1166,6 +1166,10 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
         st.stats.err_flags |= flags;
     }
 
+    fn note_boot_err_events(&mut self, flags: u16, st: &mut State) {
+        st.stats.boot_flags |= flags;
+    }
+
     fn reserve_contacts(&self, st: &mut State, additional: usize) {
         // Clamp reservation to the contact cap so a full table never triggers a doubling allocation
         let want = st.contacts.len().saturating_add(additional).min(st.contact_cap());

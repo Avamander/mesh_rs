@@ -106,6 +106,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
 
     // The fixed supply keeps the wake lock held, so the bridge idles in wait-for-interrupt
     let _deep_sleep = esp_common::sleep::start_scheduler(spawner, peripherals.TIMG0, peripherals.LPWR);
+    esp_common::watchdog::start(spawner);
 
     // The companion link on UART0, this headless board's only access, up on the first executor
     X::spawn_console(spawner, peripherals.UART0);

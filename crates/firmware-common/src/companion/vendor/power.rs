@@ -165,6 +165,9 @@ fn boot_reason() {
     // A board whose chip crate decodes nothing has no answer rather than a wrong one
     let word = cause.map_or("unknown", crate::power::ResetCause::label);
     let _ = write!(line, "power: booted {word}");
+    if let Some(resets) = crate::watchdog::resets() {
+        let _ = write!(line, ", watchdog resets {resets} since the last power loss");
+    }
     log(line.as_str());
 }
 

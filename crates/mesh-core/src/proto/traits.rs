@@ -164,6 +164,9 @@ pub trait MeshProtocol: Sized {
     /// Record driver-detected error flags (MeshCore's `ERR_EVENT_*` bits) for protocol link stats
     fn note_err_events(&mut self, _flags: u16, _st: &mut Self::State) {}
 
+    /// Record `ERR_EVENT_*` bits of the reset into this boot, reported in every GET_STATUS reply
+    fn note_boot_err_events(&mut self, _flags: u16, _st: &mut Self::State) {}
+
     /// Record the key-up completion of the frame with hash `tag` ([`tx_tag`](crate::types::tx_tag)).
     /// Protocols that anchor retransmit deadlines at key-up re-arm here.
     fn note_tx_done(&mut self, _st: &mut Self::State, _tag: TxTag, _now: Instant) {}

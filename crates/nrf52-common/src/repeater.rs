@@ -251,6 +251,7 @@ pub struct Repeater<I, X> {
     pub usbd: Peri<'static, peripherals::USBD>,
     pub irqs: I,
     pub rng: Peri<'static, peripherals::RNG>,
+    pub wdt: Peri<'static, peripherals::WDT>,
     /// Internal-flash driver
     pub nvmc: Nvmc<'static>,
     /// Whether the 32 MHz crystal oscillator started during HAL initialization
@@ -302,6 +303,7 @@ pub async fn run<E: Extension, A: AddonSet>(
         usbd,
         irqs,
         rng,
+        wdt,
         nvmc: mut flash,
         hfxo,
         store,
@@ -327,6 +329,8 @@ pub async fn run<E: Extension, A: AddonSet>(
     crate::usb::settle().await;
     // Restores the wall clock before the first advert, so advert timestamps are monotonic across a reboot
     crate::boot::report(product, &cfg, hfxo);
+    // The low-battery boot check runs before this function, so the hold has ended
+    crate::watchdog::start(spawner, wdt);
 
     let mut hw_rng = crate::entropy::boot_rng(rng);
     #[cfg(feature = "internal-store")]

@@ -21,6 +21,8 @@ pub const ERR_EVENT_FULL: u16 = 1 << 0;
 pub const ERR_EVENT_CAD_TIMEOUT: u16 = 1 << 1;
 /// `err_events` bit: the radio was out of receive mode for more than 8 s
 pub const ERR_EVENT_STARTRX_TIMEOUT: u16 = 1 << 2;
+/// `err_events` bit: the hardware watchdog reset the node into this boot
+pub const ERR_EVENT_WATCHDOG_RESET: u16 = 1 << 3;
 
 /// Running link counters a node keeps for GET_STATUS.
 /// Updated by the engine as frames flow, with airtime the modeled time-on-air of each counted frame under the node's
@@ -45,6 +47,8 @@ pub struct LinkStats {
     pub last_snr_q4: i16,
     /// `ERR_EVENT_*` bits raised since boot or the last `clear stats`
     pub err_flags: u16,
+    /// `ERR_EVENT_*` bits of the reset into this boot, reported in every GET_STATUS reply and kept by `clear stats`
+    pub boot_flags: u16,
     /// Frames the driver reported not keyed up after a radio error, a timeout or a deferral past its limit, forwarded
     /// frames and own sends alike.
     pub tx_failed: u32,
@@ -59,10 +63,12 @@ impl LinkStats {
     }
 
     /// Zero the frame counters, airtime and error flags (`clear stats`).
-    /// The uptime anchor is kept, so the reported uptime continues from boot.
+    /// The uptime anchor and the boot flags are kept, so the uptime counts from boot and every reply reports the boot
+    /// flags.
     pub fn reset(&mut self) {
         *self = LinkStats {
             started_at: self.started_at,
+            boot_flags: self.boot_flags,
             ..LinkStats::default()
         };
     }
@@ -161,7 +167,7 @@ pub fn build_status(
     out.extend_from_slice(&stats.sent_direct.to_le_bytes());
     out.extend_from_slice(&stats.recv_flood.to_le_bytes());
     out.extend_from_slice(&stats.recv_direct.to_le_bytes());
-    out.extend_from_slice(&stats.err_flags.to_le_bytes());
+    out.extend_from_slice(&(stats.err_flags | stats.boot_flags).to_le_bytes());
     out.extend_from_slice(&stats.last_snr_q4.to_le_bytes());
     out.extend_from_slice(&stats.direct_dups.to_le_bytes());
     out.extend_from_slice(&stats.flood_dups.to_le_bytes());
@@ -269,6 +275,7 @@ mod tests {
             last_rssi: -87,
             last_snr_q4: -22, // -5.5 dB
             err_flags: 0x1516,
+            boot_flags: 0,
             tx_failed: 0,
             started_at: Some(0),
         };
@@ -324,6 +331,7 @@ mod tests {
             last_rssi: -87,
             last_snr_q4: 21,
             err_flags: 5,
+            boot_flags: 0,
             tx_failed: 0,
             started_at: Some(0),
         };

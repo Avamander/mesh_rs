@@ -134,6 +134,9 @@ pub enum ConsoleCommand {
     /// The record is written and a reboot applies it.
     /// `None` when the value is not 128 hex digits.
     SetPrivateKey(Option<[u8; 64]>),
+    /// Stall the main executor until the hardware watchdog resets the chip (`wedge executor|irq`)
+    #[cfg(feature = "watchdog-bench")]
+    Wedge(crate::watchdog::Wedge),
     /// A recognized command whose value fails its check, replied as the composed text
     Rejected(Invalid),
     /// A non-blank line none of the commands above reads
@@ -626,6 +629,10 @@ impl ConsoleCommand {
             b"identify" | b"board" => Some(Self::Identify),
             b"dfu" => Some(Self::Dfu),
             b"ota" if second == Some(b"coded") => Some(Self::OtaCoded),
+            #[cfg(feature = "watchdog-bench")]
+            b"wedge" if second == Some(b"executor") => Some(Self::Wedge(crate::watchdog::Wedge::Executor)),
+            #[cfg(feature = "watchdog-bench")]
+            b"wedge" if second == Some(b"irq") => Some(Self::Wedge(crate::watchdog::Wedge::Irq)),
             _ => None,
         };
         Some(command.unwrap_or(Self::Unparsed))

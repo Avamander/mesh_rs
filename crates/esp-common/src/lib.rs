@@ -78,5 +78,6 @@ pub mod uart;
 pub mod usb;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub mod usb_present;
+pub mod watchdog;
 #[cfg(feature = "wide-flash")]
 pub mod wide_flash;

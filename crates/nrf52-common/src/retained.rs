@@ -1,4 +1,4 @@
-//! Retained wall-clock, clock-rate, hold request, panic and radio service records in uninitialized RAM.
+//! Retained wall-clock, clock-rate, watchdog count, hold request, panic and radio service records in uninitialized RAM.
 //!
 //! The records occupy pinned `.retained` sections that startup code does not zero, so they survive
 //! resets other than power loss.
@@ -64,6 +64,31 @@ pub(crate) fn load_rate() -> [u8; RATE_LEN] {
 pub(crate) fn save_rate(bytes: &[u8; RATE_LEN]) {
     // SAFETY: as above
     unsafe { core::ptr::write_volatile(&raw mut RATE.bytes, *bytes) };
+}
+
+/// Watchdog reset count, validated by its magic and check byte
+#[used]
+#[unsafe(link_section = ".retained.watchdog")]
+static mut WATCHDOG: WatchdogRecord = WatchdogRecord {
+    bytes: [0; firmware_common::watchdog::COUNT_LEN],
+};
+
+#[repr(C, align(4))]
+struct WatchdogRecord {
+    bytes: [u8; firmware_common::watchdog::COUNT_LEN],
+}
+
+/// Read the retained watchdog reset count record
+#[must_use]
+pub(crate) fn load_watchdog() -> [u8; firmware_common::watchdog::COUNT_LEN] {
+    // SAFETY: single-core, and this static is the sole owner of the region
+    unsafe { core::ptr::read_volatile(&raw const WATCHDOG.bytes) }
+}
+
+/// Write the retained watchdog reset count record
+pub(crate) fn save_watchdog(bytes: [u8; firmware_common::watchdog::COUNT_LEN]) {
+    // SAFETY: as above
+    unsafe { core::ptr::write_volatile(&raw mut WATCHDOG.bytes, bytes) };
 }
 
 #[cfg(feature = "battery-floor")]
@@ -151,7 +176,9 @@ pub use panic::take_panic;
 mod panic {
     use firmware_common::panic_stash::PanicBuf;
 
-    const PANIC_CAP: usize = 240;
+    /// Message capacity in bytes, the rest of the 0x120 B region reserved by the fleet bootloader with every record
+    /// present: 288 - 8 (clock) - 20 (rate) - 4 (watchdog) - 4 (hold) - 8 (radio) - 8 (panic header).
+    const PANIC_CAP: usize = 236;
 
     /// `#[used]` and volatile access prevent the compiler from removing a buffer that only the panic handler
     /// writes.

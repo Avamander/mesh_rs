@@ -44,6 +44,8 @@ repeater = ["mesh-core/repeater"]
 battery-assume = ["mesh-core/battery-assume"]
 # Low-battery limits and their `battery floor` setting, for a board with the low-battery hold at boot
 battery-floor = ["mesh-core/battery-floor"]
+# Bench timeout and feed interval of the hardware watchdog and the `wedge` console command, never in a release build
+watchdog-bench = ["dep:critical-section"]
 
 # Timed power-off, for a board whose RTC alarm wakes the MCU
 rtc-wake = ["mesh-core/rtc-wake"]

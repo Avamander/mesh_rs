@@ -95,6 +95,7 @@ pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: im
             usbd: b.usbd,
             irqs: Irqs,
             rng: b.rng,
+            wdt: b.wdt,
             nvmc,
             hfxo: started.hfxo,
             store: node_config::LAYOUT,

@@ -52,5 +52,6 @@ pub mod sx1262;
 pub mod tasks;
 pub mod usb;
 pub mod usb_enable;
+pub mod watchdog;
 /// The XIAO nRF52840 module's cell divider, shared by every board built on the module
 pub mod xiao_cell;

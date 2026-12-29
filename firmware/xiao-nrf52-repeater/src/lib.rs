@@ -109,6 +109,7 @@ async fn run_as<X: Extension, A: AddonSet>(
             usbd: b.usbd,
             irqs: Irqs,
             rng: b.rng,
+            wdt: b.wdt,
             nvmc: embassy_nrf::nvmc::Nvmc::new(b.nvmc),
             hfxo: started.hfxo,
             store: flash,

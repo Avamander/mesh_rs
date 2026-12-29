@@ -131,6 +131,7 @@ pub struct Board {
     pub led: Peri<'static, peripherals::P0_26>,
     pub usbd: Peri<'static, peripherals::USBD>,
     pub rng: Peri<'static, peripherals::RNG>,
+    pub wdt: Peri<'static, peripherals::WDT>,
     pub nvmc: Peri<'static, peripherals::NVMC>,
     pub spare: Spare,
 }
@@ -166,6 +167,7 @@ pub fn split(p: embassy_nrf::Peripherals) -> Board {
         led: p.P0_26,
         usbd: p.USBD,
         rng: p.RNG,
+        wdt: p.WDT,
         nvmc: p.NVMC,
         spare: Spare {
             d6: p.P1_11,

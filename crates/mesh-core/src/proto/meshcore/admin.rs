@@ -884,7 +884,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 "{{\"battery_mv\":{},\"uptime_secs\":{},\"errors\":{},\"queue_len\":{}}}",
                 self.cfg.self_telemetry.as_ref().map_or(0, |t| u32::from(t.battery_mv)),
                 stats.uptime_secs(now),
-                u32::from(stats.err_flags),
+                u32::from(stats.err_flags | stats.boot_flags),
                 u32::from(radio.tx_queue_len),
             ),
             cli::StatsReport::Packets => alloc::format!(

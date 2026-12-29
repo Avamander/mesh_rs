@@ -103,6 +103,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     // The console suspends and arms its RX pad as a wake source, so a light sleep does not drop UART0, the only in-band
     // access.
     let deep_sleep = esp_common::sleep::start_scheduler(spawner, peripherals.TIMG0, peripherals.LPWR);
+    esp_common::watchdog::start(spawner);
 
     // The companion link on UART0, this headless board's only access, up on the first executor
     X::spawn_console(spawner, peripherals.UART0);

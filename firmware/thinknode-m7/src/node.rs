@@ -57,6 +57,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
 
     // Start the scheduler with a wake lock for mains power so idle uses WFI
     let _deep_sleep = esp_common::sleep::start_scheduler(spawner, peripherals.TIMG0, peripherals.LPWR);
+    esp_common::watchdog::start(spawner);
 
     // Start the UART console first so initialization failures can be logged
     firmware_common::dfu::set_identity(firmware_common::identity!(repeater));

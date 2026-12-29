@@ -140,6 +140,8 @@ async fn hold(
     let mut pressed_seen = false;
     let mut recheck = Instant::now() + HOLD_RECHECK;
     let release = loop {
+        // A runtime cutoff reaches the hold through a soft reset, which leaves the WDT running
+        crate::watchdog::feed_if_running();
         if crate::supply::bus_powered() {
             break Release::BusPower;
         }

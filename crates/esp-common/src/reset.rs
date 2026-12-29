@@ -1,6 +1,6 @@
 //! System reset with RTC-domain preservation, shared by ESP boards
 
-// Register writes into the RTC watchdog, which the HAL exposes only as raw PAC fields
+// Volatile access to the persistent reset marker in `rtc_fast` RAM
 #![allow(unsafe_code)]
 
 /// Reboot with the low-power domain left standing, so the panic stash and the persistent clock
@@ -21,25 +21,48 @@ pub fn full_system_reset() -> ! {
 
     #[cfg(feature = "esp32s3")]
     {
-        let rtc = esp_hal::peripherals::LPWR::regs();
-        rtc.wdtwprotect().write(|w| unsafe { w.wdt_wkey().bits(0x50D8_3AA1) });
-        // Stage 0 hold: ~2000 slow-clock ticks, tens of milliseconds
-        rtc.wdtconfig1().write(|w| unsafe { w.bits(2000) });
-        rtc.wdtconfig0().write(|w| unsafe {
-            // Action 4 (ResetSystem) not 3: only it resets RTC peripherals, disarming the RWDT
-            w.wdt_stg0().bits(4);
-            w.wdt_stg1().bits(0);
-            w.wdt_stg2().bits(0);
-            w.wdt_stg3().bits(0);
-            w.wdt_sys_reset_length().bits(7);
-            w.wdt_cpu_reset_length().bits(7);
-            w.wdt_flashboot_mod_en().clear_bit();
-            w.wdt_en().set_bit()
-        });
-        rtc.wdtwprotect().write(|w| unsafe { w.wdt_wkey().bits(0) });
-        loop {
-            core::hint::spin_loop();
-        }
+        requested::mark();
+        // The critical section stops the feed task from restarting the count until the reset.
+        // Stage 0 hold of 2000 slow clock ticks, tens of milliseconds, counted from the feed in `arm`.
+        critical_section::with(|_| {
+            crate::watchdog::arm(2000);
+            loop {
+                core::hint::spin_loop();
+            }
+        })
+    }
+}
+
+/// Marker of a reset requested through [`full_system_reset`], which the S3 performs with the RWDT
+#[cfg(feature = "esp32s3")]
+pub(crate) mod requested {
+    /// Marker value, `REQS` in ASCII
+    const REQUESTED: u32 = 0x5245_5153;
+
+    /// Persistent marker in `rtc_fast` RAM, which survives the RWDT system reset
+    #[esp_hal::ram(unstable(rtc_fast, persistent))]
+    static mut MARKER: Marker = Marker(0);
+
+    #[repr(C, align(4))]
+    struct Marker(u32);
+
+    // SAFETY: `Marker` contains only a `u32`, valid for any bit pattern
+    unsafe impl esp_hal::Persistable for Marker {}
+
+    /// Set the marker before the RWDT reset
+    pub(super) fn mark() {
+        // SAFETY: single-core volatile write to the persistent marker immediately before the reset
+        unsafe { core::ptr::write_volatile(&raw mut MARKER.0, REQUESTED) };
+    }
+
+    /// Whether the marker is set, clearing it.
+    /// Called once at boot by the reset cause decode.
+    pub(crate) fn take() -> bool {
+        // SAFETY: single-core access at boot before any task is spawned
+        let set = unsafe { core::ptr::read_volatile(&raw const MARKER.0) } == REQUESTED;
+        // SAFETY: same as the read above
+        unsafe { core::ptr::write_volatile(&raw mut MARKER.0, 0) };
+        set
     }
 }
 
