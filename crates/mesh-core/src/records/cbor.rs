@@ -61,10 +61,71 @@ pub fn decode_bytes<'b>(d: &mut Decoder<'b>) -> Result<&'b [u8], Fault> {
     Ok(d.bytes()?)
 }
 
-/// Skip one CBOR element
+/// Nesting depth accepted by [`skip`]
+const SKIP_DEPTH: u8 = 8;
+
+/// Skip one CBOR element or `Type::Break`.
+/// `Decoder::skip` is 2.5 KB larger.
 #[inline(never)]
 pub fn skip(d: &mut Decoder<'_>) -> Result<(), Fault> {
-    Ok(d.skip()?)
+    let mut pos = d.position();
+    skip_item(d.input(), &mut pos, SKIP_DEPTH)?;
+    d.set_position(pos);
+    Ok(())
+}
+
+/// Advance `pos` past one element of `input`, returning `true` for a break
+#[inline(never)]
+fn skip_item(input: &[u8], pos: &mut usize, depth: u8) -> Result<bool, Fault> {
+    let mut next = || -> Result<u8, Fault> {
+        let byte = *input.get(*pos).ok_or(Fault::EndOfInput)?;
+        *pos += 1;
+        Ok(byte)
+    };
+    let head = next()?;
+    let major = head >> 5;
+    // Argument of the head, `None` for an indefinite length or a break
+    let arg = match head & 0x1F {
+        info @ 0..=23 => Some(u64::from(info)),
+        info @ 24..=27 => {
+            let mut arg = 0;
+            for _ in 0..1u8 << (info - 24) {
+                arg = arg << 8 | u64::from(next()?);
+            }
+            Some(arg)
+        }
+        31 if matches!(major, 2..=5 | 7) => None,
+        _ => return Err(Fault::Invalid),
+    };
+    let mut items = match (major, arg) {
+        (0 | 1, _) | (7, Some(_)) => return Ok(false),
+        (7, None) => return Ok(true),
+        (2 | 3, Some(len)) => {
+            let rest = input.len() - *pos;
+            *pos += usize::try_from(len)
+                .ok()
+                .filter(|len| *len <= rest)
+                .ok_or(Fault::EndOfInput)?;
+            return Ok(false);
+        }
+        (5, Some(pairs)) => Some(pairs.saturating_mul(2)),
+        (6, _) => Some(1),
+        (_, items) => items,
+    };
+    let depth = depth.checked_sub(1).ok_or(Fault::Invalid)?;
+    while items != Some(0) {
+        if skip_item(input, pos, depth)? {
+            return if items.is_none() {
+                Ok(false)
+            } else {
+                Err(Fault::Invalid)
+            };
+        }
+        if let Some(items) = &mut items {
+            *items -= 1;
+        }
+    }
+    Ok(false)
 }
 
 /// Type of the next CBOR element

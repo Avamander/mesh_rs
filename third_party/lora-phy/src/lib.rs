@@ -171,9 +171,7 @@ where
     pub async fn init(&mut self) -> Result<(), RadioError> {
         self.cold_start = true;
         self.radio_kind.reset(&mut self.delay).await?;
-        self.radio_kind.ensure_ready(self.radio_mode).await?;
-        self.radio_kind.set_standby().await?;
-        self.radio_mode = RadioMode::Standby;
+        self.stop().await?;
         self.do_cold_start().await
     }
 
@@ -343,19 +341,11 @@ where
         if self.radio_mode != RadioMode::Transmit {
             return Err(RadioError::InvalidRadioMode);
         }
-        match self.radio_kind.process_irq_event(self.radio_mode, None, true).await {
-            Ok(Some(IrqState::Done | IrqState::PreambleReceived)) => {
-                self.radio_mode = RadioMode::Standby;
-                Ok(true)
-            }
-            Ok(None) => Ok(false),
-            Err(err) => {
-                self.radio_kind.ensure_ready(self.radio_mode).await?;
-                self.radio_kind.set_standby().await?;
-                self.radio_mode = RadioMode::Standby;
-                Err(err)
-            }
+        let ended = self.finish_irq(None).await?.is_some();
+        if ended {
+            self.radio_mode = RadioMode::Standby;
         }
+        Ok(ended)
     }
 
     /// Configure radio for a receive operation
@@ -399,25 +389,10 @@ where
     ) -> Result<(u8, PacketStatus), RadioError> {
         if let RadioMode::Receive(_) = self.radio_mode {
             loop {
-                match self.radio_kind.process_irq_event(self.radio_mode, None, true).await {
-                    Ok(Some(actual_state)) => match actual_state {
-                        IrqState::PreambleReceived => (),
-                        IrqState::Done => {
-                            let received_len = self.radio_kind.get_rx_payload(packet_params, receiving_buffer).await?;
-                            let rx_pkt_status = self.radio_kind.get_rx_packet_status().await?;
-                            return Ok((received_len, rx_pkt_status));
-                        }
-                    },
-                    Ok(None) => (),
-                    Err(err) => {
-                        // if in rx continuous mode, allow the caller to determine whether to keep receiving
-                        if self.radio_mode != RadioMode::Receive(RxMode::Continuous) {
-                            self.radio_kind.ensure_ready(self.radio_mode).await?;
-                            self.radio_kind.set_standby().await?;
-                            self.radio_mode = RadioMode::Standby;
-                        }
-                        return Err(err);
-                    }
+                if let Some(IrqState::Done) = self.finish_irq(None).await? {
+                    let received_len = self.radio_kind.get_rx_payload(packet_params, receiving_buffer).await?;
+                    let rx_pkt_status = self.radio_kind.get_rx_packet_status().await?;
+                    return Ok((received_len, rx_pkt_status));
                 }
                 self.wait_for_irq().await?;
             }
@@ -554,28 +529,16 @@ where
             return Err(RadioError::InvalidRadioMode);
         }
         let mut cad_activity_detected = false;
-        match self
-            .radio_kind
-            .process_irq_event(self.radio_mode, Some(&mut cad_activity_detected), true)
-            .await
-        {
-            Ok(Some(IrqState::Done)) => Ok(cad_activity_detected),
-            Err(err) => {
-                self.radio_kind.ensure_ready(self.radio_mode).await?;
-                self.radio_kind.set_standby().await?;
-                self.radio_mode = RadioMode::Standby;
-                Err(err)
-            }
-            Ok(_) => unreachable!(),
+        match self.finish_irq(Some(&mut cad_activity_detected)).await? {
+            Some(IrqState::Done) => Ok(cad_activity_detected),
+            _ => unreachable!(),
         }
     }
 
     /// End a reception, a transmission or a CAD without waiting for its IRQ: return the chip to standby with its
     /// interrupts cleared, so the next operation starts from a known state.
     pub async fn abort(&mut self) -> Result<(), RadioError> {
-        self.radio_kind.ensure_ready(self.radio_mode).await?;
-        self.radio_kind.set_standby().await?;
-        self.radio_mode = RadioMode::Standby;
+        self.stop().await?;
         self.radio_kind.clear_irq_status().await
     }
 
@@ -609,6 +572,27 @@ where
         self.radio_mode = RadioMode::Transmit;
         self.radio_kind.set_irq_params(Some(self.radio_mode)).await?;
         self.radio_kind.set_tx_continuous_wave_mode().await
+    }
+
+    /// Process and clear the IRQ of the current operation, and return the chip to standby on an error.
+    /// In continuous reception an error leaves the receiver on, and the caller decides whether to keep receiving.
+    async fn finish_irq(&mut self, cad_activity: Option<&mut bool>) -> Result<Option<IrqState>, RadioError> {
+        let result = self
+            .radio_kind
+            .process_irq_event(self.radio_mode, cad_activity, true)
+            .await;
+        if result.is_err() && self.radio_mode != RadioMode::Receive(RxMode::Continuous) {
+            self.stop().await?;
+        }
+        result
+    }
+
+    /// End the current operation and return the chip to standby
+    async fn stop(&mut self) -> Result<(), RadioError> {
+        self.radio_kind.ensure_ready(self.radio_mode).await?;
+        self.radio_kind.set_standby().await?;
+        self.radio_mode = RadioMode::Standby;
+        Ok(())
     }
 
     async fn prepare_modem(&mut self, frequency_in_hz: u32) -> Result<(), RadioError> {

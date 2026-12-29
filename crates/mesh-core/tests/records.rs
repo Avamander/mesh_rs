@@ -10,7 +10,7 @@ use mesh_core::proto::meshcore::{AdvertLocPolicy, LbtMode, NodeSetting, transpor
 use mesh_core::records;
 use mesh_core::tz::{TzRule, TzSource};
 use minicbor::{Decode, Encode};
-use records::cbor::Fault;
+use records::cbor::{self, Fault};
 use records::{
     AdvertRecord, ChannelRecord, ConfigKey, ConfigRecord, ConfigValue, ContactRecord, Error, LatLon, LayoutRecord,
     PathRecord, RECORD_VERSION, Record, RegionEntry, RegionKey, TzState, from_slice, timezone_state, to_slice,
@@ -218,6 +218,51 @@ fn malformed_records_rejected() {
         assert_eq!(read, expected, "{name}");
         let through_minicbor = minicbor::decode::<LayoutRecord>(bytes).map(|_| ()).map_err(Fault::from);
         assert_eq!(through_minicbor, expected, "{name} through minicbor");
+    }
+
+    // A skipped element ends where `minicbor` ends it, and a truncated one is `EndOfInput`
+    let elements: [&[u8]; 12] = [
+        &[0x17],
+        &[0x39, 1, 0],
+        &[0x1B, 0, 0, 0, 0, 0, 0, 0, 1],
+        &[0x43, 1, 2, 3],
+        &[0x58, 2, 1, 2],
+        &[0x5F, 0x41, 1, 0x42, 1, 2, 0xFF],
+        &[0x62, b'a', b'b'],
+        &[0x83, 1, 0x82, 2, 3, 0x9F, 4, 0xFF],
+        &[0xA2, 1, 0x41, 9, 2, 0x80],
+        &[0xBF, 1, 0x9F, 0x9F, 0xFF, 0xFF, 0xFF],
+        &[0xC1, 0x1A, 0, 0, 0, 1],
+        &[0xF9, 0x3C, 0],
+    ];
+    for element in elements {
+        let followed = [element, &[0x01, 0x02]].concat();
+        let mut ours = minicbor::Decoder::new(&followed);
+        let mut theirs = ours.clone();
+        cbor::skip(&mut ours).expect("skipped");
+        theirs.skip().expect("skipped");
+        assert_eq!(ours.position(), element.len(), "{element:02X?}");
+        assert_eq!(theirs.position(), element.len(), "{element:02X?} in minicbor");
+        for len in 0..element.len() {
+            let mut cut = minicbor::Decoder::new(&element[..len]);
+            assert_eq!(
+                cbor::skip(&mut cut),
+                Err(Fault::EndOfInput),
+                "{len} bytes of {element:02X?}"
+            );
+        }
+    }
+    let rejected: [&[u8]; 4] = [&[0x1C], &[0x1F], &[0x82, 1, 0xFF], &[0x81; 64]];
+    for element in rejected {
+        let mut d = minicbor::Decoder::new(element);
+        assert_eq!(cbor::skip(&mut d), Err(Fault::Invalid), "{element:02X?}");
+    }
+    // A length beyond the remaining input returns `EndOfInput`
+    for head in [0x5B, 0x7B, 0x9B, 0xBB] {
+        let mut element = [0xFF; 9];
+        element[0] = head;
+        let mut d = minicbor::Decoder::new(&element);
+        assert_eq!(cbor::skip(&mut d), Err(Fault::EndOfInput), "{head:02X}");
     }
 }
 

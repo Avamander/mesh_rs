@@ -20,6 +20,7 @@ Changed:
 
 - `src/lib.rs`: added `prepare_for_cad_with_offset`, which sets an offset on the CAD detection peak and the symbol count for the next CAD.
 - `src/lib.rs`: split `tx` into `start_tx` and `finish_tx`, and renamed `abort_cad` to `abort`.
+- `src/lib.rs`: moved the interrupt handling at the end of an operation to `finish_irq`, and the return to standby after a failed or aborted operation to `stop`, which saves flash.
 - `src/lib.rs` and `src/mod_traits.rs`: added `set_xosc_standby`, which selects the standby mode after each operation on a chip that supports it.
 - `src/mod_traits.rs`: updated `do_cad` to accept the symbol count.
 - `src/mod_params.rs`: added `CrcMismatch` and `CadTimeout` to `RadioError`, and changed receive duty-cycle parameters to microseconds (`rx_us` and `sleep_us`).

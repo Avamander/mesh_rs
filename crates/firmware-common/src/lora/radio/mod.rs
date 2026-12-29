@@ -2069,17 +2069,25 @@ async fn cad_probe<RK: RadioKind, DLY: DelayNs>(
         .await?;
     state.lora.start_cad(&state.modulation).await?;
     let bound = Duration::from_millis(state.preset.cad_wait_ms(symbols));
-    match with_timeout(bound, state.lora.wait_for_irq()).await {
-        Ok(Ok(())) => state.lora.finish_cad().await,
-        Ok(Err(err)) => {
-            let _ = state.lora.abort().await;
-            Err(err)
-        }
-        Err(_) => {
-            let _ = state.lora.abort().await;
-            Err(RadioError::CadTimeout)
-        }
+    irq_or_abort(state, Instant::now() + bound, RadioError::CadTimeout).await?;
+    state.lora.finish_cad().await
+}
+
+/// Wait for the chip's IRQ until `deadline`.
+/// Without it the chip returns to standby and the wait fails with `expired`.
+/// Only this wait is cancelled at the deadline, because lora-phy's IRQ processing must run to completion.
+async fn irq_or_abort<RK: RadioKind, DLY: DelayNs>(
+    state: &mut RadioSched<RK, DLY>,
+    deadline: Instant,
+    expired: RadioError,
+) -> Result<(), RadioError> {
+    let irq = with_deadline(deadline, state.lora.wait_for_irq())
+        .await
+        .unwrap_or(Err(expired));
+    if irq.is_err() {
+        let _ = state.lora.abort().await;
     }
+    irq
 }
 
 /// End condition of one receive window
@@ -2306,14 +2314,7 @@ async fn transmit<RK: RadioKind, DLY: DelayNs>(
     let deadline = Instant::now() + Duration::from_micros(u64::from(airtime_us)) + TX_SLACK;
     state.lora.start_tx().await?;
     loop {
-        // Only the IRQ wait is cancelled at the deadline, because `finish_tx` must run to completion
-        match with_deadline(deadline, state.lora.wait_for_irq()).await {
-            Ok(irq) => irq?,
-            Err(_) => {
-                let _ = state.lora.abort().await;
-                return Err(RadioError::TransmitTimeout);
-            }
-        }
+        irq_or_abort(state, deadline, RadioError::TransmitTimeout).await?;
         if state.lora.finish_tx().await? {
             return Ok(());
         }
