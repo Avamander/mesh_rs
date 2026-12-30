@@ -64,6 +64,14 @@ pub enum Command {
         timestamp: Option<u32>,
         ack_wait_ms: u32,
     },
+    /// Send an unACKed, non-retransmitted call signalling message to a contact, DIRECT via its path or flooded.
+    /// Uses the node clock advanced past prior timestamps, and `token` correlates [`Event::Sent`] with `crc: None`.
+    #[cfg(feature = "voice-call")]
+    SendCall {
+        to: [u8; 32],
+        msg: call::CallMessage,
+        token: Option<u64>,
+    },
     /// Send an ANON_REQ (e.g. an info request) to a node by public key.
     /// A contact is sent it DIRECT over its cached path or flooded without one, and a non-contact is
     /// sent it zero-hop DIRECT.
@@ -342,6 +350,8 @@ fn command_target(cmd: &Command) -> Option<ContactKeyTarget> {
         | Command::SendBinaryReq { to, .. }
         | Command::SendLogin { to, .. }
         | Command::SendStatusReq { to, .. } => *to,
+        #[cfg(feature = "voice-call")]
+        Command::SendCall { to, .. } => *to,
         Command::RemoveContact { public_key, .. }
         | Command::ResetPath { public_key, .. }
         | Command::GetAdvertPath { public_key, .. }
@@ -371,6 +381,8 @@ fn own_send_token(cmd: &Command) -> Option<u64> {
         | Command::SendPathDiscovery { token, .. }
         | Command::SendTrace { token, .. }
         | Command::SendPathReturn { token, .. } => *token,
+        #[cfg(feature = "voice-call")]
+        Command::SendCall { token, .. } => *token,
         _ => None,
     }
 }
@@ -482,6 +494,19 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 out,
             ),
             Command::SendAnonReq { to, data, token } => self.build_send_anon_req(to, data, token, st, out),
+            #[cfg(feature = "voice-call")]
+            Command::SendCall { to, msg, token } => {
+                let result = self.build_send_call(to, &msg, token, st, now, out);
+                if let Err(e) = &result
+                    && token.is_some()
+                {
+                    out.push(Action::Deliver(Event::SendFailed {
+                        token,
+                        reason: fail_reason(e),
+                    }));
+                }
+                result
+            }
             Command::SendGroupText {
                 channel_idx,
                 text,
@@ -750,6 +775,40 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             is_flood,
             // The modeled wait: the pre-anchor estimate, before key-up re-anchors the deadline
             est_timeout_ms: timeout_ms,
+            token,
+        }));
+        Ok(())
+    }
+
+    /// Frame a call signalling message as a TXT_MSG DM to the contact `to`, without ACK tracking.
+    /// Every fallible step precedes the first `out.push`, so a failure does not emit partial actions.
+    #[cfg(feature = "voice-call")]
+    fn build_send_call(
+        &mut self,
+        to: [u8; 32],
+        msg: &call::CallMessage,
+        token: Option<u64>,
+        st: &mut State,
+        now: Instant,
+        out: &mut Vec<Action<Event>>,
+    ) -> Result<(), ProtoError> {
+        if st.contact(&to).is_none() {
+            return Err(ProtoError::Other("call to a node that is not a contact"));
+        }
+        let shared = self.shared_cached(st, &to)?;
+        // A repeated message has a later timestamp, so its frame is not dropped as a duplicate of the first
+        let inner = call::build(self.unique_time(), msg);
+        let frame = self.build_dm(st, &to, PayloadType::TxtMsg, &shared, &inner, false)?;
+        let bytes = frame.serialize()?;
+        st.touch_contact(&to, now, self.unix_time);
+        let is_flood = frame.route.is_flood();
+        let timeout = self.est_ack_timeout_ms(bytes.len(), is_flood, frame.path.hop_count());
+        out.push(Action::Reply(OutFrame::new(bytes, TxPriority::Data)));
+        out.push(Action::Deliver(Event::Sent {
+            crc: None,
+            retransmitting: false,
+            is_flood,
+            est_timeout_ms: u32::try_from(timeout).unwrap_or(u32::MAX),
             token,
         }));
         Ok(())

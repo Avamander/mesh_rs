@@ -18,3 +18,5 @@ pub mod radiodiag;
 pub mod sx1262;
 pub mod telemetry;
 pub mod transport;
+#[cfg(feature = "voice-call")]
+pub mod voice_radio;

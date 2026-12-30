@@ -855,3 +855,49 @@ fn post_budget_jitter_requeues_non_blocking_once_on_wakeup() {
     assert_eq!(popped.frame, alloc::vec![0x77]);
     assert!(!popped.budget_deferred);
 }
+
+// A talk that empties the voice share leaves the mesh its reserve, and the mesh waits only once that is used too
+#[cfg(feature = "voice-call")]
+#[test]
+fn emptied_voice_share_leaves_the_mesh_reserve() {
+    let mut budget = DutyCycleBudget::new(60_000);
+    budget.set_hourly_limit(HourlyLimit {
+        total_ms: 360_000,
+        mesh_reserve_ms: 120_000,
+    });
+    let packet_us = 154_880;
+    let mut now_ms = 0;
+    while budget.voice_left_ms(now_ms).is_some_and(|left| left >= 155) {
+        budget.record_voice(packet_us, now_ms);
+        now_ms += 320;
+    }
+    assert!(
+        budget.can_send(1_000_000, now_ms),
+        "the mesh reserve is free after the talk"
+    );
+    for _ in 0..2 {
+        budget.record(60_000_000, now_ms);
+        now_ms += 60_000;
+    }
+    // The talk uses 29 s of airtime in minute 0, which expires at the start of minute 61
+    let expiry_ms = 61 * 60_000;
+    #[cfg(feature = "repeater")]
+    for band in [TxBand::Local, TxBand::FloodGroup] {
+        assert_eq!(
+            budget.next_available_ms(band, 1_000_000, now_ms, true),
+            Some(expiry_ms),
+            "{band:?}"
+        );
+    }
+    for (at_ms, admitted) in [(now_ms, false), (expiry_ms - 1, false), (expiry_ms, true)] {
+        assert_eq!(budget.can_send(1_000_000, at_ms), admitted, "at {at_ms} ms");
+        #[cfg(feature = "repeater")]
+        for band in [TxBand::Local, TxBand::FloodGroup] {
+            assert_eq!(
+                budget.can_send_band(band, 1_000_000, at_ms, true),
+                admitted,
+                "{band:?} at {at_ms} ms"
+            );
+        }
+    }
+}

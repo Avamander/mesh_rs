@@ -430,6 +430,13 @@ pub enum Event {
         snr: Option<i8>,
         route: RxRoute,
     },
+    /// UnACKed call signalling message from contact `from` with its DM timestamp
+    #[cfg(feature = "voice-call")]
+    Call {
+        from: [u8; 32],
+        timestamp: u32,
+        msg: super::call::CallMessage,
+    },
     /// A decrypted signed message (`TXT_TYPE_SIGNED_PLAIN`, e.g. a room-server post push).
     /// `from` is the DM sender, `sender_prefix` is the first 4 bytes of the author's pubkey, and `snr` is in
     /// quarter-dB.

@@ -30,6 +30,11 @@ pub enum TxtType {
     CliCommand = 3,
 }
 
+/// Type field for a call signalling message, whose body is defined in [`super::call`].
+/// Kept outside [`TxtType`] because the body is binary, is not ACKed, and is dropped by upstream as unknown.
+#[cfg(feature = "voice-call")]
+pub const TXT_TYPE_CALL: u8 = 62;
+
 impl TxtType {
     /// Map a control byte's 6-bit type field back to a [`TxtType`], with `None` for unknown values
     #[must_use]

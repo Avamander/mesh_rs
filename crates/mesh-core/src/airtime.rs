@@ -27,7 +27,7 @@ impl core::fmt::Display for BandwidthKhz {
 /// LoRa radio preset used to estimate a frame's time-on-air. Defaults to MeshCore's EU/UK Narrow
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct RadioConfig {
-    /// Spreading factor (7..=12)
+    /// Spreading factor (5..=12)
     pub sf: u8,
     /// Bandwidth in Hz (125000/250000/500000 for exact integer math)
     pub bw_hz: u32,
@@ -199,10 +199,13 @@ pub fn lora_airtime_us(
     let de = i64::from((1i64 << sf) * 1000 >= 16 * bw_hz);
 
     let t_sym_us = ((1i64 << sf) * 1_000_000) / bw_hz;
-    // Preamble = (preamble + 4.25) * t_sym, keeping the .25 via *4 / 4
-    let t_preamble_us = ((4 * i64::from(preamble) + 17) * t_sym_us) / 4;
+    // Sync word and SFD span 6.25 symbols and the header block includes 8 more payload bits at SF5 and SF6,
+    // compared to 4.25 symbols at SF7 and above.
+    let (sync_quarter_symbols, header_bits) = if sf <= 6 { (25, 20) } else { (17, 28) };
+    // Use quarter-symbols to represent the .25 fraction in integer math
+    let t_preamble_us = ((4 * i64::from(preamble) + sync_quarter_symbols) * t_sym_us) / 4;
 
-    let numerator = (8 * pl - 4 * sf + 28 + 16 * crc - 20 * h).max(0);
+    let numerator = (8 * pl - 4 * sf + header_bits + 16 * crc - 20 * h).max(0);
     let denominator = 4 * (sf - 2 * de);
     let n_payload = 8 + ceil_div(numerator, denominator) * cr;
     let t_payload_us = n_payload * t_sym_us;
@@ -379,6 +382,133 @@ impl ChUtilWindow {
     }
 }
 
+/// Hourly transmit limit of a frequency band, shared by mesh and voice
+#[cfg(feature = "voice-call")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct HourlyLimit {
+    /// Airtime allowed in any continuous hour (ms)
+    pub total_ms: u32,
+    /// Portion of `total_ms` reserved for mesh traffic (ms)
+    pub mesh_reserve_ms: u32,
+}
+
+/// Minute buckets of [`HourlyAirtime`].
+/// The current minute is incomplete, so 60 prior complete minutes are also stored to cover every continuous hour.
+#[cfg(feature = "voice-call")]
+const HOUR_BUCKETS: usize = 61;
+
+/// Transmit airtime of mesh and voice over the last hour, in one bucket per minute
+#[cfg(feature = "voice-call")]
+#[derive(Clone, Debug)]
+pub struct HourlyAirtime {
+    /// Airtime per minute (ms), each frame rounded up
+    mesh_ms: [u16; HOUR_BUCKETS],
+    voice_ms: [u16; HOUR_BUCKETS],
+    /// Uptime minute of the newest bucket
+    head_min: u64,
+}
+
+#[cfg(feature = "voice-call")]
+impl Default for HourlyAirtime {
+    fn default() -> HourlyAirtime {
+        HourlyAirtime {
+            mesh_ms: [0; HOUR_BUCKETS],
+            voice_ms: [0; HOUR_BUCKETS],
+            head_min: 0,
+        }
+    }
+}
+
+#[cfg(feature = "voice-call")]
+impl HourlyAirtime {
+    /// Record a mesh transmit of `airtime_us` that ended at `now`
+    pub fn record_mesh(&mut self, airtime_us: u32, now: Instant) {
+        let slot = self.advance(now);
+        add_ms(&mut self.mesh_ms[slot], airtime_us);
+    }
+
+    /// Record a voice transmit of `airtime_us` that ended at `now`
+    pub fn record_voice(&mut self, airtime_us: u32, now: Instant) {
+        let slot = self.advance(now);
+        add_ms(&mut self.voice_ms[slot], airtime_us);
+    }
+
+    /// Airtime (ms) available to voice at `now`.
+    /// Mesh airtime from the last hour counts toward `mesh_reserve_ms`.
+    pub fn voice_left_ms(&mut self, limit: HourlyLimit, now: Instant) -> u32 {
+        self.advance(now);
+        let mesh = sum_ms(&self.mesh_ms);
+        let committed = sum_ms(&self.voice_ms) + mesh.max(limit.mesh_reserve_ms);
+        limit.total_ms.saturating_sub(committed)
+    }
+
+    /// Airtime (ms) left of `total_ms` after the mesh and voice airtime of the last hour
+    pub fn left_ms(&mut self, total_ms: u32, now: Instant) -> u32 {
+        self.advance(now);
+        total_ms.saturating_sub(sum_ms(&self.voice_ms) + sum_ms(&self.mesh_ms))
+    }
+
+    /// Earliest instant at or after `now` when `airtime_us` fits `total_ms`, or when all recorded frames expire.
+    /// Returns `now` when zero voice airtime is in the last hour, since the per-minute limit bounds the mesh.
+    pub fn mesh_available_at(&mut self, airtime_us: u32, total_ms: u32, now: Instant) -> Instant {
+        self.advance(now);
+        let voice = sum_ms(&self.voice_ms);
+        if voice == 0 {
+            return now;
+        }
+        let used = voice + sum_ms(&self.mesh_ms);
+        let mut excess = (used + airtime_us.div_ceil(1000)).saturating_sub(total_ms);
+        let oldest_min = (self.head_min + 1).saturating_sub(HOUR_BUCKETS as u64);
+        let mut available = now;
+        for minute in oldest_min..=self.head_min {
+            if excess == 0 {
+                break;
+            }
+            let slot = slot_of(minute);
+            let expiring = u32::from(self.mesh_ms[slot]) + u32::from(self.voice_ms[slot]);
+            if expiring > 0 {
+                excess = excess.saturating_sub(expiring);
+                available = (minute + HOUR_BUCKETS as u64) * 60_000;
+            }
+        }
+        available
+    }
+
+    /// Clear the buckets that expired by `now` and return the bucket of the current minute.
+    /// A `now` earlier than `head_min` is recorded in the newest bucket.
+    fn advance(&mut self, now: Instant) -> usize {
+        let minute = now / 60_000;
+        if minute.saturating_sub(self.head_min) >= HOUR_BUCKETS as u64 {
+            self.mesh_ms = [0; HOUR_BUCKETS];
+            self.voice_ms = [0; HOUR_BUCKETS];
+            self.head_min = minute;
+        }
+        while self.head_min < minute {
+            self.head_min += 1;
+            let slot = slot_of(self.head_min);
+            self.mesh_ms[slot] = 0;
+            self.voice_ms[slot] = 0;
+        }
+        slot_of(self.head_min)
+    }
+}
+
+#[cfg(feature = "voice-call")]
+fn slot_of(minute: u64) -> usize {
+    (minute % HOUR_BUCKETS as u64) as usize
+}
+
+#[cfg(feature = "voice-call")]
+fn add_ms(bucket: &mut u16, airtime_us: u32) {
+    let ms = u16::try_from(airtime_us.div_ceil(1000)).unwrap_or(u16::MAX);
+    *bucket = bucket.saturating_add(ms);
+}
+
+#[cfg(feature = "voice-call")]
+fn sum_ms(buckets: &[u16; HOUR_BUCKETS]) -> u32 {
+    buckets.iter().map(|&ms| u32::from(ms)).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,6 +532,9 @@ mod tests {
             (10, 62_500, 5, 8, 16, 741_376),
             // SF9@62.5 kHz: 8.192 ms symbols are under the rule, LDRO off
             (9, 62_500, 5, 8, 16, 329_728),
+            // SF5 and SF6 have a longer sync section and a smaller header term
+            (5, 31_250, 5, 12, 60, 154_880),
+            (6, 62_500, 5, 12, 60, 134_400),
             // A preamble pushing the true time-on-air past u32::MAX microseconds saturates
             (12, 62_500, 5, u16::MAX, 16, u32::MAX),
         ];
@@ -531,6 +664,46 @@ mod tests {
         // Large idle jump clears cleanly
         w.record(1_200_000, 62_000);
         assert_eq!(w.used_within(500_000), 0);
+    }
+
+    #[cfg(feature = "voice-call")]
+    const EU: HourlyLimit = HourlyLimit {
+        total_ms: 360_000,
+        mesh_reserve_ms: 120_000,
+    };
+
+    // Every continuous hour must fit within the limit, so a minute expires 60 minutes after it ends
+    #[cfg(feature = "voice-call")]
+    #[test]
+    fn voice_airtime_expires_after_a_full_hour() {
+        let mut hour = HourlyAirtime::default();
+        for minute in 0..4 {
+            hour.record_voice(60_000_000, minute * 60_000 + 59_999);
+        }
+        assert_eq!(hour.voice_left_ms(EU, 239_999), 0);
+        assert_eq!(
+            hour.voice_left_ms(EU, 59_999 + 3_600_000),
+            0,
+            "one hour after the first minute"
+        );
+        assert_eq!(hour.voice_left_ms(EU, 61 * 60_000), 60_000);
+    }
+
+    // Voice cannot use the mesh reserve, and mesh airtime beyond the reserve reduces the voice share
+    #[cfg(feature = "voice-call")]
+    #[test]
+    fn mesh_reserve_limits_voice() {
+        let mut hour = HourlyAirtime::default();
+        assert_eq!(hour.voice_left_ms(EU, 0), 240_000);
+        hour.record_mesh(50_000_000, 0);
+        hour.record_mesh(50_000_000, 60_000);
+        assert_eq!(hour.voice_left_ms(EU, 60_000), 240_000, "mesh use within its reserve");
+        hour.record_mesh(50_000_000, 120_000);
+        assert_eq!(
+            hour.voice_left_ms(EU, 120_000),
+            210_000,
+            "30 s of mesh use beyond the reserve"
+        );
     }
 
     #[test]

@@ -517,7 +517,7 @@ pub async fn engine_loop_with<F: PacketFilter, H: EngineHooks, const U: usize>(
         let woke = select3(
             select4(
                 ingress.receive(),
-                wait_at(next_wake.map(Instant::from_millis)),
+                engine_timer(next_wake.map(Instant::from_millis)),
                 wait_at(boot_advert),
                 companion_command(cmd_rx),
             ),
@@ -1579,6 +1579,13 @@ fn is_fault(ev: &Event) -> bool {
             | Event::ContactKeyFault(_)
             | Event::ContactsFault(_)
     )
+}
+
+/// Wait until `at` and until the radio has resumed mesh operation after a voice call
+async fn engine_timer(at: Option<Instant>) {
+    wait_at(at).await;
+    #[cfg(feature = "voice-call")]
+    crate::voice_radio::mesh_resumed().await;
 }
 
 /// Wait until the instant, or forever when no deadline is scheduled

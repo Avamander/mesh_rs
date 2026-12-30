@@ -203,7 +203,7 @@ pub fn wait_advertising_change() -> impl Future<Output = ()> {
     ADV_CHANGED.wait()
 }
 
-/// Wait until [`wifi_link_held`] or [`wifi_power_save`] changes, for the board's link task.
+/// Wait until [`wifi_link_held`], [`wifi_power_save`] or [`wifi_attempts_paused`] changes, for the board's link task.
 /// Its own signal for the same reason [`wait_advertising_change`] has one.
 pub fn wait_network_change() -> impl Future<Output = ()> {
     NET_CHANGED.wait()
@@ -1420,6 +1420,28 @@ static WIRED_LINK: AtomicBool = AtomicBool::new(false);
 #[must_use]
 pub fn wired_link() -> bool {
     WIRED_LINK.load(Ordering::Relaxed)
+}
+
+/// Whether Wi-Fi connection attempts are paused
+#[cfg(feature = "voice-call")]
+static WIFI_ATTEMPTS_PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Pause or resume Wi-Fi connection attempts, scans and surveys, and signal the Wi-Fi link task.
+/// An established association is kept during a pause.
+#[cfg(feature = "voice-call")]
+pub fn pause_wifi_attempts(paused: bool) {
+    if WIFI_ATTEMPTS_PAUSED.swap(paused, Ordering::Relaxed) != paused {
+        NET_CHANGED.signal(());
+    }
+}
+
+/// Whether Wi-Fi connection attempts, scans and surveys are paused, always `false` in a build without voice calls
+#[must_use]
+pub fn wifi_attempts_paused() -> bool {
+    #[cfg(feature = "voice-call")]
+    return WIFI_ATTEMPTS_PAUSED.load(Ordering::Relaxed);
+    #[cfg(not(feature = "voice-call"))]
+    false
 }
 
 /// Record whether the network stack uses the wired link, and signal the Wi-Fi link task

@@ -6,6 +6,10 @@ edition.workspace = true
 license = "AGPL-3.0-only AND BSD-3-Clause-Clear"
 publish = false
 
+[features]
+# LoRa at 7.8, 10.4, 15.6 and 20.8 kHz, whose bandwidth codes are reserved in the LR2021 datasheet
+undocumented-bandwidth = []
+
 [dependencies]
 embedded-hal-async.workspace = true
 embassy-time.workspace = true

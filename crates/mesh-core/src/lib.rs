@@ -35,6 +35,9 @@ pub mod sync;
 pub mod text;
 pub mod types;
 pub mod tz;
+/// Call signalling, voice packets, voice presets and the call state machine of half-duplex voice calls
+#[cfg(feature = "voice-call")]
+pub mod voice;
 pub mod wifi;
 
 pub use airtime::{AirtimeWindow, ChUtilWindow, MAX_DELAY_MS, Modem, RadioConfig, WINDOW_MS, lora_airtime_us};

@@ -219,6 +219,8 @@ impl EventTag {
             Event::UnknownScopeRx { .. } => defmt::intern!("UnknownScopeRx"),
             Event::UnknownChannelRx { .. } => defmt::intern!("UnknownChannelRx"),
             Event::Text { .. } => defmt::intern!("Text"),
+            #[cfg(feature = "voice-call")]
+            Event::Call { .. } => defmt::intern!("Call"),
             Event::CommandData { .. } => defmt::intern!("CommandData"),
             Event::CliCommand { .. } => defmt::intern!("CliCommand"),
             Event::SignedText { .. } => defmt::intern!("SignedText"),

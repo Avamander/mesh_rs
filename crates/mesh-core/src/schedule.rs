@@ -13,6 +13,8 @@ use alloc::vec::Vec;
 use mesh_qos::{BAND_COUNT, QosClass, QosRadioConfig, TxBand};
 
 use crate::airtime::{AirtimeWindow, MAX_DELAY_MS};
+#[cfg(feature = "voice-call")]
+use crate::airtime::{HourlyAirtime, HourlyLimit};
 #[cfg(feature = "repeater")]
 use crate::types::OutQos;
 use crate::types::{TxPacing, TxPriority};
@@ -39,6 +41,12 @@ const fn is_priority_band(band: TxBand) -> bool {
 pub struct DutyCycleBudget {
     max_airtime_us: u64,
     window: AirtimeWindow,
+    /// Airtime of mesh and voice over the last hour
+    #[cfg(feature = "voice-call")]
+    hour: HourlyAirtime,
+    /// Hourly limit for the most recent call's band, or `None` before the first call
+    #[cfg(feature = "voice-call")]
+    hourly_limit: Option<HourlyLimit>,
 }
 
 impl DutyCycleBudget {
@@ -48,7 +56,53 @@ impl DutyCycleBudget {
         DutyCycleBudget {
             max_airtime_us: u64::from(max_airtime_per_minute_ms) * 1000,
             window: AirtimeWindow::default(),
+            #[cfg(feature = "voice-call")]
+            hour: HourlyAirtime::default(),
+            #[cfg(feature = "voice-call")]
+            hourly_limit: None,
         }
+    }
+
+    /// Set the band's hourly limit at the start of a call.
+    /// The limit also bounds mesh traffic while the last hour contains voice airtime.
+    #[cfg(feature = "voice-call")]
+    pub fn set_hourly_limit(&mut self, limit: HourlyLimit) {
+        self.hourly_limit = Some(limit);
+    }
+
+    /// Airtime (ms) available to voice at `now_ms`, or `None` before [`set_hourly_limit`](Self::set_hourly_limit)
+    #[cfg(feature = "voice-call")]
+    pub fn voice_left_ms(&mut self, now_ms: u64) -> Option<u32> {
+        let limit = self.hourly_limit?;
+        Some(self.hour.voice_left_ms(limit, now_ms))
+    }
+
+    /// Airtime (ms) left of the hourly limit at `now_ms`, `None` before [`set_hourly_limit`](Self::set_hourly_limit).
+    /// Includes `mesh_reserve_ms`, which non-audio voice packets may use.
+    #[cfg(feature = "voice-call")]
+    pub fn hour_left_ms(&mut self, now_ms: u64) -> Option<u32> {
+        let limit = self.hourly_limit?;
+        Some(self.hour.left_ms(limit.total_ms, now_ms))
+    }
+
+    /// Record a voice transmit of `airtime_us` at `now_ms` without counting it toward the per-minute mesh limit
+    #[cfg(feature = "voice-call")]
+    pub fn record_voice(&mut self, airtime_us: u32, now_ms: u64) {
+        self.hour.record_voice(airtime_us, now_ms);
+    }
+
+    /// Earliest instant at or after `now_ms` when the hourly limit admits a mesh transmit of `airtime_us`
+    #[cfg(feature = "voice-call")]
+    fn hour_available_ms(&mut self, airtime_us: u32, now_ms: u64) -> u64 {
+        match self.hourly_limit {
+            Some(limit) => self.hour.mesh_available_at(airtime_us, limit.total_ms, now_ms),
+            None => now_ms,
+        }
+    }
+
+    #[cfg(not(feature = "voice-call"))]
+    fn hour_available_ms(&mut self, _airtime_us: u32, now_ms: u64) -> u64 {
+        now_ms
     }
 
     /// Airtime (µs) used within the window as of `now_ms`
@@ -59,6 +113,7 @@ impl DutyCycleBudget {
     /// Whether transmitting `airtime_us` now fits the budget
     pub fn can_send(&mut self, airtime_us: u32, now_ms: u64) -> bool {
         self.used_us(now_ms) + u64::from(airtime_us) <= self.max_airtime_us
+            && self.hour_available_ms(airtime_us, now_ms) <= now_ms
     }
 
     /// Whether transmitting `airtime_us` for `band` fits the budget at `now_ms`.
@@ -66,6 +121,9 @@ impl DutyCycleBudget {
     /// for `Local`/`Direct`, and `Local`/`Direct` allow one oversized frame when the window is empty.
     #[cfg(feature = "repeater")]
     pub fn can_send_band(&mut self, band: TxBand, airtime_us: u32, now_ms: u64, pacing_active: bool) -> bool {
+        if self.hour_available_ms(airtime_us, now_ms) > now_ms {
+            return false;
+        }
         let used = self.used_us(now_ms);
         let air = u64::from(airtime_us);
         if !pacing_active {
@@ -92,10 +150,9 @@ impl DutyCycleBudget {
             return Some(now_ms);
         }
         let air = u64::from(airtime_us);
-        if !pacing_active {
-            return self.window.next_available_ms(airtime_us, self.max_airtime_us, now_ms);
-        }
-        if is_priority_band(band) {
+        let in_minute = if !pacing_active {
+            self.window.next_available_ms(airtime_us, self.max_airtime_us, now_ms)
+        } else if is_priority_band(band) {
             if air > self.max_airtime_us {
                 Some(self.window.next_empty_ms(now_ms))
             } else {
@@ -104,12 +161,15 @@ impl DutyCycleBudget {
         } else {
             let flood_cap = (self.max_airtime_us * FLOOD_BUDGET_PERMILLE) / 1_000;
             self.window.next_available_ms(airtime_us, flood_cap, now_ms)
-        }
+        };
+        in_minute.map(|at| at.max(self.hour_available_ms(airtime_us, now_ms)))
     }
 
     /// Record a transmit of `airtime_us` at `now_ms`
     pub fn record(&mut self, airtime_us: u32, now_ms: u64) {
         self.window.record(airtime_us, now_ms);
+        #[cfg(feature = "voice-call")]
+        self.hour.record_mesh(airtime_us, now_ms);
     }
 }
 

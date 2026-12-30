@@ -226,6 +226,15 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
 fn bandwidth(bw: Bandwidth) -> Result<lora::LoraBw, RadioError> {
     use lora::LoraBw::*;
     Ok(match bw {
+        // RFU in DS table 9-3, with the bandwidths of the SX126x encoding
+        #[cfg(feature = "undocumented-bandwidth")]
+        Bandwidth::_7KHz => Bw7,
+        #[cfg(feature = "undocumented-bandwidth")]
+        Bandwidth::_10KHz => Bw10,
+        #[cfg(feature = "undocumented-bandwidth")]
+        Bandwidth::_15KHz => Bw15,
+        #[cfg(feature = "undocumented-bandwidth")]
+        Bandwidth::_20KHz => Bw20,
         Bandwidth::_31KHz => Bw31,
         Bandwidth::_41KHz => Bw41,
         Bandwidth::_62KHz => Bw62,

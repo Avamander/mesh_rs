@@ -2,6 +2,8 @@ pub mod ack;
 mod admin;
 pub mod advert;
 pub mod anon;
+#[cfg(feature = "voice-call")]
+pub mod call;
 pub mod cli;
 #[cfg(feature = "client-repeat")]
 pub mod client_repeat;

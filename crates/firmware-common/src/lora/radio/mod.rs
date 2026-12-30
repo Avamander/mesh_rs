@@ -79,10 +79,10 @@ const SNIFF_RETRY_MS: u64 = 1_000;
 /// cycle.
 const SNIFF_GUARD_MS: u64 = 60_000;
 /// Wait for the chip's IRQ past a frame's time on air before a transmission is aborted
-const TX_SLACK: Duration = Duration::from_secs(1);
+pub(crate) const TX_SLACK: Duration = Duration::from_secs(1);
 /// Symbols the key-up consult correlates over: Semtech's whole clear check is one 4-symbol CAD, and every symbol here
 /// is one the receiver is deaf for.
-const CONSULT_CAD_SYMBOLS: u8 = 4;
+pub(crate) const CONSULT_CAD_SYMBOLS: u8 = 4;
 /// Symbols the idle ambient probe correlates over, where a slower result is fine and fewer false busy results keep the
 /// calibration accurate on the slow narrow presets.
 const PROBE_CAD_SYMBOLS: u8 = 8;
@@ -661,6 +661,21 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             }
         }
 
+        #[cfg(feature = "voice-call")]
+        if primary
+            && hooks
+                .voice(
+                    &mut state.lora,
+                    &mut freq_error,
+                    &mut state.budget,
+                    state.tx_path,
+                    cfg.tx_power_dbm,
+                )
+                .await
+        {
+            continue;
+        }
+
         // A hook that took the chip left it off the mesh's channel, so this pass serves no traffic
         if primary && RS::AVAILABLE && hooks.sweep(&mut state.lora, &mut rssi, &mut freq_error).await {
             continue;
@@ -1183,6 +1198,9 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                     // starts the next probe.
                     // This is the whole saving on a chip without hardware duty cycling.
                     let sleepable = awake.sleepable();
+                    let changed = crate::power::wait_power_change(transport);
+                    #[cfg(feature = "voice-call")]
+                    let changed = select(changed, voice_ready(&hooks, primary));
                     let woke = select4(
                         Timer::at(probe_started + cycle),
                         egress.ready_to_receive(),
@@ -1192,7 +1210,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                                 None => core::future::pending().await,
                             }
                         },
-                        crate::power::wait_power_change(transport),
+                        changed,
                     )
                     .await;
                     drop(sleepable);
@@ -1260,6 +1278,9 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 // may stop until it does.
                 // That line is enabled as a wake source where the board's idle needs one.
                 let sleepable = awake.sleepable();
+                let changed = crate::power::wait_power_change(transport);
+                #[cfg(feature = "voice-call")]
+                let changed = select(changed, voice_ready(&hooks, primary));
                 let woke = select4(
                     state.lora.wait_for_irq(),
                     egress.ready_to_receive(),
@@ -2054,39 +2075,64 @@ fn note_cad_tune<H: RadioHooks>(primary: bool, tune: Option<CadTune>, ambient: &
     }
 }
 
-/// One channel activity detection of `symbols` symbols at the chip's per-SF and bandwidth base plus `det_peak_steps`,
-/// the parameter ambient calibration adjusts.
-/// The result IRQ is awaited only for the modulation's CAD bound.
-/// A detector that never raises it is put back in standby and reports no result, since lora-phy forbids dropping the
-/// read itself.
+/// One [`channel_active`] detection on the mesh channel, with the detPeak offset of the ambient calibration
 async fn cad_probe<RK: RadioKind, DLY: DelayNs>(
     state: &mut RadioSched<RK, DLY>,
     det_peak_steps: u8,
     symbols: u8,
 ) -> Result<bool, RadioError> {
-    state
-        .lora
-        .prepare_for_cad_with_offset(&state.modulation, det_peak_steps, symbols)
+    channel_active(
+        &mut state.lora,
+        &state.modulation,
+        state.preset,
+        det_peak_steps,
+        symbols,
+    )
+    .await
+}
+
+/// Wait for a request to the voice hook, which only the radio of record serves
+#[cfg(feature = "voice-call")]
+async fn voice_ready<H: RadioHooks>(hooks: &H, primary: bool) {
+    if primary {
+        hooks.voice_ready().await;
+    } else {
+        core::future::pending().await
+    }
+}
+
+/// One channel activity detection of `symbols` symbols at the chip's per-SF and bandwidth base plus `det_peak_steps`.
+/// The result IRQ is awaited only for the CAD bound of `preset`, the configuration that `modulation` was built from.
+/// A detector that never raises it is put back in standby and does not report a result, since lora-phy forbids
+/// dropping the read itself.
+pub(crate) async fn channel_active<RK: RadioKind, DLY: DelayNs>(
+    lora: &mut LoRa<RK, DLY>,
+    modulation: &ModulationParams,
+    preset: RadioConfig,
+    det_peak_steps: u8,
+    symbols: u8,
+) -> Result<bool, RadioError> {
+    lora.prepare_for_cad_with_offset(modulation, det_peak_steps, symbols)
         .await?;
-    state.lora.start_cad(&state.modulation).await?;
-    let bound = Duration::from_millis(state.preset.cad_wait_ms(symbols));
-    irq_or_abort(state, Instant::now() + bound, RadioError::CadTimeout).await?;
-    state.lora.finish_cad().await
+    lora.start_cad(modulation).await?;
+    let bound = Duration::from_millis(preset.cad_wait_ms(symbols));
+    irq_or_abort(lora, Instant::now() + bound, RadioError::CadTimeout).await?;
+    lora.finish_cad().await
 }
 
 /// Wait for the chip's IRQ until `deadline`.
 /// Without it the chip returns to standby and the wait fails with `expired`.
 /// Only this wait is cancelled at the deadline, because lora-phy's IRQ processing must run to completion.
 async fn irq_or_abort<RK: RadioKind, DLY: DelayNs>(
-    state: &mut RadioSched<RK, DLY>,
+    lora: &mut LoRa<RK, DLY>,
     deadline: Instant,
     expired: RadioError,
 ) -> Result<(), RadioError> {
-    let irq = with_deadline(deadline, state.lora.wait_for_irq())
+    let irq = with_deadline(deadline, lora.wait_for_irq())
         .await
         .unwrap_or(Err(expired));
     if irq.is_err() {
-        let _ = state.lora.abort().await;
+        let _ = lora.abort().await;
     }
     irq
 }
@@ -2308,15 +2354,13 @@ async fn rx_window<RK: RadioKind, DLY: DelayNs>(
 /// Transmit the prepared frame, whose time on air is `airtime_us`.
 /// Without the chip's IRQ within [`TX_SLACK`] after that time, return the chip to standby and fail with
 /// [`RadioError::TransmitTimeout`].
-async fn transmit<RK: RadioKind, DLY: DelayNs>(
-    state: &mut RadioSched<RK, DLY>,
-    airtime_us: u32,
-) -> Result<(), RadioError> {
+async fn transmit<RK: RadioKind, DLY: DelayNs>(lora: &mut LoRa<RK, DLY>, airtime_us: u32) -> Result<(), RadioError> {
+    let _in_progress = TxInProgress::start();
     let deadline = Instant::now() + Duration::from_micros(u64::from(airtime_us)) + TX_SLACK;
-    state.lora.start_tx().await?;
+    lora.start_tx().await?;
     loop {
-        irq_or_abort(state, deadline, RadioError::TransmitTimeout).await?;
-        if state.lora.finish_tx().await? {
+        irq_or_abort(lora, deadline, RadioError::TransmitTimeout).await?;
+        if lora.finish_tx().await? {
             return Ok(());
         }
     }
@@ -2342,10 +2386,7 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
             frame,
         )
         .await?;
-    {
-        let _in_progress = TxInProgress::start();
-        transmit(state, airtime_us).await?;
-    }
+    transmit(&mut state.lora, airtime_us).await?;
     // Account airtime at completion, and report it so the engine anchors this frame's retransmit deadline here rather
     // than at build time.
     // A full channel drops it and the engine's fallback covers the missed arm.

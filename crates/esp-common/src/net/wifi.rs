@@ -188,6 +188,9 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
     crate::cell_capture::wifi_present();
     loop {
         netcfg::set_link(Link::none());
+        while power::wifi_attempts_paused() {
+            power::wait_network_change().await;
+        }
         // Every controller below is created after this point, so a cell capture lease parks the link here
         #[cfg(feature = "cell-time")]
         crate::cell_capture::wifi_park().await;
@@ -195,11 +198,11 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
         // Surveys run on a fresh, unassociated controller and also feed beacon time.
         // If a survey ran during a beacon time turn without setting the clock, end the turn here.
         if H::SURVEY && wifisurvey::requested() {
-            // A cell capture lease ends the survey, which resumes after the lease while it is still requested
+            // A cell capture lease or a pause ends the survey, which resumes afterwards while it is still requested
             #[cfg(feature = "cell-time")]
-            select(H::serve_survey(&mut wifi), crate::cell_capture::wifi_wanted()).await;
+            select3(H::serve_survey(&mut wifi), attempts_paused(), crate::cell_capture::wifi_wanted()).await;
             #[cfg(not(feature = "cell-time"))]
-            H::serve_survey(&mut wifi).await;
+            select(H::serve_survey(&mut wifi), attempts_paused()).await;
             if sweep_turn {
                 ambient::end_turn(Method::Wifi, false);
             }
@@ -237,7 +240,7 @@ pub async fn maintain_link<H: LinkHooks>(mut wifi: WIFI<'static>, stack: Stack<'
                     esp_radio::last_calibration_result(),
                 );
                 let changed = Signal::new();
-                // Drop the association attempt for a survey, a beacon time turn, or power saving.
+                // Drop the association attempt for a survey, a beacon time turn, power saving, or a pause.
                 // The outer loop then waits or serves the survey or sweep on a new controller.
                 let link = async {
                     #[cfg(feature = "cell-time")]
@@ -288,12 +291,25 @@ async fn serve_time(_wifi: &mut WIFI<'static>) {
 
 /// Raise `changed` after each [`power::wait_network_change`] wake, so [`associate_on`] re-reads
 /// [`power::wifi_power_save`].
-/// With `release` set, return once [`power::wifi_link_held`] clears, so the link task drops the controller.
+/// With `release` set, return once [`power::wifi_link_held`] clears or a pause begins without an association, so the
+/// link task drops the controller.
 /// This is the only [`power::wait_network_change`] waiter while an association runs.
 async fn power_changes(changed: &Signal<CriticalSectionRawMutex, ()>, release: bool) {
-    while !release || power::wifi_link_held() {
+    while !release || (power::wifi_link_held() && (associated() || !power::wifi_attempts_paused())) {
         power::wait_network_change().await;
         changed.signal(());
+    }
+}
+
+/// Whether the published link status is that of an established association
+fn associated() -> bool {
+    matches!(netcfg::link().state, LinkState::Joined | LinkState::Up)
+}
+
+/// Wait until [`power::wifi_attempts_paused`] is set
+async fn attempts_paused() {
+    while !power::wifi_attempts_paused() {
+        power::wait_network_change().await;
     }
 }
 
@@ -354,7 +370,8 @@ pub fn window_profile() -> ControllerConfig {
 /// Maintain an association until Wi-Fi is disabled or no networks remain.
 ///
 /// Associations are retried after disconnects caused by access-point or radio conditions.
-/// Returns when Wi-Fi is disabled or no saved networks remain, allowing the caller to drop the controller.
+/// Returns when Wi-Fi is disabled, no saved networks remain, or connection attempts are paused without an association,
+/// allowing the caller to drop the controller.
 ///
 /// A scan selects the strongest available saved network, allowing automatic roaming between
 /// locations.
@@ -388,8 +405,14 @@ async fn associate_on(
             netcfg::set_link(Link::none());
             return;
         }
+        // A pause keeps an established association and defers scans and changes of network until it ends
+        let paused = power::wifi_attempts_paused();
+        if paused && !controller.is_connected() {
+            netcfg::set_link(Link::none());
+            return;
+        }
         // A changed list may name a different SSID, so earlier failures are cleared
-        if netcfg::generation() != joined_at {
+        if !paused && netcfg::generation() != joined_at {
             joined_at = netcfg::generation();
             failed.clear();
             repick = true;
@@ -397,7 +420,7 @@ async fn associate_on(
         // A reselection request rescans and retries.
         // A pinned network the user chose is preferred for the next attempt, and any clears earlier failures so every
         // saved network is retried.
-        match wifiscan::take_reselect() {
+        match (!paused).then(wifiscan::take_reselect).flatten() {
             Some(Reselect::Pinned(pick)) => {
                 preferred = Some(pick);
                 repick = true;
@@ -410,16 +433,16 @@ async fn associate_on(
         }
         // Run interactive scans only between connection attempts.
         // A pending repick performs its own longer scan and satisfies the same request.
-        if wifiscan::take_request() && !repick {
+        if !paused && wifiscan::take_request() && !repick {
             scan(controller).await;
         }
-        if repick {
+        if repick && !paused {
             repick = false;
+            // Clear the status of the previous association first, so a pause ends the attempt
+            searching(None);
             if pointed_at.take().is_some() {
                 let _ = controller.disconnect_async().await;
             }
-            // Clear status from the previous association before scanning
-            searching(None);
             // Scan before selecting among saved networks
             scan_to_join(controller).await;
             let Some((network, bssid, rssi)) = choose(preferred.take().as_ref(), &failed) else {
@@ -452,6 +475,10 @@ async fn associate_on(
             // Refresh status periodically, or immediately on a configuration request, a network change, or a lease or
             // link change.
             let _ = select4(Timer::after(POLL), disturbed(), changed.wait(), lease_or_link_moved(stack)).await;
+            continue;
+        }
+        // The association ended during a pause
+        if power::wifi_attempts_paused() {
             continue;
         }
         searching(pointed_at.as_ref().map(|net| &net.ssid));

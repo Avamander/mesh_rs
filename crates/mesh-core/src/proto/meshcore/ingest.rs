@@ -573,6 +573,16 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             DmOpen::NotForUs => return false,
         };
+        // A call signalling message from a contact is delivered without an ACK or a PATH return
+        #[cfg(feature = "voice-call")]
+        if raw.get(4).is_some_and(|&control| control >> 2 == txt::TXT_TYPE_CALL) {
+            if st.contact(&from).is_some()
+                && let Ok((timestamp, msg)) = call::parse(&raw)
+            {
+                out.push(Action::Deliver(Event::Call { from, timestamp, msg }));
+            }
+            return true;
+        }
         // A DM that decrypts is addressed to the local node, and one whose text is not UTF-8 is dropped unACKed
         let Ok(msg) = txt::parse(&raw) else {
             return true;

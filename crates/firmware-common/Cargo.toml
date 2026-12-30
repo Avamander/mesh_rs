@@ -19,6 +19,10 @@ freq-sweep = []
 cell-time = ["dep:libm"]
 # AIS frame decoding for base station UTC time and position reports
 ais = []
+# Voice calls on a separate LoRa channel, with the hourly airtime limit of the band
+voice-call = ["mesh-core/voice-call"]
+# Selectable voice settings, including the reserved LR2021 bandwidths below 31.25 kHz
+voice-trial = ["voice-call", "mesh-core/voice-trial", "lr20xx?/undocumented-bandwidth"]
 # LoRaWAN Class B beacon frame decoding for GPS time
 beacon = []
 status-pages = ["dep:embedded-graphics"]

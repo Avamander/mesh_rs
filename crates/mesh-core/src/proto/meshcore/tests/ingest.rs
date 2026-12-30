@@ -447,6 +447,67 @@ fn reply_resolves_request_by_tag() {
     }
 }
 
+// Call messages sent within one second arrive once each with increasing timestamps, and the receiver sends no answer.
+// A message of a node that has an ACL entry and is no contact is dropped.
+#[cfg(feature = "voice-call")]
+#[test]
+fn call_messages_get_no_answer() {
+    use crate::proto::meshcore::PERM_ACL_ADMIN;
+    use crate::proto::meshcore::call::{CallMessage, DeclineReason, SessionId};
+
+    let (mut a, mut a_st, mut b, mut b_st, alice, bob) = pair();
+    learn_each_other(&mut b, &mut b_st, &mut a, &mut a_st);
+    a.set_unix_time(1_800_000_000);
+    let session = SessionId(0x1234_5678);
+    let invite = CallMessage::Invite {
+        version: 1,
+        session,
+        preset: 1,
+    };
+    let accept = CallMessage::Accept {
+        session,
+        nonce: 0x9ABC_DEF0,
+    };
+    let decline = CallMessage::Decline {
+        session,
+        reason: DeclineReason::Busy,
+    };
+    let mut last = 0;
+    let mut frame = Vec::new();
+    for msg in [invite, invite, accept, decline, CallMessage::Cancel { session }] {
+        let command = Command::SendCall {
+            to: bob.public_key(),
+            msg,
+            token: None,
+        };
+        let mut sent = Vec::new();
+        a.build(command, &mut a_st, 30, &mut sent).unwrap();
+        frame = reply_bytes(&sent);
+        let mut out = Vec::new();
+        b.ingest_first(Frame::parse(&frame).unwrap(), None, &mut b_st, 40, &mut out);
+        let [
+            Action::Deliver(Event::Call {
+                from,
+                timestamp,
+                msg: received,
+            }),
+        ] = out.as_slice()
+        else {
+            panic!("expected one call event for {msg:?} from {} actions", out.len());
+        };
+        assert_eq!((*from, *received), (alice.public_key(), msg));
+        assert!(*timestamp > last, "{msg:?}");
+        last = *timestamp;
+    }
+
+    let (mut b, mut b_st) = MeshCoreProto::new(bob, Config::default());
+    b.set_cold_contacts(false);
+    b_st.set_acl(alice.public_key(), PERM_ACL_ADMIN);
+    let mut out = Vec::new();
+    b.ingest_first(Frame::parse(&frame).unwrap(), None, &mut b_st, 50, &mut out);
+    assert!(out.is_empty());
+}
+
 // Every peer-addressed command has the same NoContact guard, so to a stranger it delivers
 // SendFailed echoing the token and puts nothing on the wire.
 #[test]
