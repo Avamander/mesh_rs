@@ -248,7 +248,7 @@ where
     );
     // `false` picks the private-network syncword
     let lora = LoRa::new(sx, false, Delay).await?;
-    build_sched(
+    let mut sched = build_sched(
         lora,
         preset,
         TxPath {
@@ -261,5 +261,7 @@ where
         jitter_seed,
         heap_stats,
     )
-    .await
+    .await?;
+    sched.check_chip().await;
+    Ok(sched)
 }

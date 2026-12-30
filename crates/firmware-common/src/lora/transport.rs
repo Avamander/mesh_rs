@@ -66,6 +66,8 @@ struct TransportState {
     #[cfg(feature = "repeater")]
     pacing_oversized_drops: AtomicU32,
     /// Whether this radio's task reached the live loop this boot
+    serving: AtomicBool,
+    /// Whether the live loop runs and the chip passed its check
     ready: AtomicBool,
     /// Raised once the loop has served the cold sleep request and stopped, with whether the chip is asleep
     asleep: Signal<CriticalSectionRawMutex, bool>,
@@ -104,6 +106,7 @@ impl TransportState {
             pacing_budget_deferred: AtomicU32::new(0),
             #[cfg(feature = "repeater")]
             pacing_oversized_drops: AtomicU32::new(0),
+            serving: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             asleep: Signal::new(),
             retune: Signal::new(),
@@ -561,26 +564,31 @@ pub(crate) fn note_lbt_recovery(transport: usize) {
 }
 
 /// One transport's task reached its live radio loop
+pub(crate) fn mark_serving(transport: usize) {
+    radio(transport).serving.store(true, Ordering::Relaxed);
+}
+
+/// One transport's chip passed its check in the live radio loop
 pub(crate) fn mark_ready(transport: usize) {
     radio(transport).ready.store(true, Ordering::Relaxed);
 }
 
-/// Whether the board radio task reached the live radio loop this boot
+/// Whether the board radio task reached the live radio loop this boot and the chip passed its check
 #[must_use]
 pub fn radio_ready() -> bool {
     radio_ready_on(PRIMARY)
 }
 
-/// Whether one transport's task reached its live radio loop this boot
+/// Whether one transport's task reached its live radio loop this boot and the chip passed its check
 #[must_use]
 pub fn radio_ready_on(transport: usize) -> bool {
     radio(transport).ready.load(Ordering::Relaxed)
 }
 
-/// Whether the radio loop reached the live loop and can still be put to sleep
+/// Whether the radio task reached the live loop and can put the chip to sleep, even after a failed chip check
 #[must_use]
 pub fn radio_serving() -> bool {
-    radio_ready_on(PRIMARY)
+    radio(PRIMARY).serving.load(Ordering::Relaxed)
 }
 
 /// One transport stopped serving after a cold sleep request, with `asleep` false if the sleep command failed

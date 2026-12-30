@@ -8,7 +8,9 @@ use embassy_time::{Duration, Instant, Timer, with_deadline, with_timeout};
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::delay::DelayNs;
 use lora_phy::LoRa;
-use lora_phy::mod_params::{DutyCycleParams, ModulationParams, PacketParams, PacketStatus, RadioError, RxMode};
+use lora_phy::mod_params::{
+    ChipFault, DutyCycleParams, ModulationParams, PacketParams, PacketStatus, RadioError, RxMode,
+};
 use lora_phy::mod_traits::{IrqState, RadioKind};
 #[cfg(feature = "repeater")]
 use mesh_core::airtime::ChUtilWindow;
@@ -41,8 +43,8 @@ use crate::power::PowerMode;
 use crate::radiodiag::{DiagCadence, radio_interest};
 use crate::radiodiag::{NoDiag, RadioDiagSource};
 use crate::transport::{
-    TxInProgress, mark_ready, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy, note_lbt_enabled,
-    note_lbt_forced, note_lbt_recovery, note_noise_floor, note_rx, note_rx_error, note_rx_signal,
+    TxInProgress, mark_ready, mark_serving, note_cad_state, note_crc_drop, note_err_event, note_lbt_busy,
+    note_lbt_enabled, note_lbt_forced, note_lbt_recovery, note_noise_floor, note_rx, note_rx_error, note_rx_signal,
     note_sniff_guard_rearm, note_sniff_reinit, note_tx, note_tx_queued_on, note_tx_settled, signal_asleep,
     signal_retune,
 };
@@ -131,6 +133,8 @@ pub struct RadioSched<RK: RadioKind, DLY: DelayNs> {
     rx_packet: PacketParams,
     tx_packet: PacketParams,
     preset: RadioConfig,
+    /// Fault from the last chip check, with which the radio is not reported ready
+    chip_fault: Option<ChipFault>,
     /// Radiated-to-chip power map for the transmit path this radio feeds
     tx_path: TxPath,
     /// Duty-cycle sniff schedule for SleepListen.
@@ -200,6 +204,12 @@ pub struct TxPath {
 }
 
 impl<RK: RadioKind, DLY: DelayNs> RadioSched<RK, DLY> {
+    /// Read back the chip's mode, error flags and settings, and store a fault for the radio loop to report.
+    /// SPI writes are not acknowledged, so an unresponsive chip passes bring-up.
+    pub(crate) async fn check_chip(&mut self) {
+        self.chip_fault = self.lora.check().await.err();
+    }
+
     /// Keep normal RX windows in every power mode, including after a preset change.
     /// Used when a board's oscillator wake allowance has yet to be measured.
     pub fn disable_duty_cycle_rx(&mut self) {
@@ -263,6 +273,7 @@ where
         rx_packet,
         tx_packet,
         preset,
+        chip_fault: None,
         tx_path,
         sniff: preset.sniff_plan(sniff_wake_us),
         sniff_wake_us: Some(sniff_wake_us),
@@ -473,18 +484,23 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
 {
     // Only the node's radio of record feeds the single-radio gauges the UI and the app read
     let primary = transport == PRIMARY;
-    mark_ready(transport);
-    defmt::info!(
-        "t{} lora radio ready: {} Hz, sf {} bw {} Hz cr 4/{} preamble {}, {} dBm, syncword {=u8:#04x}",
-        transport,
-        cfg.freq_hz,
-        state.preset.sf,
-        state.preset.bw_hz,
-        state.preset.cr_denom,
-        state.preset.preamble,
-        cfg.tx_power_dbm,
-        PRIVATE_SYNC_WORD,
-    );
+    mark_serving(transport);
+    if let Some(fault) = state.chip_fault {
+        defmt::error!("t{} lora radio check failed: {}", transport, fault);
+    } else {
+        mark_ready(transport);
+        defmt::info!(
+            "t{} lora radio ready: {} Hz, sf {} bw {} Hz cr 4/{} preamble {}, {} dBm, syncword {=u8:#04x}",
+            transport,
+            cfg.freq_hz,
+            state.preset.sf,
+            state.preset.bw_hz,
+            state.preset.cr_denom,
+            state.preset.preamble,
+            cfg.tx_power_dbm,
+            PRIVATE_SYNC_WORD,
+        );
+    }
     if primary {
         publish_modulation(&cfg, state.preset);
     }
@@ -1178,7 +1194,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                                 break;
                             }
                             RxOutcome::Stalled { .. } => {
-                                defmt::warn!("lora sniff rx window stalled, re-arming");
+                                report_stall(&mut state.lora).await;
                                 #[cfg(feature = "firmware-debug")]
                                 {
                                     state.stats.rx_err += 1;
@@ -1666,7 +1682,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 {
                     state.preamble_started_ms = 0;
                 }
-                defmt::warn!("lora rx window stalled, re-arming");
+                report_stall(&mut state.lora).await;
                 #[cfg(feature = "firmware-debug")]
                 {
                     state.stats.rx_err += 1;
@@ -1682,6 +1698,14 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 );
             }
         }
+    }
+}
+
+/// Log a receive window without an IRQ, including any fault reported by `lora.check`
+async fn report_stall<RK: RadioKind, DLY: DelayNs>(lora: &mut LoRa<RK, DLY>) {
+    match lora.check().await {
+        Ok(()) => defmt::warn!("lora rx window stalled, re-arming"),
+        Err(fault) => defmt::error!("lora rx window stalled, radio check failed: {}", fault),
     }
 }
 
