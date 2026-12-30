@@ -43,7 +43,6 @@ pub const BOARD: nrf52_common::boot::Board = nrf52_common::boot::Board {
     dfu_button: None,
     lf_crystal: true,
     dcdc: true,
-    constant_latency: false,
     requires_softdevice: false,
     regout0: None,
 };

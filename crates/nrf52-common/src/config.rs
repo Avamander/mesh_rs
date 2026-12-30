@@ -58,42 +58,6 @@ pub(crate) fn enable_dcdc_via_softdevice() -> u32 {
     }
 }
 
-/// Constant-latency power mode.
-/// The high-speed SPIM3 clocks unreliably (silently drives nothing) under the default low-power mode,
-/// which gates its clocks while the CPU idles during a DMA await.
-pub(crate) fn enable_constant_latency() {
-    embassy_nrf::pac::POWER.tasks_constlat().write_value(1);
-}
-
-/// Return to the default low-power mode, ending an [`enable_constant_latency`] window.
-/// Valid only while the app owns `POWER`, since under an enabled SoftDevice the pair goes through the SoftDevice
-/// instead.
-pub(crate) fn exit_constant_latency() {
-    embassy_nrf::pac::POWER.tasks_lowpwr().write_value(1);
-}
-
-/// Set constant-latency mode on or off through the current owner of `POWER`.
-/// While the app owns `POWER` this writes the task directly.
-/// Once the SoftDevice is enabled this uses its power-mode SVC, since the task is then a restricted access
-/// that faults.
-/// This scopes the mode to a window instead of holding it for the whole run.
-pub fn set_constant_latency(on: bool) {
-    #[cfg(feature = "softdevice")]
-    if crate::usb::stack_owns_power() {
-        if on {
-            crate::softdevice::constant_latency();
-        } else {
-            crate::softdevice::low_power();
-        }
-        return;
-    }
-    if on {
-        enable_constant_latency();
-    } else {
-        exit_constant_latency();
-    }
-}
-
 /// Start the external 32 MHz crystal (USBD needs it) with a bounded wait.
 /// Returns false if it did not start, so boot continues instead of hanging in the HAL's unbounded `HFCLKSTARTED`
 /// loop.

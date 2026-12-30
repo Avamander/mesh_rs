@@ -46,7 +46,6 @@ pub const BOARD: nrf52_common::boot::Board = nrf52_common::boot::Board {
     }),
     lf_crystal: true,
     dcdc: true,
-    constant_latency: false,
     // Headless and never built with the SoftDevice, so nothing here requires it
     requires_softdevice: false,
     regout0: None,

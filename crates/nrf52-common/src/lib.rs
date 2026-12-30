@@ -41,6 +41,8 @@ pub mod repeater;
 pub mod reset;
 pub mod retained;
 pub mod softdevice;
+/// Shared SPIM bus setup for nRF52 boards
+pub mod spim;
 /// Storage task over an external QSPI NOR flash chip
 #[cfg(feature = "qspi-store")]
 pub mod storage;

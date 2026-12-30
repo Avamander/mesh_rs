@@ -6,11 +6,9 @@
 //! [`Pins`].
 
 use embassy_nrf::gpio::{Input, Output};
-use embassy_nrf::spim::Spim;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embassy_time::{Delay, Duration, Timer};
-use embedded_hal_bus::spi::ExclusiveDevice;
+use embassy_time::{Duration, Timer};
 use firmware_common::BoardConfig;
 use firmware_common::freqcal::Sx126xFei;
 use firmware_common::noise::Sx126xRssi;
@@ -22,7 +20,7 @@ pub use lora_phy::sx126x::TcxoCtrlVoltage;
 use mesh_core::RadioConfig;
 use static_cell::StaticCell;
 
-pub type SpiDev = ExclusiveDevice<Spim<'static>, Output<'static>, Delay>;
+pub type SpiDev = crate::spim::Device<'static>;
 /// Radio SPI handle allowing diagnostic readers (freq-error, RSSI, diagnostics) to share the chip
 pub type RadioSpi = SharedSpiDev<SpiDev>;
 /// Scheduler state.

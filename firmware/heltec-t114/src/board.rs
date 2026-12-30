@@ -6,10 +6,8 @@
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::interrupt::typelevel::{Binding, SAADC, SPI2};
 use embassy_nrf::saadc::{self, Saadc};
-use embassy_nrf::spim::{self, Spim};
+use embassy_nrf::spim;
 use embassy_nrf::{Peri, pac, peripherals};
-use embassy_time::Delay;
-use embedded_hal_bus::spi::ExclusiveDevice;
 use nrf52_common::battery::{Battery, Gate};
 use nrf52_common::gpio_early::{ActiveLevel, EarlyPin, Pressed};
 use nrf52_common::sx1262::{Pins, SpiDev};
@@ -46,10 +44,15 @@ pub struct Radio {
 impl Radio {
     /// The SPI device at 8 MHz, the ceiling of SPIM2, and the control lines
     pub fn sx1262(self, irqs: impl Binding<SPI2, spim::InterruptHandler<peripherals::SPI2>> + 'static) -> (SpiDev, Pins) {
-        let mut config = spim::Config::default();
-        config.frequency = spim::Frequency::M8;
-        let spim = Spim::new(self.spim, irqs, self.sck, self.miso, self.mosi, config);
-        let nss = Output::new(self.nss, Level::High, OutputDrive::Standard);
+        let spi = nrf52_common::spim::device(
+            self.spim,
+            irqs,
+            self.sck,
+            self.miso,
+            self.mosi,
+            self.nss,
+            spim::Frequency::M8,
+        );
         let pins = Pins {
             reset: Output::new(self.reset, Level::High, OutputDrive::Standard),
             busy: Input::new(self.busy, Pull::None),
@@ -57,7 +60,7 @@ impl Radio {
             power: None,
             rxen: None,
         };
-        (ExclusiveDevice::new(spim, nss, Delay).expect("spi device"), pins)
+        (spi, pins)
     }
 }
 

@@ -18,7 +18,7 @@ softdevice = ["dep:nrf-softdevice"]
 boot-markers = []
 # The low-battery hold at boot with its `battery floor` setting, for a board that passes a `BootLock`
 battery-floor = ["firmware-common/battery-floor"]
-sx1262 = ["dep:lora-phy", "dep:embedded-hal-bus"]
+sx1262 = ["dep:lora-phy"]
 qspi-store = []
 # The external store on an 8 MB part, with quad access and the 8 MB layout
 store-qspi-8m = ["qspi-store", "firmware-common/store-qspi-8m"]
@@ -31,7 +31,7 @@ repeater = ["sx1262", "mesh-core/repeater", "firmware-common/repeater", "firmwar
 [dependencies]
 firmware-common = { path = "../firmware-common" }
 mesh-core = { path = "../mesh-core", default-features = false, features = ["meshcore"] }
-embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
+embedded-hal-bus = { version = "0.3", features = ["async"] }
 nrf-cc310 = { path = "../nrf-cc310", features = ["trng"] }
 
 cortex-m = "0.7.6"

@@ -46,8 +46,6 @@ embassy-nrf = { version = "0.11", features = [
 cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
 cortex-m-rt = "0.7"
 
-embedded-hal-bus = { version = "0.3", features = ["async"] }
-
 static_cell = "2"
 
 [build-dependencies]

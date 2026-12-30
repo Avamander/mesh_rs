@@ -32,9 +32,6 @@ pub struct Board {
     /// Whether REG1's DC/DC inductor is fitted.
     /// Enabling the converter without one leaves the regulator output unstable.
     pub dcdc: bool,
-    /// Constant-latency power mode, needed when SPIM3 runs while the CPU idles in a DMA wait.
-    /// Low-power mode gates the peripheral clocks and the transfer does not drive the bus.
-    pub constant_latency: bool,
     /// Whether a build that enables the SoftDevice cannot run without it.
     /// A board that uses it only for BLE continues and logs the absence on its console.
     /// A board whose store and console both depend on it reboots into the bootloader instead.
@@ -208,7 +205,7 @@ pub fn before_hal(board: &Board, stack: Stack) -> Config {
     hal_config(board, stack)
 }
 
-/// Start the 32 MHz crystal for USBD, configure constant-latency mode, and enable DC/DC after `embassy_nrf::init`.
+/// Start the 32 MHz crystal for USBD and enable DC/DC after `embassy_nrf::init`.
 /// Call after lowering driver interrupt priorities below SoftDevice tiers.
 ///
 /// Returns whether the crystal started so the board can log a failure once a console is available.
@@ -216,9 +213,6 @@ pub fn before_hal(board: &Board, stack: Stack) -> Config {
 #[must_use]
 pub fn after_hal(board: &Board, stack: Stack) -> bool {
     let hfxo = crate::config::start_hfxo_bounded();
-    if board.constant_latency {
-        crate::config::enable_constant_latency();
-    }
     // The app owns `POWER` until the SoftDevice is enabled, and a build on an installed SoftDevice sets DC/DC through
     // the SoftDevice API once that happens.
     // A build whose SoftDevice is missing writes the register itself.

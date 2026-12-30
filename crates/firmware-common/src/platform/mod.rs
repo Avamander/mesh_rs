@@ -12,6 +12,7 @@ pub mod panic_stash;
 pub mod power;
 pub mod power_off;
 pub mod random;
+pub mod spi_bus;
 pub mod usb_data;
 pub mod watchdog;
 

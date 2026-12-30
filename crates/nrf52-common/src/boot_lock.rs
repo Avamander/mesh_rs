@@ -131,7 +131,6 @@ async fn hold(
     }
     // Only USBD needs the 32 MHz crystal before the SoftDevice is enabled, and USBD is disabled without bus power
     pac::CLOCK.tasks_hfclkstop().write_value(1);
-    crate::config::exit_constant_latency();
     set_saadc_enabled(false);
     // `LATCH` records a press shorter than `HOLD_POLL`, and the GPIOTE handler would clear it
     crate::power_off::silence_gpiote();

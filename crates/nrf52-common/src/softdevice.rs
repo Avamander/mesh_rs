@@ -192,24 +192,6 @@ mod stack {
         }
     }
 
-    /// Enable constant-latency mode through the SoftDevice, which controls `POWER`
-    pub(crate) fn constant_latency() {
-        // SAFETY: an SVC into the enabled SoftDevice, taking no pointers
-        let ret = unsafe { raw::sd_power_mode_set(raw::NRF_POWER_MODES_NRF_POWER_MODE_CONSTLAT as u8) };
-        if ret != 0 {
-            defmt::warn!("SoftDevice: enabling constant-latency mode failed (error {})", ret);
-        }
-    }
-
-    /// Restore low-power mode after [`constant_latency`]
-    pub(crate) fn low_power() {
-        // SAFETY: an SVC into the enabled SoftDevice, taking no pointers
-        let ret = unsafe { raw::sd_power_mode_set(raw::NRF_POWER_MODES_NRF_POWER_MODE_LOWPWR as u8) };
-        if ret != 0 {
-            defmt::warn!("SoftDevice: enabling low-power mode failed (error {})", ret);
-        }
-    }
-
     /// Enable USB detection, removal, and power-ready events.
     /// The SoftDevice disables them by default, and enabling them lets [`crate::usb::on_soc_event`] handle cable
     /// changes after startup.

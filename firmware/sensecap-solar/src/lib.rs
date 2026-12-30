@@ -16,10 +16,8 @@ use embassy_executor::Spawner;
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::saadc::{self, Saadc};
-use embassy_nrf::spim::{self, Spim};
+use embassy_nrf::spim;
 use embassy_nrf::{Peri, bind_interrupts, pac, peripherals, usb};
-use embassy_time::Delay;
-use embedded_hal_bus::spi::ExclusiveDevice;
 use firmware_common::addon::AddonSet;
 use nrf52_common::battery::Battery;
 use nrf52_common::boot::DfuButton;
@@ -63,7 +61,6 @@ pub const BOARD: nrf52_common::boot::Board = nrf52_common::boot::Board {
     }),
     lf_crystal: true,
     dcdc: true,
-    constant_latency: false,
     // Headless and never built with the SoftDevice, so nothing here requires it
     requires_softdevice: false,
     regout0: None,
@@ -117,11 +114,7 @@ pub async fn run<X: Extension, A: AddonSet>(
     nrf52_common::clock::capture_reset_reason();
 
     // The Wio-SX1262 on the XIAO pads: SCK D8, MISO D9, MOSI D10, NSS D4
-    let mut spi_config = spim::Config::default();
-    spi_config.frequency = spim::Frequency::M8;
-    let spim = Spim::new(p.SPI3, Irqs, p.P1_13, p.P1_14, p.P1_15, spi_config);
-    let nss = Output::new(p.P0_04, Level::High, OutputDrive::Standard);
-    let mut spi = ExclusiveDevice::new(spim, nss, Delay).expect("spi device");
+    let mut spi = nrf52_common::spim::device(p.SPI3, Irqs, p.P1_13, p.P1_14, p.P1_15, p.P0_04, spim::Frequency::M8);
     let mut pins = nrf52_common::sx1262::Pins {
         reset: Output::new(p.P0_28, Level::High, OutputDrive::Standard), // D2
         busy: Input::new(p.P0_29, Pull::None),                           // D3
