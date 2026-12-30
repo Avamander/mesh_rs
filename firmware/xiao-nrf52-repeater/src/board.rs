@@ -27,6 +27,7 @@ pub const BOOT_LOCK: BootLock = BootLock {
     floor_mv: 3300,
     wake_mv: LI_ION_WAKE_MV,
     low_pins: &[],
+    led: None,
 };
 
 /// SX1262 lines on the Wio-SX1262's side headers. DIO2 switches the antenna and DIO3 powers the 1.8 V TCXO

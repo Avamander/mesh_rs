@@ -21,7 +21,8 @@ use embassy_nrf::{Peri, bind_interrupts, pac, peripherals, usb};
 use firmware_common::addon::AddonSet;
 use nrf52_common::battery::Battery;
 use nrf52_common::boot::DfuButton;
-use nrf52_common::gpio_early::{EarlyPin, Pressed};
+use nrf52_common::gpio_early::{ActiveLevel, EarlyPin, Pressed};
+use nrf52_common::led::Led;
 use nrf52_common::qspi_nor::{Flash, P25Q16H};
 use nrf52_common::repeater::{Extension, Repeater};
 use nrf52_common::tasks::PowerOffHooks;
@@ -167,7 +168,7 @@ pub async fn run<X: Extension, A: AddonSet>(
         },
     );
 
-    mesh_led::install(Output::new(p.P0_19, Level::Low, OutputDrive::Standard));
+    mesh_led::install(Led::new(p.P0_19, ActiveLevel::High));
     let power_key = Input::new(p.P1_01, Pull::Up);
 
     nrf52_common::repeater::run::<X, A>(

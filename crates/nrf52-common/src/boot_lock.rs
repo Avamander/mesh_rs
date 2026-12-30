@@ -40,9 +40,8 @@ pub struct BootLock {
     pub wake_mv: u16,
     /// Supply enables, and signal lines to the parts they supply, driven low for the hold
     pub low_pins: &'static [EarlyPin],
-    /// LED that blinks once at each cell reading and three times when the hold ends
-    #[cfg(feature = "hold-blink")]
-    pub led: crate::gpio_early::EarlyLed,
+    /// LED that blinks once at each cell reading and three times when the hold ends (`hold-blink` feature)
+    pub led: Option<crate::gpio_early::EarlyLed>,
 }
 
 impl BootLock {
@@ -89,7 +88,9 @@ pub async fn check(
     sleep_radio: impl AsyncFnOnce(),
 ) {
     #[cfg(feature = "hold-blink")]
-    blink(lock.led, 1).await;
+    if let Some(led) = lock.led {
+        blink(led, 1).await;
+    }
     firmware_common::battery::restore_adc_cal(store.adc_milli());
     battery_floor::init(lock.limits(), store.settings());
     // No limits while the floor is off
@@ -177,7 +178,9 @@ async fn hold(
         if Instant::now() >= recheck {
             recheck += HOLD_RECHECK;
             #[cfg(feature = "hold-blink")]
-            blink(lock.led, 1).await;
+            if let Some(led) = lock.led {
+                blink(led, 1).await;
+            }
             set_saadc_enabled(true);
             cell_mv = read_cell(battery).await;
             set_saadc_enabled(false);
@@ -189,7 +192,9 @@ async fn hold(
     };
 
     #[cfg(feature = "hold-blink")]
-    blink(lock.led, 3).await;
+    if let Some(led) = lock.led {
+        blink(led, 3).await;
+    }
     crate::retained::end_hold();
     defmt::warn!(
         "battery: low-battery hold ended by {=str}, cell {=i32} mV, floor {=u16} mV, wake {=u16} mV, resetting",

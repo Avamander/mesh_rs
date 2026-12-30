@@ -83,6 +83,13 @@ fn on(led: EarlyLed) {
     }
 }
 
+/// Configure the LED's pin as an output at its inactive level
+#[cfg(feature = "hold-blink")]
+pub(crate) fn led_off(led: EarlyLed) {
+    off(led);
+    led.pin.port.dirset().write(|w| w.0 = led.pin.mask());
+}
+
 /// Drive the LED's pin to its inactive level
 fn off(led: EarlyLed) {
     match led.active_level {

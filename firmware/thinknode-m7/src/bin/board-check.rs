@@ -18,6 +18,7 @@ extern crate alloc;
 use defmt::info;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
+use embedded_hal::digital::OutputPin as _;
 use embedded_hal_async::spi::{Operation, SpiDevice as _};
 use esp_common::net::wifi;
 use esp_hal::clock::CpuClock;
@@ -203,8 +204,8 @@ async fn button_task(mut button: Input<'static>) {
 async fn led_task(mut status: led::Led, mut activity: led::Led) {
     let mut tick = 0u32;
     loop {
-        status.set(tick % 8 < 4);
-        activity.set(tick.is_multiple_of(2));
+        let _ = status.set_state((tick % 8 < 4).into());
+        let _ = activity.set_state(tick.is_multiple_of(2).into());
         tick = tick.wrapping_add(1);
         Timer::after(Duration::from_millis(125)).await;
     }
@@ -274,7 +275,8 @@ async fn main(spawner: Spawner) -> ! {
     check_wifi_restart(peripherals.WIFI).await;
 
     spawner.spawn(button_task(board::button(peripherals.GPIO4)).expect("spawn button"));
-    spawner.spawn(led_task(led::status(peripherals.GPIO3), led::activity(peripherals.GPIO46)).expect("spawn leds"));
+    let (status, activity) = led::claim(peripherals.LEDC, peripherals.GPIO3, peripherals.GPIO46);
+    spawner.spawn(led_task(status, activity).expect("spawn leds"));
     // No panel or store receives the census, so the once-a-minute log line is its only output
     spawner.spawn(esp_common::census::heartbeat_silent().expect("spawn heartbeat"));
 

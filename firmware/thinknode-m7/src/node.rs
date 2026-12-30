@@ -140,6 +140,8 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
         X::storage_task(flash, core::mem::replace(&mut boot.stores, Err(())), boot.health).expect("spawn storage"),
     );
 
+    let (status_led, activity_led) = led::claim(peripherals.LEDC, peripherals.GPIO3, peripherals.GPIO46);
+
     // Initialize the LR1110 radio
     let (radio_reset, radio_irq, radio_busy) =
         board::radio_lines(peripherals.GPIO39, peripherals.GPIO38, peripherals.GPIO13);
@@ -176,7 +178,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
                     headless.ingress_sender(),
                     headless.egress_receiver(),
                     headless.tx_done_sender(),
-                    led::activity(peripherals.GPIO46),
+                    activity_led,
                     headless.radio_ctrl_receiver(),
                 )
                 .expect("spawn radio"),
@@ -221,7 +223,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     X::spawn_uplinks(spawner, stack, engine_state, public_key, cfg.node_name);
     // Spawn OTA firmware updates into the A/B slots
     X::spawn_updates(spawner, stack, ota_seed);
-    spawner.spawn(tasks::status_led_task(led::status(peripherals.GPIO3), stack).expect("spawn status led"));
+    spawner.spawn(tasks::status_led_task(status_led, stack).expect("spawn status led"));
     spawner.spawn(tasks::button_task(board::button(peripherals.GPIO4), stack).expect("spawn button"));
     // Log periodic heap and stack stats to the console
     spawner.spawn(esp_common::census::heartbeat_silent().expect("spawn heartbeat"));

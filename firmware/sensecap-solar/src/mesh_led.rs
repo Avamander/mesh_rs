@@ -1,4 +1,4 @@
-//! The blue mesh LED on P0.19, lit high, shared by the radio's transmit blink and the power key.
+//! The blue mesh LED on P0.19, shared by the radio's transmit blink and the power key.
 //! On the cell the blink runs for the first minutes after boot only, long enough to see the first
 //! adverts go out while the node is mounted, and while VBUS is present at any time.
 
@@ -6,32 +6,38 @@ use core::cell::RefCell;
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use embassy_nrf::gpio::Output;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
 use embedded_hal::digital::{ErrorType, OutputPin};
+use nrf52_common::led::Led;
 
 /// Time after boot during which the blink runs on the cell
 const BLINK_WINDOW_SECS: u64 = 5 * 60;
 
-static LED: Mutex<CriticalSectionRawMutex, RefCell<Option<Output<'static>>>> = Mutex::new(RefCell::new(None));
+static LED: Mutex<CriticalSectionRawMutex, RefCell<Option<Led>>> = Mutex::new(RefCell::new(None));
 /// Set once a power key hold passes its threshold, after which only the power-off path drives the
 /// LED.
 static HOLD_TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// Install the claimed pin, initially off
-pub fn install(pin: Output<'static>) {
-    LED.lock(|led| *led.borrow_mut() = Some(pin));
+/// Register-level handle of the LED for the low-battery hold, which runs before [`install`]
+pub const EARLY: nrf52_common::gpio_early::EarlyLed = nrf52_common::gpio_early::EarlyLed::new(
+    nrf52_common::gpio_early::EarlyPin::new(embassy_nrf::pac::P0, 19),
+    nrf52_common::gpio_early::ActiveLevel::High,
+);
+
+/// Install the claimed LED, initially off
+pub fn install(led: Led) {
+    LED.lock(|slot| *slot.borrow_mut() = Some(led));
 }
 
 fn drive(lit: bool) {
     LED.lock(|led| {
-        if let Some(pin) = led.borrow_mut().as_mut() {
+        if let Some(led) = led.borrow_mut().as_mut() {
             if lit {
-                pin.set_high();
+                led.on();
             } else {
-                pin.set_low();
+                led.off();
             }
         }
     });

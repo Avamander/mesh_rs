@@ -19,6 +19,8 @@ ed25519-comb = ["firmware-common/ed25519-comb"]
 sha512-unrolled = ["firmware-common/sha512-unrolled"]
 firmware-debug = ["firmware-common/firmware-debug"]
 freq-sweep = ["firmware-common/freq-sweep"]
+# Mesh LED blinks at the cell readings of the low-battery hold, for bench tests
+hold-blink = ["nrf52-common/hold-blink"]
 
 [lib]
 test = false

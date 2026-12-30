@@ -1,8 +1,6 @@
-//! PWM-driven activity LED for transmit indication.
+//! PWM-driven LED for activity and status indication.
 //!
-//! Dimming prevents bright surface-mount LEDs from glaring.
-//! Each board supplies the pin and resting
-//! duty cycle as constructor arguments.
+//! Dimming prevents bright surface-mount LEDs from glaring, with each board supplying the pin and duty cycle.
 
 use embedded_hal::digital::{ErrorType, OutputPin};
 use esp_hal::gpio::interconnect::PeripheralOutput;
@@ -10,14 +8,16 @@ use esp_hal::ledc::LowSpeed;
 use esp_hal::ledc::channel::{Channel, ChannelIFace};
 use esp_hal::peripherals::LEDC;
 
-use crate::pwm::pwm_channel;
+use crate::pwm::{pwm_channel, pwm_pair};
 
-/// The transmit-activity LED, driven as a dimmed PWM.
-/// `set_high` sets the board's chosen duty instead of full on, and `set_low` turns it off.
-/// The radio loop drives it as a plain [`OutputPin`].
+/// Dimmed PWM LED driven as a plain [`OutputPin`].
+/// `set_high` applies the configured lit duty cycle instead of full on, and `set_low` turns it off.
 pub struct TxLed {
     channel: Channel<'static, LowSpeed>,
-    duty_pct: u8,
+    /// Duty of a lit LED
+    lit_pct: u8,
+    /// Duty of an unlit LED, 100 when the pin sinks the LED
+    unlit_pct: u8,
 }
 
 impl ErrorType for TxLed {
@@ -26,12 +26,12 @@ impl ErrorType for TxLed {
 
 impl OutputPin for TxLed {
     fn set_low(&mut self) -> Result<(), Self::Error> {
-        let _ = self.channel.set_duty(0);
+        let _ = self.channel.set_duty(self.unlit_pct);
         Ok(())
     }
 
     fn set_high(&mut self) -> Result<(), Self::Error> {
-        let _ = self.channel.set_duty(self.duty_pct);
+        let _ = self.channel.set_duty(self.lit_pct);
         Ok(())
     }
 }
@@ -48,5 +48,36 @@ pub fn tx_led(ledc: LEDC<'static>, pin: impl PeripheralOutput<'static>, duty_pct
     if !ok {
         defmt::warn!("tx led config failed");
     }
-    TxLed { channel, duty_pct }
+    TxLed {
+        channel,
+        lit_pct: duty_pct,
+        unlit_pct: 0,
+    }
+}
+
+/// Bring up two LEDC channels for an LED sunk by `sink` and an LED sourced by `source`, both initially off.
+/// `duty_pct` is the brightness of a lit LED.
+#[must_use]
+pub fn led_pair(
+    ledc: LEDC<'static>,
+    sink: impl PeripheralOutput<'static>,
+    source: impl PeripheralOutput<'static>,
+    duty_pct: u8,
+) -> (TxLed, TxLed) {
+    let (sink, source, ok) = pwm_pair(ledc, sink, source, 24, 100, 0);
+    if !ok {
+        defmt::warn!("led config failed");
+    }
+    (
+        TxLed {
+            channel: sink,
+            lit_pct: 100 - duty_pct.min(100),
+            unlit_pct: 100,
+        },
+        TxLed {
+            channel: source,
+            lit_pct: duty_pct,
+            unlit_pct: 0,
+        },
+    )
 }

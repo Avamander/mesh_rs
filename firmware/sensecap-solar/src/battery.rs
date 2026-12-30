@@ -15,4 +15,5 @@ pub const BOOT_LOCK: BootLock = BootLock {
     floor_mv: 3300,
     wake_mv: LI_ION_WAKE_MV,
     low_pins: &[],
+    led: Some(crate::mesh_led::EARLY),
 };
