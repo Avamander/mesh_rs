@@ -652,9 +652,13 @@ fn gnss_solution() -> (u8, u8) {
     ((packed >> 8) as u8, packed as u8)
 }
 
-/// Record the state of the hardware GNSS power switch
+/// Record the state of the hardware GNSS power switch.
+/// Turning the switch on ends the GNSS deferral after a low-battery hold.
 pub fn note_gnss_hw_switch(on: bool) {
-    GNSS_HW_OFF.store(!on, Ordering::Relaxed);
+    if GNSS_HW_OFF.swap(!on, Ordering::Relaxed) && on {
+        #[cfg(feature = "battery-floor")]
+        end_gnss_deferral();
+    }
 }
 
 /// Whether a switch on the case cuts the receiver's supply
@@ -812,6 +816,10 @@ pub fn note_reset_cause(cause: ResetCause) {
 pub fn note_power_source(source: PowerSource) {
     let byte = source.as_u8();
     let moved = SOURCE.swap(byte, Ordering::Relaxed) != byte;
+    #[cfg(feature = "battery-floor")]
+    if source.on_external_power() {
+        GNSS_DEFERRAL_SUSPENDED.store(true, Ordering::Relaxed);
+    }
     WAKE.signal(());
     // Only a real change wakes the panel and the engine loop, so a board that re-reports the same cable each beat
     // does not trigger a needless e-ink refresh.
@@ -1047,6 +1055,15 @@ pub fn note_soc(percent: u8) {
         };
         defmt::info!("power: low-battery floor {}", word);
         WAKE.signal(());
+    }
+    // A charger raises the cell voltage, so only a reading on battery ends or resumes the deferral
+    #[cfg(feature = "battery-floor")]
+    if effective_source().on_battery() {
+        if percent >= GNSS_DEFERRAL_PCT {
+            end_gnss_deferral();
+        } else if GNSS_DEFERRAL_SUSPENDED.swap(false, Ordering::Relaxed) {
+            WAKE.signal(());
+        }
     }
 }
 
@@ -1565,6 +1582,12 @@ pub fn declare_gnss_physical_switch() {
     GNSS_PHYSICAL_SWITCH.store(true, Ordering::Relaxed);
 }
 
+/// Whether a switch on the case controls the receiver
+#[must_use]
+pub fn gnss_physical_switch() -> bool {
+    GNSS_PHYSICAL_SWITCH.load(Ordering::Relaxed)
+}
+
 /// Result of an operator's receiver switch
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GnssToggle {
@@ -1584,12 +1607,67 @@ pub enum GnssToggle {
 /// Never on a board whose case switch controls it, whatever an earlier image stored.
 #[must_use]
 pub fn gnss_user_off() -> bool {
-    GNSS_USER_OFF.load(Ordering::Relaxed) && !GNSS_PHYSICAL_SWITCH.load(Ordering::Relaxed)
+    GNSS_USER_OFF.load(Ordering::Relaxed) && !gnss_physical_switch()
 }
 
-/// Stop the receiver and hold it off for the operator, or lift the hold and start it
+/// Charge percentage on battery that ends the GNSS deferral after a low-battery hold
+pub const GNSS_DEFERRAL_PCT: u8 = 50;
+
+/// Callback that clears the retained GNSS deferral, `None` without a deferral
+#[cfg(feature = "battery-floor")]
+static GNSS_DEFERRAL: BlockingMutex<CriticalSectionRawMutex, Cell<Option<fn()>>> = BlockingMutex::new(Cell::new(None));
+
+/// Set by external power, and cleared by the first battery reading under [`GNSS_DEFERRAL_PCT`] after it is disconnected
+#[cfg(feature = "battery-floor")]
+static GNSS_DEFERRAL_SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// Defer the receiver after a low-battery hold until the charge on battery reaches [`GNSS_DEFERRAL_PCT`], the operator
+/// starts the receiver or the battery floor is turned off.
+/// `clear` erases the deferral from retained RAM and is called when the deferral ends.
+/// Called at boot, before the power loop starts.
+#[cfg(feature = "battery-floor")]
+pub fn defer_gnss(clear: fn()) {
+    GNSS_DEFERRAL.lock(|cell| cell.set(Some(clear)));
+}
+
+/// End the GNSS deferral, if there is one
+#[cfg(feature = "battery-floor")]
+pub(crate) fn end_gnss_deferral() {
+    if let Some(clear) = GNSS_DEFERRAL.lock(Cell::take) {
+        clear();
+        defmt::info!("power: GNSS deferral ended");
+        WAKE.signal(());
+    }
+}
+
+/// Whether the receiver is off until the battery is charged after a low-battery hold.
+/// External power suspends the deferral until a battery reading after it is disconnected.
+/// A receiver without standby control is never deferred.
+#[must_use]
+pub fn gnss_deferred() -> bool {
+    #[cfg(feature = "battery-floor")]
+    let deferred = GNSS_DEFERRAL.lock(Cell::get).is_some()
+        && !GNSS_DEFERRAL_SUSPENDED.load(Ordering::Relaxed)
+        && gnss_switch().is_some_and(gnss_standby_control);
+    #[cfg(not(feature = "battery-floor"))]
+    let deferred = false;
+    deferred
+}
+
+/// Whether the receiver may start at boot, or must wait for a request because it is deferred.
+/// With a deferral this waits for the first pass of the power loop, which requests the start once the deferral ends.
+pub async fn gnss_starts_at_boot() -> bool {
+    #[cfg(feature = "battery-floor")]
+    while GNSS_DEFERRAL.lock(Cell::get).is_some() && gnss_switch().is_none() {
+        Timer::after_millis(100).await;
+    }
+    !gnss_deferred()
+}
+
+/// Stop the receiver and hold it off for the operator, or lift the hold and start it.
+/// The power loop starts a receiver that it stopped, so the acquisition window opens with the receiver.
 pub fn set_gnss_user_off(off: bool) -> GnssToggle {
-    if GNSS_PHYSICAL_SWITCH.load(Ordering::Relaxed) {
+    if gnss_physical_switch() {
         return GnssToggle::PhysicalSwitch;
     }
     let Some(switch) = gnss_switch() else {
@@ -1600,9 +1678,16 @@ pub fn set_gnss_user_off(off: bool) -> GnssToggle {
         return if off { GnssToggle::NoStandby } else { GnssToggle::Taken };
     }
     let was = GNSS_USER_OFF.swap(off, Ordering::Relaxed);
-    let taken = switch.set(!off);
-    if !taken {
+    let loop_starts = !off && GNSS_LOOP_STOPPED.load(Ordering::Relaxed);
+    let taken = loop_starts || switch.set(!off);
+    if taken {
+        GNSS_ONCE.store(loop_starts, Ordering::Relaxed);
+    } else {
         GNSS_USER_OFF.store(was, Ordering::Relaxed);
+    }
+    #[cfg(feature = "battery-floor")]
+    if taken && !off {
+        end_gnss_deferral();
     }
     WAKE.signal(());
     if taken {
@@ -1797,6 +1882,7 @@ enum GnssHold {
 /// is active.
 /// External power keeps the receiver running during SleepListen so it can collect navigation data, resuming periodic
 /// stops once external power is removed.
+/// While [`gnss_deferred`] returns `true`, the receiver runs only for one-off acquisitions and calibration sessions.
 /// Return the duration until the next GNSS action is due.
 fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold) -> Option<Duration> {
     let Some(gnss) = &channels.gnss else {
@@ -1814,26 +1900,28 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
     // An operator period runs the cadence in every mode and on any supply.
     // A calibration session suspends both, as external power suspends the SleepListen stops.
     let periodic = GNSS_PERIODIC.load(Ordering::Relaxed) && interval.is_some();
-    let engaged = (periodic || (sleep_listen && !supplied)) && !calibrating;
+    let deferred = gnss_deferred() && !calibrating;
+    let engaged = (periodic || deferred || (sleep_listen && !supplied)) && !calibrating;
     if GNSS_ONCE.swap(false, Ordering::Relaxed)
-        && let Some(retry) = start_once(gnss, hold, now)
+        && let Some(retry) = start_once(gnss, hold, now, deferred)
     {
         return Some(retry);
     }
     match (*hold, engaged) {
         (GnssHold::Free, false) => None,
         (GnssHold::Free, true) => {
-            if !gnss.running() {
+            // The deferral also stops a receiver that its driver has not detected yet
+            if !gnss.running() && (!deferred || gnss_user_off()) {
                 return None;
             }
             // A running receiver under a new period takes its first acquisition now
-            if periodic {
+            if periodic && !deferred {
                 open_window(hold, now, false);
                 return reconcile_window(gnss, hold, now, periodic, engaged, interval);
             }
             if gnss.set(false) {
                 *hold = GnssHold::Stopped { since: now };
-                interval
+                if deferred { None } else { interval }
             } else {
                 defmt::warn!("power: GNSS stop request failed, retrying");
                 Some(GNSS_RETRY)
@@ -1849,8 +1937,8 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
             }
         }
         (GnssHold::Stopped { since }, true) => {
-            // The operator's hold outranks the cadence, which resumes once the hold is lifted
-            if gnss_user_off() {
+            // The operator's hold and the deferral outrank the cadence, which resumes once they end
+            if gnss_user_off() || deferred {
                 return None;
             }
             let due = since + interval?;
@@ -1866,17 +1954,26 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
                 Some(GNSS_RETRY)
             }
         }
+        (GnssHold::Window { once: false, .. }, true) if deferred && !gnss_user_off() => {
+            if gnss.set(false) {
+                close_window(hold, GnssHold::Stopped { since: now });
+                None
+            } else {
+                defmt::warn!("power: GNSS stop request failed, retrying");
+                Some(GNSS_RETRY)
+            }
+        }
         (GnssHold::Window { .. }, _) => reconcile_window(gnss, hold, now, periodic, engaged, interval),
     }
 }
 
 /// Open a one-off acquisition, returning a retry delay where the receiver's full queue rejected the
 /// wake. A running receiver or an open window is already acquiring, so nothing changes.
-fn start_once(gnss: &GnssSwitch, hold: &mut GnssHold, now: Instant) -> Option<Duration> {
+fn start_once(gnss: &GnssSwitch, hold: &mut GnssHold, now: Instant, deferred: bool) -> Option<Duration> {
     let once = match *hold {
         GnssHold::Window { .. } => return None,
-        GnssHold::Stopped { .. } => gnss_user_off(),
-        GnssHold::Free if gnss_user_off() => true,
+        GnssHold::Stopped { .. } => gnss_user_off() || deferred,
+        GnssHold::Free if gnss_user_off() || deferred => true,
         GnssHold::Free => return None,
     };
     if gnss.drive(true) {
@@ -2066,6 +2163,10 @@ pub(crate) fn reset_for_test() {
     BATTERY_EMPTY.store(false, Ordering::Relaxed);
     #[cfg(feature = "battery-floor")]
     POWER_OFF_TAKEN.store(false, Ordering::Relaxed);
+    #[cfg(feature = "battery-floor")]
+    GNSS_DEFERRAL.lock(|cell| cell.set(None));
+    #[cfg(feature = "battery-floor")]
+    GNSS_DEFERRAL_SUSPENDED.store(false, Ordering::Relaxed);
     WAKE.reset();
     CHANGED.iter().for_each(Signal::reset);
     ADV_CHANGED.reset();

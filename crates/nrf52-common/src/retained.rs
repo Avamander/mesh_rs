@@ -92,19 +92,22 @@ pub(crate) fn save_watchdog(bytes: [u8; firmware_common::watchdog::COUNT_LEN]) {
 }
 
 #[cfg(feature = "battery-floor")]
-pub(crate) use hold::hold_requested;
+pub use hold::request_hold;
 #[cfg(feature = "battery-floor")]
-pub use hold::{clear_hold_request, request_hold};
+pub(crate) use hold::{clear_gnss_deferral, clear_hold, end_hold, gnss_deferred, hold_requested};
 
 #[cfg(feature = "battery-floor")]
 mod hold {
-    /// Hold record length in bytes: magic (2) + request (1) + check (1)
+    /// Hold record length in bytes: magic (2) + state (1) + check (1)
     const HOLD_LEN: usize = 4;
 
-    /// `L H`, the request byte and its complement as the check byte
+    /// Hold request: `L H`, the state byte and its complement as the check byte
     const HOLD_REQUESTED: [u8; HOLD_LEN] = [b'L', b'H', 0x01, 0xFE];
 
-    /// Low-battery hold request, validated by its magic and check byte
+    /// GNSS deferral after a hold, in the same format
+    const GNSS_DEFERRED: [u8; HOLD_LEN] = [b'L', b'H', 0x02, 0xFD];
+
+    /// Low-battery hold request or the GNSS deferral after it, validated by its magic and check byte
     #[used]
     #[unsafe(link_section = ".retained.hold")]
     static mut HOLD: HoldRecord = HoldRecord { bytes: [0; HOLD_LEN] };
@@ -117,22 +120,49 @@ mod hold {
     /// Request that the next boot holds until the cell reaches the wake voltage.
     /// Called by the runtime cutoff before its reset, and by the hold when it starts.
     pub fn request_hold() {
-        // SAFETY: single-core, and this static is the sole owner of the region
-        unsafe { core::ptr::write_volatile(&raw mut HOLD.bytes, HOLD_REQUESTED) };
+        store(HOLD_REQUESTED);
     }
 
-    /// Clear the hold request, so the next boot check compares the cell with the floor
-    pub fn clear_hold_request() {
-        // SAFETY: same as `request_hold`
-        unsafe { core::ptr::write_volatile(&raw mut HOLD.bytes, [0; HOLD_LEN]) };
+    /// Replace a hold request with the GNSS deferral, so the next boot check compares the cell with the floor.
+    /// Without a hold request the record is not written, so a stored deferral persists across resets.
+    pub(crate) fn end_hold() {
+        if hold_requested() {
+            store(GNSS_DEFERRED);
+        }
+    }
+
+    /// Clear a hold request and the GNSS deferral, for a boot with the battery floor off
+    pub(crate) fn clear_hold() {
+        store([0; HOLD_LEN]);
+    }
+
+    /// Clear the GNSS deferral
+    pub(crate) fn clear_gnss_deferral() {
+        if gnss_deferred() {
+            store([0; HOLD_LEN]);
+        }
     }
 
     /// Whether a valid hold request is stored
     #[must_use]
     pub(crate) fn hold_requested() -> bool {
-        // SAFETY: same as `request_hold`
-        let bytes = unsafe { core::ptr::read_volatile(&raw const HOLD.bytes) };
-        bytes == HOLD_REQUESTED
+        load() == HOLD_REQUESTED
+    }
+
+    /// Whether a valid GNSS deferral is stored
+    #[must_use]
+    pub(crate) fn gnss_deferred() -> bool {
+        load() == GNSS_DEFERRED
+    }
+
+    fn load() -> [u8; HOLD_LEN] {
+        // SAFETY: single-core, and this static is the sole owner of the region
+        unsafe { core::ptr::read_volatile(&raw const HOLD.bytes) }
+    }
+
+    fn store(bytes: [u8; HOLD_LEN]) {
+        // SAFETY: same as `load`
+        unsafe { core::ptr::write_volatile(&raw mut HOLD.bytes, bytes) };
     }
 }
 

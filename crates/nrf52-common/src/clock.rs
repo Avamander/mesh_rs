@@ -12,6 +12,8 @@ use alloc::format;
 
 use firmware_common::clock_persist::{self, BootFacts, RefreshSource};
 use firmware_common::power::{Cadence, period};
+#[cfg(feature = "battery-floor")]
+use firmware_common::wall_clock;
 use mesh_core::reset::ResetCause;
 
 use crate::retained;
@@ -111,6 +113,18 @@ pub(crate) fn restore(build_epoch: u32) -> BootFacts {
     firmware_common::lora::radio_service::install(retained::load_radio, retained::save_radio);
     clock_persist::set_temperature_reader(die_temperature_c);
     facts
+}
+
+/// Unix time at uptime zero for low-battery hold checkpoints, or `None` without a known time.
+/// Before [`restore`], reuses the retained checkpoint only when it is newer than `build_epoch`.
+#[cfg(feature = "battery-floor")]
+pub(crate) fn hold_epoch_base(build_epoch: u32) -> Option<u32> {
+    match wall_clock::seeded_wall_clock_unix() {
+        Some(now) => Some(now.saturating_sub(wall_clock::uptime_secs())),
+        None => retained::load()
+            .filter(|cp| cp.is_fresher_than(build_epoch))
+            .map(|cp| cp.epoch),
+    }
 }
 
 /// Measure die temperature in whole °C using the TEMP peripheral, which powers down its analog frontend on completion

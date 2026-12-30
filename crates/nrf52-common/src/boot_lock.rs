@@ -8,7 +8,9 @@
 //!
 //! The hold stores a hold request in retained RAM.
 //! With a hold request the boot check compares the cell with the wake voltage instead of the floor.
-//! Every release clears the request.
+//! Every release replaces the request with the GNSS deferral, which [`check`] passes to `firmware_common::power` on
+//! each boot until the deferral ends.
+//! The hold advances the retained wall-clock checkpoint every [`HOLD_POLL`].
 //!
 //! The limits are the stored `battery floor` setting, or the board default from [`BootLock`] when none is stored.
 //! Every cell reading is scaled by the stored `adc.multiplier`.
@@ -38,6 +40,9 @@ pub struct BootLock {
     pub wake_mv: u16,
     /// Supply enables, and signal lines to the parts they supply, driven low for the hold
     pub low_pins: &'static [EarlyPin],
+    /// LED that blinks once at each cell reading and three times when the hold ends
+    #[cfg(feature = "hold-blink")]
+    pub led: crate::gpio_early::EarlyLed,
 }
 
 impl BootLock {
@@ -73,43 +78,49 @@ async fn read_cell(battery: &mut Battery) -> i32 {
     firmware_common::battery::apply_multiplier(crate::battery::read_once(battery).await)
 }
 
-/// Apply the settings in `store`, read the cell, and return when the node boots, or hold and reset otherwise.
-/// `store` comes from the `mount` function of the board's store module.
-/// `wake` is the wake button, and `sleep_radio` puts the LoRa chip to sleep for the hold.
+/// Apply settings from `store` and check the cell, returning to boot or entering a low-battery hold until reset.
+/// `build_epoch` is the image build time, `wake` is the wake button, and `sleep_radio` sleeps the LoRa chip.
 pub async fn check(
     lock: &BootLock,
+    build_epoch: u32,
     store: &Mounted,
     battery: &mut Battery,
     wake: Option<(EarlyPin, Pressed)>,
     sleep_radio: impl AsyncFnOnce(),
 ) {
+    #[cfg(feature = "hold-blink")]
+    blink(lock.led, 1).await;
     firmware_common::battery::restore_adc_cal(store.adc_milli());
     battery_floor::init(lock.limits(), store.settings());
     // No limits while the floor is off
     let Some(limits) = battery_floor::limits() else {
-        crate::retained::clear_hold_request();
+        crate::retained::clear_hold();
         return;
     };
     let cell_mv = read_cell(battery).await;
     let requested = crate::retained::hold_requested();
     match battery_floor::state(limits, requested, cell_mv, crate::supply::bus_powered()) {
-        BootLockState::Boots => crate::retained::clear_hold_request(),
-        BootLockState::BootsOnBus => {
-            crate::retained::clear_hold_request();
-            defmt::warn!(
-                "battery: cell {=i32} mV, floor {=u16} mV, wake {=u16} mV, booting on bus power",
-                cell_mv,
-                limits.floor_mv,
-                limits.wake_mv,
-            );
-        }
-        BootLockState::Holds => hold(lock, limits, battery, wake, sleep_radio, cell_mv).await,
+        BootLockState::Boots => {}
+        BootLockState::BootsOnBus => defmt::warn!(
+            "battery: cell {=i32} mV, floor {=u16} mV, wake {=u16} mV, booting on bus power",
+            cell_mv,
+            limits.floor_mv,
+            limits.wake_mv,
+        ),
+        BootLockState::Holds => hold(lock, build_epoch, limits, battery, wake, sleep_radio, cell_mv).await,
+    }
+    crate::retained::end_hold();
+    if crate::retained::gnss_deferred() {
+        // Publish the supply before the power loop starts, since external power suspends the deferral
+        crate::supply::refresh();
+        firmware_common::power::defer_gnss(crate::retained::clear_gnss_deferral);
     }
 }
 
 /// Store the hold request, switch everything off, wait for a release event, and reset
 async fn hold(
     lock: &BootLock,
+    build_epoch: u32,
     limits: Limits,
     battery: &mut Battery,
     wake: Option<(EarlyPin, Pressed)>,
@@ -138,9 +149,14 @@ async fn hold(
     let mut armed = false;
     let mut pressed_seen = false;
     let mut recheck = Instant::now() + HOLD_RECHECK;
+    let epoch_base = crate::clock::hold_epoch_base(build_epoch);
     let release = loop {
         // A runtime cutoff reaches the hold through a soft reset, which leaves the WDT running
         crate::watchdog::feed_if_running();
+        // The next boot restores the wall clock from the checkpoint, so include the time in the hold
+        if let Some(base) = epoch_base {
+            crate::retained::checkpoint_epoch(base.saturating_add(firmware_common::wall_clock::uptime_secs()));
+        }
         if crate::supply::bus_powered() {
             break Release::BusPower;
         }
@@ -160,6 +176,8 @@ async fn hold(
         }
         if Instant::now() >= recheck {
             recheck += HOLD_RECHECK;
+            #[cfg(feature = "hold-blink")]
+            blink(lock.led, 1).await;
             set_saadc_enabled(true);
             cell_mv = read_cell(battery).await;
             set_saadc_enabled(false);
@@ -170,7 +188,9 @@ async fn hold(
         Timer::after(HOLD_POLL).await;
     };
 
-    crate::retained::clear_hold_request();
+    #[cfg(feature = "hold-blink")]
+    blink(lock.led, 3).await;
+    crate::retained::end_hold();
     defmt::warn!(
         "battery: low-battery hold ended by {=str}, cell {=i32} mV, floor {=u16} mV, wake {=u16} mV, resetting",
         release.label(),
@@ -179,6 +199,18 @@ async fn hold(
         limits.wake_mv,
     );
     cortex_m::peripheral::SCB::sys_reset()
+}
+
+/// Blink `led` `count` times
+#[cfg(feature = "hold-blink")]
+async fn blink(led: crate::gpio_early::EarlyLed, count: u32) {
+    crate::gpio_early::led_off(led);
+    for _ in 0..count {
+        crate::led::light(crate::led::PRIMARY, led);
+        Timer::after_millis(100).await;
+        crate::led::darken(crate::led::PRIMARY);
+        Timer::after_millis(200).await;
+    }
 }
 
 /// Disable the SPI masters of the radio and the display, which draw current while enabled.

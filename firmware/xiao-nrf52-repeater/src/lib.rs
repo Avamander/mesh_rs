@@ -96,9 +96,14 @@ async fn run_as<X: Extension, A: AddonSet>(
     // Run the boot check before the radio starts.
     // The mount leaves the flash in deep power-down for the hold.
     let mounted = nrf52_common::storage::mount(&mut flash).await;
-    nrf52_common::boot_lock::check(&board::BOOT_LOCK, &mounted, &mut cell, None, async || {
-        nrf52_common::sx1262::sleep(&mut spi, &mut pins).await
-    })
+    nrf52_common::boot_lock::check(
+        &board::BOOT_LOCK,
+        cfg.build_epoch,
+        &mounted,
+        &mut cell,
+        None,
+        async || nrf52_common::sx1262::sleep(&mut spi, &mut pins).await,
+    )
     .await;
 
     nrf52_common::repeater::run::<X, A>(

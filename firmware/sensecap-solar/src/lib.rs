@@ -137,8 +137,10 @@ pub async fn run<X: Extension, A: AddonSet>(
     };
     // Leaves the flash in deep power-down for the hold
     let mounted = nrf52_common::storage::mount(&mut flash).await;
+    let cfg = node_config::config();
     nrf52_common::boot_lock::check(
         &battery::BOOT_LOCK,
+        cfg.build_epoch,
         &mounted,
         &mut cell,
         Some((POWER_KEY, POWER_KEY_PRESSED)),
@@ -180,7 +182,7 @@ pub async fn run<X: Extension, A: AddonSet>(
             hfxo: started.hfxo,
             store: flash,
             mounted,
-            cfg: node_config::config(),
+            cfg,
             identity_offset: node_config::FLASH_OFFSET,
             identity_page: node_config::FLASH_PAGE_SIZE,
             spi,

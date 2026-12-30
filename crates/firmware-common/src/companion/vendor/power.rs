@@ -27,6 +27,20 @@ pub(super) fn power_policy(policy: Option<crate::power::PowerPolicy>) {
         UntilReboot(set),
     );
     log(line.as_str());
+    if crate::power::gnss_deferred() && !crate::power::gnss_user_off() {
+        let mut line = LogLine::new();
+        let _ = write!(
+            line,
+            "power: GNSS off after low battery until {}% charge, external power or {}",
+            crate::power::GNSS_DEFERRAL_PCT,
+            if crate::power::gnss_physical_switch() {
+                "the GPS switch is turned off and on"
+            } else {
+                "gps on"
+            }
+        );
+        log(line.as_str());
+    }
     super::hook().power_report();
     boot_reason();
 }

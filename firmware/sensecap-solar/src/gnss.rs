@@ -25,7 +25,7 @@ pub struct Parts {
     pub rx: Peri<'static, peripherals::P1_12>,
     /// TPS22916 ON, high for on, claimed low because releasing it would leave ON floating
     pub enable: Output<'static>,
-    /// `RESET`, active low
+    /// `RESET`, which holds the module in reset while driven high
     pub reset: Peri<'static, peripherals::P1_03>,
     /// `WAKE_UP`
     pub wake_up: Peri<'static, peripherals::P0_02>,

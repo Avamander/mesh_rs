@@ -64,9 +64,12 @@ pub fn limits() -> Option<Limits> {
     SETTING.lock(Cell::get).current
 }
 
-/// Set the limits, or turn the floor off with `None`.
+/// Set the limits, or turn the floor off with `None`, which also ends the GNSS deferral after a hold.
 /// The caller checks new limits with [`valid`].
 pub fn set(limits: Option<Limits>) {
+    if limits.is_none() {
+        crate::power::end_gnss_deferral();
+    }
     SETTING.lock(|cell| {
         cell.set(Setting {
             current: limits,

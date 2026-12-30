@@ -59,7 +59,8 @@ pub fn bus_powered() -> bool {
 }
 
 /// Read and publish USB power status.
-/// Also called after enabling the SoftDevice, because enabling it does not report a cable that was already connected.
+/// Also called after enabling the SoftDevice, because enabling it does not report a cable that was already connected,
+/// and by the low-battery boot check.
 pub(crate) fn refresh() {
     if let Some(status) = status() {
         apply(status);

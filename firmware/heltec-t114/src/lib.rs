@@ -76,8 +76,10 @@ pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: im
     let wake = Some((board::USER, board::USER_PRESSED));
     let mut nvmc = Nvmc::new(b.nvmc);
     let mounted = nrf52_common::internal_store::mount(&mut nvmc, node_config::LAYOUT).await;
+    let cfg = node_config::sensor_config();
     nrf52_common::boot_lock::check(
         &battery::BOOT_LOCK,
+        cfg.build_epoch,
         &mounted,
         &mut cell,
         wake,
@@ -99,7 +101,7 @@ pub async fn run_sensor<X: Extension, A: AddonSet>(spawner: Spawner, sources: im
             hfxo: started.hfxo,
             store: node_config::LAYOUT,
             mounted,
-            cfg: node_config::sensor_config(),
+            cfg,
             spi,
             pins,
             module: radio::MODULE,
