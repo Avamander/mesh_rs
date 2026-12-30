@@ -107,6 +107,12 @@ const CANL_PAYLOAD_GRACE_CAP_MS: u64 = 2_500;
 /// A quiet channel alone reaches one or two, so three in a row indicates the chip has left its receive duty cycle
 /// without raising an IRQ.
 const SNIFF_GUARD_STREAK_LIMIT: u8 = 3;
+/// Consecutive failed transmissions or receive windows that reset the chip
+const FAILURE_STREAK_LIMIT: u8 = 3;
+/// Time in ms that receiver arming may fail before the chip is reset
+const RESET_AFTER_MS: u64 = 2_000;
+/// Minimum interval in ms between consecutive chip resets
+const RESET_INTERVAL_MS: u64 = 10_000;
 
 /// Fans the engine's outbound frames out to every radio bound to the interface, so a broadcast is transmitted on each
 /// band, which is all a cross-band bridge does.
@@ -185,6 +191,8 @@ pub struct RadioSched<RK: RadioKind, DLY: DelayNs> {
     receiving_until_ms: u64,
     /// Consecutive idle duty-cycle waits that hit the guard with the chip silent throughout, reset by any IRQ activity
     sniff_guard_streak: u8,
+    /// Consecutive failed transmissions
+    tx_failures: u8,
     /// Heap stats (used, total) for diag heartbeat
     #[cfg_attr(not(feature = "firmware-debug"), allow(dead_code))]
     heap_stats: fn() -> (usize, usize),
@@ -302,6 +310,7 @@ where
         pending_scheduled: false,
         receiving_until_ms: 0,
         sniff_guard_streak: 0,
+        tx_failures: 0,
         heap_stats,
         #[cfg(feature = "firmware-debug")]
         stats: RadioDiag::default(),
@@ -697,6 +706,11 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             continue;
         }
 
+        // This pass serves the mesh, so neither a call nor another use of the chip is interrupted
+        if rx_arm.reset_due(state.tx_failures, Instant::now().as_millis()) {
+            reset_chip(transport, &mut state, &mut rx_arm).await;
+        }
+
         // Service one TX per iteration to allow RX between contention waits.
         // The gate consults the configured evidence in every mode.
         // Sniffing changes only the source of the evidence: the noise sampler pauses, so the pre-TX consult measures
@@ -902,9 +916,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         LbtDecision::Recover => {
                             note_lbt_recovery(transport);
                             defmt::warn!("lbt: channel busy timeout, re-initialising receiver");
-                            if let Err(err) = state.lora.init().await {
-                                defmt::warn!("lora re-init failed: {}", err);
-                            }
+                            reinit_chip(transport, &mut state, &mut rx_arm).await;
                             frame.ready_at_ms = now_ms.saturating_add(cad_retry_jitter_ms(&mut state.rng));
                             queue.push_front(frame, sched_active);
                         }
@@ -1050,9 +1062,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                     LbtDecision::Recover => {
                         note_lbt_recovery(transport);
                         defmt::warn!("lbt: channel busy timeout, re-initialising receiver");
-                        if let Err(err) = state.lora.init().await {
-                            defmt::warn!("lora re-init failed: {}", err);
-                        }
+                        reinit_chip(transport, &mut state, &mut rx_arm).await;
                         let after_ms = now_ms + cad_retry_jitter_ms(&mut state.rng);
                         defer(&mut state, frame, after_ms);
                     }
@@ -1119,9 +1129,13 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                     }
                     let probe_started = Instant::now();
                     let busy = match cad_probe(&mut state, ambient.offset(), SNIFF_CAD_SYMBOLS).await {
-                        Ok(busy) => busy,
+                        Ok(busy) => {
+                            rx_arm.armed();
+                            busy
+                        }
                         Err(err) => {
                             defmt::warn!("lora sniff cad probe failed: {}", err);
+                            rx_arm.failed(Instant::now().as_millis());
                             Timer::after_millis(100).await;
                             break;
                         }
@@ -1146,7 +1160,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             break;
                         }
                         rx_arm.armed();
-                        match rx_window(
+                        let outcome = rx_window(
                             transport,
                             &mut state,
                             rx_guard,
@@ -1156,8 +1170,9 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             cfg.lbt_rssi_threshold,
                             None,
                         )
-                        .await
-                        {
+                        .await;
+                        rx_arm.note_window(&outcome);
+                        match outcome {
                             RxOutcome::Frame { len, status, .. } => {
                                 handle_rx::<_, _, _, H>(
                                     transport,
@@ -1306,7 +1321,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             None => core::future::pending().await,
                         }
                     },
-                    select(crate::power::wait_power_change(transport), Timer::after_millis(wait_ms)),
+                    select(changed, Timer::after_millis(wait_ms)),
                 )
                 .await;
                 drop(sleepable);
@@ -1322,6 +1337,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             Ok(Some(IrqState::Done)) => {
                                 match state.lora.get_rx_result(&state.rx_packet, &mut buffer).await {
                                     Ok((len, status)) => {
+                                        rx_arm.window_ended();
                                         #[cfg(feature = "repeater")]
                                         {
                                             state.preamble_started_ms = 0;
@@ -1362,11 +1378,13 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                                     }
                                     // A header without a CRC leaves the payload unchecked
                                     Err(RadioError::CrcMismatch) => {
+                                        rx_arm.window_ended();
                                         note_crc_drop(transport);
                                         #[cfg(feature = "repeater")]
                                         record_crc_drop_feedback(&mut state, Instant::now().as_millis());
                                     }
                                     Err(err) => {
+                                        rx_arm.window_failed();
                                         #[cfg(feature = "repeater")]
                                         {
                                             state.preamble_started_ms = 0;
@@ -1393,6 +1411,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             Ok(None) => {}
                             // A false detection ran out its timeout: the chip is back in standby, re-arm the sniff
                             Err(RadioError::ReceiveTimeout) => {
+                                rx_arm.window_ended();
                                 #[cfg(feature = "repeater")]
                                 {
                                     state.preamble_started_ms = 0;
@@ -1401,12 +1420,14 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                             }
                             // A corrupt packet is dropped, and the sniff re-arms
                             Err(RadioError::CrcMismatch) => {
+                                rx_arm.window_ended();
                                 note_crc_drop(transport);
                                 #[cfg(feature = "repeater")]
                                 record_crc_drop_feedback(&mut state, Instant::now().as_millis());
                                 break;
                             }
                             Err(err) => {
+                                rx_arm.window_failed();
                                 #[cfg(feature = "repeater")]
                                 {
                                     state.preamble_started_ms = 0;
@@ -1423,6 +1444,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                         }
                     }
                     Either4::First(Err(err)) => {
+                        rx_arm.window_failed();
                         defmt::warn!("lora sniff irq wait failed: {}", err);
                         Timer::after_millis(100).await;
                         break;
@@ -1440,9 +1462,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                                 SNIFF_GUARD_STREAK_LIMIT
                             );
                             note_sniff_reinit(transport);
-                            if let Err(err) = state.lora.init().await {
-                                defmt::warn!("lora sniff cold re-init failed: {}", err);
-                            }
+                            reinit_chip(transport, &mut state, &mut rx_arm).await;
                         }
                         break;
                     }
@@ -1557,7 +1577,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
                 diag_cadence.attempted_static(now_ms);
             }
         }
-        match rx_window(
+        let outcome = rx_window(
             transport,
             &mut state,
             rx_guard,
@@ -1567,8 +1587,9 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             cfg.lbt_rssi_threshold,
             crate::power::battery_light_sleep().then_some(&awake),
         )
-        .await
-        {
+        .await;
+        rx_arm.note_window(&outcome);
+        match outcome {
             RxOutcome::Frame { len, status, deferred } => {
                 #[cfg(feature = "repeater")]
                 {
@@ -1813,23 +1834,108 @@ fn sniff_wait(pending: bool, pending_after_ms: u64, queued: bool, now_ms: u64) -
 /// Time in ms that receiver arming may fail before `ERR_EVENT_STARTRX_TIMEOUT` is raised, as upstream
 const RX_DOWN_LIMIT_MS: u64 = 8_000;
 
-/// The time of the first failed receiver arm since the last successful one
+/// Receiver failure counters used to trigger a chip reset
 #[derive(Default)]
 struct RxArmWatch {
-    failing_since_ms: Option<u64>,
+    /// Times of the first and the last failed receiver arm since the last successful one
+    failed_arms_ms: Option<(u64, u64)>,
+    /// Consecutive receive windows that ended in an error or without an IRQ
+    failed_windows: u8,
+    /// Uptime in ms of the last reset by [`reinit_chip`]
+    reset_at_ms: Option<u64>,
 }
 
 impl RxArmWatch {
     fn armed(&mut self) {
-        self.failing_since_ms = None;
+        self.failed_arms_ms = None;
     }
 
     /// Record a failed arm, raising `ERR_EVENT_STARTRX_TIMEOUT` once arming has failed for over [`RX_DOWN_LIMIT_MS`]
     fn failed(&mut self, now_ms: u64) {
-        let since = *self.failing_since_ms.get_or_insert(now_ms);
+        let since = self.failed_arms_ms.map_or(now_ms, |(first, _)| first);
+        self.failed_arms_ms = Some((since, now_ms));
         if now_ms.saturating_sub(since) > RX_DOWN_LIMIT_MS {
             note_err_event(ERR_EVENT_STARTRX_TIMEOUT);
         }
+    }
+
+    /// Clear the count of failed windows after a window that the chip ended
+    fn window_ended(&mut self) {
+        self.failed_windows = 0;
+    }
+
+    fn window_failed(&mut self) {
+        self.failed_windows = self.failed_windows.saturating_add(1);
+    }
+
+    /// Count a failed receive window, or clear the count after a window that the chip ended.
+    /// A stall after a preamble can come from a signal with other modulation settings, so it is not counted.
+    fn note_window(&mut self, outcome: &RxOutcome) {
+        match outcome {
+            RxOutcome::Frame { .. } | RxOutcome::CrcDropped { .. } | RxOutcome::Elapsed { .. } => self.window_ended(),
+            RxOutcome::Error(_) | RxOutcome::Stalled { preamble: false } => self.window_failed(),
+            RxOutcome::Due | RxOutcome::Stalled { preamble: true } => {}
+        }
+    }
+
+    /// Clear the count of failed windows and start the next [`RESET_INTERVAL_MS`]
+    fn note_reset(&mut self, now_ms: u64) {
+        self.failed_windows = 0;
+        self.reset_at_ms = Some(now_ms);
+    }
+
+    /// Whether the chip must be reset now.
+    /// Time after the last failed arm is not counted, since a transmission or a call can follow a single failure.
+    fn reset_due(&self, tx_failures: u8, now_ms: u64) -> bool {
+        let arming_fails = self
+            .failed_arms_ms
+            .is_some_and(|(first, last)| last.saturating_sub(first) >= RESET_AFTER_MS);
+        let failing = arming_fails || self.failed_windows.max(tx_failures) >= FAILURE_STREAK_LIMIT;
+        let recent = self
+            .reset_at_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) < RESET_INTERVAL_MS);
+        failing && !recent
+    }
+}
+
+/// Log any fault, then reset the chip with [`reinit_chip`]
+async fn reset_chip<RK: RadioKind, DLY: DelayNs>(
+    transport: usize,
+    state: &mut RadioSched<RK, DLY>,
+    rx_arm: &mut RxArmWatch,
+) {
+    match state.lora.check().await {
+        Ok(()) => defmt::warn!("t{} lora radio failed repeatedly, resetting radio", transport),
+        Err(fault) => defmt::warn!(
+            "t{} lora radio failed repeatedly, resetting radio: {}",
+            transport,
+            fault
+        ),
+    }
+    reinit_chip(transport, state, rx_arm).await;
+}
+
+/// Clear the failure counts, then reset, initialize, and re-check the chip before calling [`mark_ready`].
+/// If initialization fails, the next radio operation repeats it.
+async fn reinit_chip<RK: RadioKind, DLY: DelayNs>(
+    transport: usize,
+    state: &mut RadioSched<RK, DLY>,
+    rx_arm: &mut RxArmWatch,
+) {
+    rx_arm.note_reset(Instant::now().as_millis());
+    state.tx_failures = 0;
+    state.sniff_guard_streak = 0;
+    match state.lora.init().await {
+        Ok(()) => {
+            state.check_chip().await;
+            if let Some(fault) = state.chip_fault {
+                defmt::error!("t{} lora radio check failed after reset: {}", transport, fault);
+            } else {
+                defmt::info!("t{} lora radio reset", transport);
+                mark_ready(transport);
+            }
+        }
+        Err(err) => defmt::warn!("t{} lora radio reset failed: {}", transport, err),
     }
 }
 
@@ -2401,7 +2507,7 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
     tx_done: &TxDoneSender,
 ) -> Result<(), RadioError> {
     let is_flood = RouteType::from_bits(frame.first().copied().unwrap_or(0)).is_flood();
-    state
+    let prepared = state
         .lora
         .prepare_for_tx(
             &state.modulation,
@@ -2409,8 +2515,17 @@ async fn key_up<RK: RadioKind, DLY: DelayNs>(
             state.tx_path.chip_dbm(cfg.tx_power_dbm),
             frame,
         )
-        .await?;
-    transmit(&mut state.lora, airtime_us).await?;
+        .await;
+    let sent = match prepared {
+        Ok(()) => transmit(&mut state.lora, airtime_us).await,
+        Err(err) => Err(err),
+    };
+    state.tx_failures = if sent.is_ok() {
+        0
+    } else {
+        state.tx_failures.saturating_add(1)
+    };
+    sent?;
     // Account airtime at completion, and report it so the engine anchors this frame's retransmit deadline here rather
     // than at build time.
     // A full channel drops it and the engine's fallback covers the missed arm.

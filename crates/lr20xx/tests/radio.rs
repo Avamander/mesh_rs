@@ -198,6 +198,7 @@ fn phy_transmits_after_cold_start_and_retains_configuration_across_warm_sleep() 
     spi.frame(&[1, 0], &[]);
     spi.command(&[1, 0x28, 0]);
     spi.command(&[1, 0x28, 0]);
+    spi.command(&[1, 0x11]); // Clear the latched errors
     spi.command(&[1, 0x23, 0, 229, 0, 0, 0, 0]); // 915 MHz LF calibration
     spi.query(&[1, 0x10], &[6, 1, 0, 0]);
     spi.command(&[2, 0x20, 0xb4, 0x11]); // SF11/BW125, CR4/5, LDRO

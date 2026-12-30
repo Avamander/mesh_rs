@@ -185,6 +185,8 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
 
     async fn calibrate_front_end(&mut self, hz: u32) -> Result<(), RadioError> {
         let bin = ((hz + 2_000_000) / 4_000_000) as u16;
+        // Clear latched error flags from earlier operations before running front-end calibration
+        self.dev.write(&sys::clear_errors_cmd()).await?;
         self.dev.write(&sys::calib_fe_cmd(bin, 0, 0)).await?;
         if self.dev.errors().await? != 0 {
             return Err(RadioError::InvalidConfiguration);
