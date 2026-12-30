@@ -1,0 +1,12 @@
+[package]
+name = "codec2"
+version = "0.3.1"
+description = "Codec2 speech codec at 1200 and 3200 bit/s without allocation"
+authors = ["David Rowe", "Matt Weeks <scriptjunkie@scriptjunkie.us>"]
+license = "LGPL-2.1-only AND MIT AND BSD-3-Clause"
+edition = "2024"
+repository = "https://github.com/scriptjunkie/codec2"
+publish = false
+
+[dependencies]
+libm = "0.2"

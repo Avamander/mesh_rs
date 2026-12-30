@@ -120,7 +120,10 @@ Board `Cargo.toml` manifests define the following Cargo features where supported
 
 ## License
 
-All code and modifications in this repository are licensed under the [GNU Affero General Public License v3.0](LICENSE) only.
+All code and modifications in this repository are licensed under the [GNU Affero General Public License v3.0](LICENSE) only, except for `third_party/codec2`.
+That crate and its modifications are licensed under the [GNU Lesser General Public License v2.1](third_party/codec2/LICENSE-LGPL-2.1) only.
+It is derived from [`codec2`](https://crates.io/crates/codec2) by David Rowe and Matt Weeks, and its `src/kiss_fft.rs` is under the 3-clause BSD license, Copyright (c) 2003-2010 Mark Borgerding.
+
 The following vendored crates are derived from MIT-licensed upstream projects:
 
 - `crates/lr11xx`, [`lr11xx`](https://crates.io/crates/lr11xx), originally licensed under MIT, Copyright (c) 2023-2025

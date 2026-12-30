@@ -53,3 +53,46 @@ Changed:
 - `src/gcm.rs` (new), `src/config.rs` and `src/lib.rs`: replaced `aes_gcm::Aes128Gcm` with an AES-128-GCM implementation that encrypts blocks on the engine registered through `set_aes_engine`, or in software, and computes GHASH with constant-time 32-bit widening multiplications.
   `Cargo.toml` enables the `mac` feature of `digest` for its constant-time tag comparison.
 - `src/pki.rs`: updated `CertificateChain::new` to start verification below the configured CA when present in the server's chain, so an intermediate CA works as a trust anchor even when the server also sends certificates above it, CA flag enforcement. SAN support.
+
+## codec2
+
+`codec2` is vendored from [codec2](https://github.com/scriptjunkie/codec2) 0.3.1 (crates.io, commit `24ec3b7c5b9892c268e180802ee3a5ce7737f214`), a Rust port of the C library [Codec 2](https://github.com/drowe67/codec2).
+Modifications were made on 2026-12-30 and are distributed under `LGPL-2.1-only`, unlike those of the crates above.
+
+Licences:
+
+- The published `Cargo.toml` declares `LGPL-2.1-only AND MIT`, and neither the package nor its repository contains a licence text or an MIT notice.
+- `src/lib.rs` contains the header "Codec 2 is an open source (LGPL 2.1) low bit rate speech codec."
+- `src/kiss_fft.rs` has the 3-clause BSD licence of KISS FFT, Copyright (c) 2003-2010 Mark Borgerding.
+- `src/codebookd.rs`, `src/codebookge.rs` and `src/codebookjvm.rs` contain codebooks of the C library, whose generated files are "under The LGPL".
+- `src/nlp.rs` and `src/quantise.rs` do not have licence headers, and the C files from which they were ported are under "the GNU Lesser General Public License version 2.1, as published by the Free Software Foundation", without a later version option.
+- `LICENSE-LGPL-2.1` is the file `COPYING` of the C library.
+- `tests/data/speech.raw` is samples 6000 to 14319 of `raw/hts1a.raw` in the C library, which does not include a licence statement for its recordings beyond `COPYING`.
+  The other files in `tests/data/` are the output of `c2enc` and `c2dec` at commit `e7795cfa61346ef3cd5635d55562f818bb288fc6` for that excerpt.
+
+Removed:
+
+- The 1300, 1400, 1600 and 2400 bit/s modes, and with them `src/codebook.rs`.
+- The `micromath` feature and dependency, `README.md`, `Cargo.lock` and the tests in `src/lib.rs`.
+- Every use of `alloc`.
+
+Changed:
+
+- `Cargo.toml`: added `libm`, set the edition to 2024 and added `BSD-3-Clause` to `license`.
+- `src/lib.rs`: moved every buffer, including the FFT buffers and the harmonic amplitudes and phases, into `Codec2`.
+  `Codec2::EMPTY` and `Codec2::start` replace `Codec2::new` and initialise the state in place, `Codec2Mode` provides the frame sizes, and the random phase generator is per object rather than global.
+- `src/math.rs` (new): single-precision `sin_cos` replacement for `libm` (which computes `sinf`/`cosf` in double precision), and an `exp10` helper via `libm::expf`.
+- `src/kiss_fft.rs`: reduced to radix 4 and 2 with one twiddle table for the complex and real transforms in both directions.
+- `src/lib.rs`: reduced the harmonic arrays from 160 to 80 entries, because `Wo` has at most 79 harmonics below 4 kHz.
+- `src/quantise.rs`: `decode_WoE` limits the predicted energy to -50 to 80 dB, because repeated corrupt frames overflowed it to infinity.
+- `src/quantise.rs`: `levinson_durbin` also replaces a reflection coefficient of exactly 1, which caused a division by zero, and NaN.
+- `src/quantise.rs`: replaced the two calculations of the post filter gain, a square root and a power, with one power.
+- `src/quantise.rs`: `encode_lsps_vq` and `decode_lsps_vq` select each codebook vector once, because the Xtensa LLVM backend fails on a bounds check per element.
+- `src/codebook*.rs`: replaced the codebook structures with plain statics, and stored identical codebooks once.
+
+Corrected to match the C library:
+
+- `src/quantise.rs`: `postfilter` updated the background noise estimate in voiced frames instead of unvoiced frames.
+- `src/quantise.rs`: `synthesise` dropped the overlap of the previous frame at the last sample of each 10 ms frame.
+- `src/nlp.rs`: `post_process_sub_multiples` omitted the last bin of each search interval and compared the previous pitch as a fraction of a bin.
+- `src/lib.rs`: `hs_pitch_refinement` now accumulates the bin of each harmonic (up to 79 harmonics at the lowest pitch), matching the C loop.
