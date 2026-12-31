@@ -8,9 +8,10 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use esp_hal::Async;
 use esp_hal::gpio::Output;
-use esp_hal::i2c::master::I2c;
+use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::rtc_cntl::WakeLock;
 use esp_hal::spi::master::SpiDma;
+use esp_hal::time::{Duration, Rate};
 
 /// Mutex-protected SPI bus with DMA support.
 ///
@@ -93,6 +94,15 @@ macro_rules! spi_scratch {
             .expect("SPI TX scratch buffer must be valid for DMA"),
         )
     }};
+}
+
+/// I2C configuration at `clock` with a 10 ms per-byte timeout.
+/// A whole-transaction timeout also counts CPU time between steps and can fail without a bus fault.
+#[must_use]
+pub fn i2c_config(clock: Rate) -> I2cConfig {
+    I2cConfig::default()
+        .with_frequency(clock)
+        .with_software_timeout(SoftwareTimeout::PerByte(Duration::from_millis(10)))
 }
 
 /// Mutex-protected I2C bus shared by multiple devices
