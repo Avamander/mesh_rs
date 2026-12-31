@@ -161,7 +161,11 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> Lr20xxRadio<S, B, I, R> {
         RESTARTS.fetch_add(1, Ordering::Relaxed);
         BREAKS.fetch_add(1, Ordering::Relaxed);
         // `init_lora` writes the fallback mode after a reset or a cold sleep
-        if self.tcxo_set { self.write_fallback_mode().await } else { Ok(()) }
+        if self.tcxo_set {
+            self.write_fallback_mode().await
+        } else {
+            Ok(())
+        }
     }
 
     /// Set the mode entered after each packet to `standby`
@@ -681,7 +685,11 @@ impl<S: SpiDevice, B: Wait, I: Wait, R: Reset> RadioKind for Lr20xxRadio<S, B, I
     }
 
     async fn set_xosc_standby(&mut self, on: bool) -> Result<(), RadioError> {
-        let mode = if on { sys::StandbyMode::Xosc } else { sys::StandbyMode::Rc };
+        let mode = if on {
+            sys::StandbyMode::Xosc
+        } else {
+            sys::StandbyMode::Rc
+        };
         self.set_standby_mode(mode).await
     }
 

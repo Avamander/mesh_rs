@@ -359,9 +359,8 @@ pub(super) fn battery_assume(cmd: crate::console::BatteryAssumeCmd) {
             crate::power::note_on_cell(false);
         }
         if crate::flash_store::store_mounted()
-            && let Some(record) = crate::records::ConfigRecord::from_setting(
-                &mesh_core::proto::meshcore::NodeSetting::BatteryAssume(mv),
-            )
+            && let Some(record) =
+                crate::records::ConfigRecord::from_setting(&mesh_core::proto::meshcore::NodeSetting::BatteryAssume(mv))
         {
             crate::flash_store::persist_config(record);
         }

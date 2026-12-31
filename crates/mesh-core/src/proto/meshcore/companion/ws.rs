@@ -484,25 +484,57 @@ mod tests {
         let cases = [
             ("no origin", [&valid, "\r\n"].concat(), ACCEPTED),
             ("allowed origin", with("Origin: https://kn0.app"), ACCEPTED),
-            ("long unrelated header", with(&["Cookie: ", &"a".repeat(500)].concat()), ACCEPTED),
+            (
+                "long unrelated header",
+                with(&["Cookie: ", &"a".repeat(500)].concat()),
+                ACCEPTED,
+            ),
             ("null origin", with("Origin: null"), ORIGIN),
             ("other scheme", with("Origin: http://kn0.app"), ORIGIN),
             ("other port", with("Origin: https://kn0.app:8443"), ORIGIN),
-            ("allowed origin as a prefix", with("Origin: https://kn0.app.example.com"), ORIGIN),
+            (
+                "allowed origin as a prefix",
+                with("Origin: https://kn0.app.example.com"),
+                ORIGIN,
+            ),
             ("truncated origin", with(&truncated("Origin: https://kn0.app")), ORIGIN),
-            ("second origin", with("Origin: https://kn0.app\r\nOrigin: https://kn0.app"), ORIGIN),
+            (
+                "second origin",
+                with("Origin: https://kn0.app\r\nOrigin: https://kn0.app"),
+                ORIGIN,
+            ),
             ("space before the colon", with("Origin : https://example.com"), INVALID),
             ("CR inside a line", with("Ori\rgin: https://example.com"), INVALID),
             ("second key", with(KEY.trim_end()), INVALID),
             ("second version", with(VERSION.trim_end()), INVALID),
-            ("truncated key", [START, UPGRADE, VERSION, &truncated(KEY)].concat(), INVALID),
-            ("truncated version", [START, UPGRADE, &truncated(VERSION), KEY].concat(), INVALID),
+            (
+                "truncated key",
+                [START, UPGRADE, VERSION, &truncated(KEY)].concat(),
+                INVALID,
+            ),
+            (
+                "truncated version",
+                [START, UPGRADE, &truncated(VERSION), KEY].concat(),
+                INVALID,
+            ),
             ("no key", [START, UPGRADE, VERSION, "\r\n"].concat(), INVALID),
             ("no upgrade", [START, VERSION, KEY, "\r\n"].concat(), INVALID),
-            ("long request line", ["GET /", &spaces, " HTTP/1.0\r\n"].concat(), INVALID),
-            ("missing request target overlap", "GET HTTP/1.1\r\n".to_string(), INVALID),
+            (
+                "long request line",
+                ["GET /", &spaces, " HTTP/1.0\r\n"].concat(),
+                INVALID,
+            ),
+            (
+                "missing request target overlap",
+                "GET HTTP/1.1\r\n".to_string(),
+                INVALID,
+            ),
             ("other method", "POST / HTTP/1.1\r\n".to_string(), INVALID),
-            ("oversized header", [START, &"a: b\r\n".repeat(REQUEST_MAX / 6)].concat(), INVALID),
+            (
+                "oversized header",
+                [START, &"a: b\r\n".repeat(REQUEST_MAX / 6)].concat(),
+                INVALID,
+            ),
         ];
         for (name, request, expected) in cases {
             assert_eq!(handshake(&request), expected, "{name}");
@@ -523,7 +555,11 @@ mod tests {
             ("text inside a message", after_fragment(0x81), CLOSE_PROTOCOL_ERROR),
             ("fragmented ping", Vec::from([OP_PING]), CLOSE_PROTOCOL_ERROR),
             ("long ping", Vec::from([0x89, 0xFE]), CLOSE_PROTOCOL_ERROR),
-            ("64-bit length with its top bit set", Vec::from([0x82, 0xFF, 0x80]), CLOSE_PROTOCOL_ERROR),
+            (
+                "64-bit length with its top bit set",
+                Vec::from([0x82, 0xFF, 0x80]),
+                CLOSE_PROTOCOL_ERROR,
+            ),
             ("1-byte close payload", frame(0x88, 1, &[], &[3]), CLOSE_PROTOCOL_ERROR),
             ("text", Vec::from([0x81]), CLOSE_UNSUPPORTED_DATA),
             ("empty close", frame(0x88, 0, &[], &[]), CLOSE_NORMAL),
@@ -531,7 +567,9 @@ mod tests {
         ];
         for (name, bytes, expected) in cases {
             let mut decoder = Decoder::new();
-            let closed = bytes.iter().position(|&byte| decoder.feed(byte) == Decoded::Close(expected));
+            let closed = bytes
+                .iter()
+                .position(|&byte| decoder.feed(byte) == Decoded::Close(expected));
             assert_eq!(closed, Some(bytes.len() - 1), "{name}");
         }
     }
