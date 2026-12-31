@@ -50,13 +50,11 @@ use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::peripherals::I2C0;
 #[cfg(feature = "status-panel")]
 use esp_hal::time::Rate;
-#[cfg(feature = "status-panel")]
-use static_cell::StaticCell;
 
 #[cfg(feature = "status-panel")]
 use crate::panel::{Info, Panel};
 #[cfg(feature = "status-panel")]
-use crate::rail::{SharedVext, Vext};
+use crate::rail::SharedVext;
 
 /// Build-specific additions to the repeater and room images beyond the public build: the packet filter,
 /// extra store records and storage requests, engine hooks, and network uplinks.
@@ -698,15 +696,9 @@ pub struct PanelPins {
     pub reset: AnyPin<'static>,
     /// Pulled up, so a press reads low
     pub button: AnyPin<'static>,
-    /// The rail's switch, shared with the GNSS port
-    pub vext: AnyPin<'static>,
-    /// The level on [`PanelPins::vext`] that powers the rail
-    pub vext_on: Level,
+    /// The rail that powers the panel, shared with the GNSS port
+    pub vext: &'static SharedVext,
 }
-
-/// The peripheral rail's one owner, shared by the panel task
-#[cfg(feature = "status-panel")]
-static VEXT: StaticCell<SharedVext> = StaticCell::new();
 
 /// Spawn the status-panel task driving the SSD1306 OLED and reading the button.
 /// Repeaters open on the status pages and rooms open on the live post log.
@@ -720,14 +712,10 @@ pub fn spawn_panel<R: Role>(spawner: Spawner, boot: PanelBoot, pins: PanelPins) 
     let panel_rst = Output::new(pins.reset, Level::High, OutputConfig::default());
     let panel = ssd1306::Ssd1306::new(i2c, panel_rst, Delay, ssd1306::DEFAULT_ADDRESS);
     let button = Input::new(pins.button, InputConfig::default().with_pull(Pull::Up));
-    let vext: &'static SharedVext = VEXT.init(embassy_sync::blocking_mutex::Mutex::new(RefCell::new(Vext::new(
-        pins.vext,
-        pins.vext_on,
-    ))));
     let info = Info {
         node_name: boot.cfg.node_name,
         role: boot.cfg.role,
         address: boot.address,
     };
-    spawner.spawn(R::panel_task(panel, button, vext, info, boot.cmds, boot.state).expect("spawn panel"));
+    spawner.spawn(R::panel_task(panel, button, pins.vext, info, boot.cmds, boot.state).expect("spawn panel"));
 }

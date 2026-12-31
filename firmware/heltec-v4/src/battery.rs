@@ -2,8 +2,9 @@
 //! The sampling loop is `esp_common::battery`, and this module supplies the board's pin, divider ratio, and divider
 //! switch.
 //!
-//! VBAT reaches ADC1 on GPIO1 through a divider that ADC_CTRL (GPIO37) only connects while a reading is taken, so the
-//! divider draws nothing at rest.
+//! VBAT reaches ADC1 on GPIO1 through a divider.
+//! On the R2 board ADC_CTRL (GPIO37) only connects the divider while a reading is taken, so it draws nothing at rest.
+//! The R8 board does not have a divider switch.
 //! The reading is published to `firmware_common::battery`, which the panel's power page and the console line both read
 //! back.
 
@@ -16,26 +17,33 @@ use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::peripherals::{ADC1, GPIO1, GPIO37};
 use firmware_common::battery_floor::{Limits, LI_ION_WAKE_MV};
 
-/// The divider ratio in percent, where a plain half would be 200.
+/// The divider ratio of the R2 board in percent, where a plain half would be 200.
 /// The two upstream references differ (5.42 against Meshtastic's 5.12), so this value needs an on-hardware calibration
 /// check.
-const MULTIPLIER_PCT: i32 = 542;
+const R2_MULTIPLIER_PCT: i32 = 542;
+
+/// The divider ratio of the R8 board in percent, 4.9 * 1.035 in both upstream references
+const R8_MULTIPLIER_PCT: i32 = 507;
 
 /// ADC_CTRL settle before the divider output is stable
 const SETTLE: Duration = Duration::from_millis(10);
 
-/// Drives ADC_CTRL (GPIO37) so the divider only loads the cell while it is read
-struct AdcCtrl<'d>(Output<'d>);
+/// Drives ADC_CTRL (GPIO37) so the divider only loads the cell while it is read, or `None` without a divider switch
+struct AdcCtrl<'d>(Option<Output<'d>>);
 
 impl Gate for AdcCtrl<'_> {
     async fn open(&mut self) -> bool {
-        self.0.set_high();
-        Timer::after(SETTLE).await;
+        if let Some(pin) = &mut self.0 {
+            pin.set_high();
+            Timer::after(SETTLE).await;
+        }
         true
     }
 
     async fn close(&mut self) {
-        self.0.set_low();
+        if let Some(pin) = &mut self.0 {
+            pin.set_low();
+        }
     }
 }
 
@@ -48,7 +56,8 @@ fn sink(millivolts: u16, _percent: u8) {
 /// Pins of the battery divider
 pub struct Divider {
     pub vbat: GPIO1<'static>,
-    pub adc_ctrl: GPIO37<'static>,
+    /// The divider switch, `None` on the R8 board
+    pub adc_ctrl: Option<GPIO37<'static>>,
 }
 
 impl CellGauge for Divider {
@@ -59,7 +68,8 @@ impl CellGauge for Divider {
     };
 
     async fn read_once(&mut self, adc1: ADC1<'static>) -> Option<(i32, i32)> {
-        sampler(adc1, self.vbat.reborrow(), self.adc_ctrl.reborrow()).sample().await
+        let adc_ctrl = self.adc_ctrl.as_mut().map(|pin| pin.reborrow());
+        sampler(adc1, self.vbat.reborrow(), adc_ctrl).sample().await
     }
 
     fn task(self, adc1: ADC1<'static>) -> Result<SpawnToken<impl Sized>, SpawnError> {
@@ -67,13 +77,23 @@ impl CellGauge for Divider {
     }
 }
 
-/// Sampler of the divider, with ADC_CTRL low until the first sample
-fn sampler<'d>(adc1: ADC1<'static>, vbat: GPIO1<'d>, adc_ctrl: GPIO37<'d>) -> AdcSampler<GPIO1<'d>, AdcCtrl<'d>> {
+/// Sampler of the divider, with ADC_CTRL low until the first sample.
+/// The divider ratio is that of the R2 board with ADC_CTRL and that of the R8 board without it.
+fn sampler<'d>(
+    adc1: ADC1<'static>,
+    vbat: GPIO1<'d>,
+    adc_ctrl: Option<GPIO37<'d>>,
+) -> AdcSampler<GPIO1<'d>, AdcCtrl<'d>> {
     let mut config = AdcConfig::new();
     let pin = config.enable_pin_with_cal::<_, BatCal>(vbat, ATTENUATION);
     let adc = Adc::new(adc1, config);
-    let gate = AdcCtrl(Output::new(adc_ctrl, Level::Low, OutputConfig::default()));
-    AdcSampler::gated(adc, pin, MULTIPLIER_PCT, gate)
+    let multiplier_pct = if adc_ctrl.is_some() {
+        R2_MULTIPLIER_PCT
+    } else {
+        R8_MULTIPLIER_PCT
+    };
+    let gate = AdcCtrl(adc_ctrl.map(|pin| Output::new(pin, Level::Low, OutputConfig::default())));
+    AdcSampler::gated(adc, pin, multiplier_pct, gate)
 }
 
 #[embassy_executor::task]

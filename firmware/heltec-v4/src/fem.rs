@@ -1,7 +1,7 @@
 //! The front-end module between the SX1262 and the antenna.
 //!
-//! One firmware binary supports both hardware revisions, powered by the VFEM LDO (GPIO7) and
-//! enabled via CSD (GPIO2): the GC1109 on the V4.2 and the KCT8103L on the V4.3.
+//! One firmware binary supports both parts, powered by the VFEM LDO (GPIO7) and enabled via CSD
+//! (GPIO2): the GC1109 on the V4.2 and the KCT8103L on the V4.3 and the V4-R8.
 //! CSD's default pull level before it is driven identifies the fitted part (low for the GC1109,
 //! high for the KCT8103L).
 //!
@@ -20,12 +20,12 @@ use esp_hal::peripherals::{GPIO2, GPIO46, GPIO5, GPIO7};
 pub enum FemKind {
     /// V4.2: a PA against a fixed bypass, nothing switchable on receive
     Gc1109,
-    /// V4.3: a transmit path against a receive LNA the mode line can bypass
+    /// V4.3 and V4-R8: a transmit path against a receive LNA that the mode line can bypass
     Kct8103l,
 }
 
 impl FemKind {
-    /// The board model string the boot log and the build's uplinks report
+    /// The model of the R2 board fitted with this part, for the boot log and the build's uplinks
     #[must_use]
     pub fn model(self) -> &'static str {
         match self {
@@ -90,10 +90,11 @@ impl embedded_hal::digital::OutputPin for ControlPin {
 
 /// Power the FEM, identify the fitted part, and return the transmit switch for the radio.
 /// Restore any persisted `radio.fem.rxgain` before this, since it sets the mode line's rest level.
+/// `cps` is `None` on the R8 board, which has a KCT8103L and uses GPIO46 for the TX LED.
 pub async fn init(
     vfem: GPIO7<'static>,
     csd: GPIO2<'static>,
-    cps: GPIO46<'static>,
+    cps: Option<GPIO46<'static>>,
     ctx: GPIO5<'static>,
 ) -> (Fem, ControlPin) {
     // Building the driver releases any pad hold left on the pin, then drives the LDO high
@@ -106,25 +107,27 @@ pub async fn init(
     csd.apply_input_config(&InputConfig::default().with_pull(Pull::None));
     csd.set_input_enable(true);
     Timer::after_millis(1).await;
-    let kind = if csd.is_high() {
-        FemKind::Kct8103l
-    } else {
-        FemKind::Gc1109
-    };
+    let gc1109_cps = cps.filter(|_| csd.is_low());
     // Chip enable is held high for the node's life, and the other part's mode pin is left at reset
     csd.set_high();
     csd.apply_output_config(&OutputConfig::default());
     csd.set_output_enable(true);
 
-    let mode = match kind {
-        FemKind::Gc1109 => ControlPin::Plain(Output::new(cps, Level::Low, OutputConfig::default())),
-        FemKind::Kct8103l => {
+    let (kind, mode) = match gc1109_cps {
+        Some(cps) => (
+            FemKind::Gc1109,
+            ControlPin::Plain(Output::new(cps, Level::Low, OutputConfig::default())),
+        ),
+        None => {
             let rest = if firmware_common::sx1262::fem_rx_gain() {
                 Level::Low
             } else {
                 Level::High
             };
-            ControlPin::Mode(Output::new(ctx, rest, OutputConfig::default()))
+            (
+                FemKind::Kct8103l,
+                ControlPin::Mode(Output::new(ctx, rest, OutputConfig::default())),
+            )
         }
     };
     (Fem { kind, vfem, csd }, mode)

@@ -9,6 +9,7 @@ use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_hal::gpio::{Level, Output, OutputConfig, OutputPin};
+use static_cell::StaticCell;
 
 /// The peripheral rail shared by the panel and the GNSS port, powered while at least one consumer
 /// holds a claim.
@@ -21,6 +22,9 @@ pub struct Vext {
 /// Shared rail owner, which tasks briefly lock to update the reference count and enable pin
 pub type SharedVext = Mutex<CriticalSectionRawMutex, RefCell<Vext>>;
 
+/// The board's one peripheral rail
+static VEXT: StaticCell<SharedVext> = StaticCell::new();
+
 impl Vext {
     /// Initialize the rail in the off state, where `on` is the GPIO level that enables power
     #[must_use]
@@ -30,6 +34,12 @@ impl Vext {
             on,
             claims: 0,
         }
+    }
+
+    /// Initialize the board's rail in the off state for its consumers to share.
+    /// Called once at boot.
+    pub fn shared(pin: impl OutputPin + 'static, on: Level) -> &'static SharedVext {
+        VEXT.init(Mutex::new(RefCell::new(Vext::new(pin, on))))
     }
 
     /// Add a consumer, enabling the rail on the first claim

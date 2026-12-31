@@ -153,8 +153,7 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                 // PRG button
                 button: peripherals.GPIO0.into(),
                 // GPIO36 switches Vext active low on this board, so the rail powers on driven low
-                vext: peripherals.GPIO36.into(),
-                vext_on: Level::Low,
+                vext: rail::Vext::shared(peripherals.GPIO36, Level::Low),
             },
         );
     };

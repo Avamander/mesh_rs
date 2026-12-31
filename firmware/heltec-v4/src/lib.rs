@@ -1,5 +1,5 @@
 #![no_std]
-//! MeshCore firmware for the Heltec WiFi LoRa 32 V4 (ESP32-S3R2 + SX1262 with an external FEM).
+//! MeshCore firmware for the Heltec WiFi LoRa 32 V4 (ESP32-S3R2 or ESP32-S3R8 + SX1262 with an external FEM).
 //!
 //! Engine, radio, and identity logic are in `firmware-common`, while chip-level drivers and the
 //! headless boot sequence are in `esp-common`.
@@ -9,7 +9,8 @@
 //! The peripheral power rail, transmit LED, and OLED status pages are re-exported from `esp-common`.
 //!
 //! Two firmware binaries share this crate: a `repeater` (with Wi-Fi uplink) and a `room` server.
-//! Pin and RF settings follow the `heltec_v4` variant.
+//! Each binary supports the R2 and R8 boards, with the pins that differ selected by [`Variant`] at boot.
+//! Pin and RF settings follow the `heltec_v4` and `heltec_v4_r8` variants.
 //!
 //! The SX1262 transmits through an external front-end module detected at boot, and `tx_power_dbm`
 //! is radiated power because the FEM's gain is subtracted from the chip's output setting.
@@ -27,8 +28,11 @@ use esp_common::battery_hold::SleepPads;
 use esp_common::flash::Window;
 use esp_common::headless_node::{Board, ConsoleLink, RadioWiring, Role};
 use esp_hal::clock::CpuClock;
-use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{GPIO3, GPIO4, GPIO34, GPIO38, GPIO39, GPIO42, I2C1, SPI3, UART1, UART2};
+use esp_hal::efuse;
+use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
+use esp_hal::peripherals::{
+    GPIO3, GPIO4, GPIO34, GPIO37, GPIO38, GPIO39, GPIO42, GPIO46, I2C1, SPI3, UART1, UART2,
+};
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
@@ -48,7 +52,46 @@ pub mod node_config;
 pub mod radio;
 pub mod tasks;
 
-/// Duty the TX LED (GPIO35) rests at when lit, low enough to take the glare off the white part
+/// Board variant, named after the MCU's in-package PSRAM
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Variant {
+    /// ESP32-S3R2 with 2 MB of quad PSRAM: the V4.2 and V4.3
+    R2,
+    /// ESP32-S3R8 with 8 MB of octal PSRAM, which occupies GPIO33 to GPIO37: the V4-R8
+    R8,
+}
+
+impl Variant {
+    /// Read the variant from the PSRAM capacity in eFuse
+    fn detect() -> Variant {
+        /// Capacity value of an 8 MB part
+        const PSRAM_CAP_8_MB: u8 = 1;
+        // `PSRAM_CAP_3` is the highest of the three capacity bits
+        let high = efuse::read_field_le::<u8>(efuse::PSRAM_CAP_3);
+        let capacity = (high << 2) | efuse::read_field_le::<u8>(efuse::PSRAM_CAP);
+        if capacity == PSRAM_CAP_8_MB {
+            Variant::R8
+        } else {
+            Variant::R2
+        }
+    }
+}
+
+/// PSRAM mode and pins that differ between the R2 and R8 boards
+struct VariantPins {
+    psram: esp_common::psram::PsramMode,
+    /// Vext switch, active low on both boards
+    vext: AnyPin<'static>,
+    tx_led: AnyPin<'static>,
+    /// Battery divider switch
+    adc_ctrl: Option<GPIO37<'static>>,
+    /// Mode line of the GC1109
+    cps: Option<GPIO46<'static>>,
+    /// Enable line of the GNSS connector
+    vgnss_ctrl: Option<GPIO34<'static>>,
+}
+
+/// Duty the TX LED rests at when lit, low enough to take the glare off the white part
 pub const TX_LED_DUTY_PCT: u8 = 10;
 
 /// The `storage` partition at 0x81_0000 and the identity partition in the last sector of the 16 MB
@@ -60,7 +103,8 @@ pub const PARTITIONS: Window = Window::new(0x0081_0000, 0x007E_F000, 0x00FF_F000
 /// The SX1262 is powered in deep sleep and wakes on a falling edge of NSS (GPIO8), so NSS is held high.
 /// The FEM enable CSD (GPIO2) is held low, and then its LDO enable (GPIO7), whose external pull-up powers the FEM when
 /// the pad is undriven.
-/// Undriven, GPIO36 turns Vext off and GPIO37 disconnects the battery divider through their external resistors.
+/// Undriven, GPIO36 of the R2 board turns Vext off and GPIO37 disconnects the battery divider through their external
+/// resistors.
 const SLEEP_PADS: SleepPads = SleepPads {
     button: 0,
     held: &[(8, Level::High), (2, Level::Low), (7, Level::Low)],
@@ -81,11 +125,12 @@ pub use esp_common::rail;
 pub use esp_common::reset::full_system_reset;
 pub use esp_common::storage;
 
-/// Pins of the expansion and GNSS connectors and bus peripherals that no image of this board uses
+/// Pins of the expansion and GNSS connectors and bus peripherals that the shared boot does not use
 pub struct Spare {
     pub gpio3: GPIO3<'static>,
     pub gpio4: GPIO4<'static>,
-    pub gpio34: GPIO34<'static>,
+    /// `None` on the R8 board, where the PSRAM occupies the pin
+    pub gpio34: Option<GPIO34<'static>>,
     pub gpio38: GPIO38<'static>,
     pub gpio39: GPIO39<'static>,
     pub gpio42: GPIO42<'static>,
@@ -143,10 +188,32 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
     // Painted before any deep call chain runs, so the census can measure the stack high-water mark
     esp_common::census::paint_stack();
 
+    let variant = Variant::detect();
+    let pins = match variant {
+        Variant::R2 => VariantPins {
+            psram: esp_common::psram::PsramMode::QuadSpi,
+            vext: peripherals.GPIO36.into(),
+            tx_led: peripherals.GPIO35.into(),
+            adc_ctrl: Some(peripherals.GPIO37),
+            cps: Some(peripherals.GPIO46),
+            vgnss_ctrl: Some(peripherals.GPIO34),
+        },
+        Variant::R8 => VariantPins {
+            psram: esp_common::psram::PsramMode::OctalSpi,
+            vext: peripherals.GPIO40.into(),
+            tx_led: peripherals.GPIO46.into(),
+            adc_ctrl: None,
+            cps: None,
+            vgnss_ctrl: None,
+        },
+    };
+
     // The main region holds the engine, store boot reads and the radio blob
     esp_common::claim_heap!(main: 64 * 1024);
-    // 2 MB QSPI part registered last, so it serves as overflow and atomics are allocated internally
-    esp_common::psram::init(peripherals.PSRAM, esp_common::psram::PsramMode::QuadSpi);
+    // PSRAM registered last, so it serves as overflow and atomics are allocated internally
+    esp_common::psram::init(peripherals.PSRAM, pins.psram);
+
+    let vext = rail::Vext::shared(pins.vext, Level::Low);
 
     // The OLED status pages, on the panel task that owns the SSD1306 and reads the button
     #[cfg(feature = "oled")]
@@ -161,9 +228,7 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                 reset: peripherals.GPIO21.into(),
                 // PRG button
                 button: peripherals.GPIO0.into(),
-                // GPIO36 drives the gate of a P-FET, so Vext is on while the pin is low
-                vext: peripherals.GPIO36.into(),
-                vext_on: Level::Low,
+                vext,
             },
         );
     };
@@ -193,18 +258,26 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
             partitions: PARTITIONS,
             fem_settings: true,
             radio: move || async move {
+                // Vext of the R8 board also supplies the LoRa antenna boost, so claim it for the life of the node
+                if variant == Variant::R8 {
+                    vext.lock(|v| v.borrow_mut().claim());
+                }
                 // Power the FEM and use its mode line as the transmit switch.
                 // The FEM is the wiring's `hold`, kept for the node's life to keep its rail on.
                 let (fem, rf_switch_tx) = fem::init(
                     peripherals.GPIO7,
                     peripherals.GPIO2,
-                    peripherals.GPIO46,
+                    pins.cps,
                     peripherals.GPIO5,
                 )
                 .await;
-                info!("FEM: {=str}", fem.kind.model());
+                let model = match variant {
+                    Variant::R2 => fem.kind.model(),
+                    Variant::R8 => "Heltec-V4-R8",
+                };
+                info!("board: {=str}", model);
 
-                // Heltec WiFi LoRa 32 V4 + SX1262 wiring, matching the upstream variant pin for pin
+                // Heltec WiFi LoRa 32 V4 + SX1262 wiring, matching both upstream variants pin for pin
                 let nss = Output::new(peripherals.GPIO8, Level::High, OutputConfig::default());
                 let reset = Output::new(peripherals.GPIO12, Level::High, OutputConfig::default());
                 let busy = Input::new(peripherals.GPIO13, InputConfig::default().with_pull(Pull::None));
@@ -228,21 +301,21 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                     dio1,
                     // DIO2 switches the antenna, and the FEM's mode line is driven alongside it
                     rf_switch_tx: Some(rf_switch_tx),
-                    // Board model reported in uplinks, using the detected FEM revision
-                    model: fem.kind.model(),
+                    // Board model reported in uplinks, using the detected variant and FEM revision
+                    model,
                     rx_gain_switchable: fem.kind.rx_gain_switchable(),
                     hold: fem,
                 }
             },
             module: radio::MODULE,
             radio_task: X::radio_task,
-            // GPIO35 blinks dim on each transmit, its upstream role on this board
-            tx_led: move || led::tx_led(peripherals.LEDC, peripherals.GPIO35, TX_LED_DUTY_PCT),
+            // Blinks dim on each transmit, its upstream role on this board
+            tx_led: move || led::tx_led(peripherals.LEDC, pins.tx_led, TX_LED_DUTY_PCT),
             panel,
-            // Gated by ADC_CTRL
+            // Gated by ADC_CTRL on the R2 board
             battery: battery::Divider {
                 vbat: peripherals.GPIO1,
-                adc_ctrl: peripherals.GPIO37,
+                adc_ctrl: pins.adc_ctrl,
             },
             sleep_pads: SLEEP_PADS,
             sources: move |spawner: Spawner| {
@@ -251,7 +324,7 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                     Spare {
                         gpio3: peripherals.GPIO3,
                         gpio4: peripherals.GPIO4,
-                        gpio34: peripherals.GPIO34,
+                        gpio34: pins.vgnss_ctrl,
                         gpio38: peripherals.GPIO38,
                         gpio39: peripherals.GPIO39,
                         gpio42: peripherals.GPIO42,

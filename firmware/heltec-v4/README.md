@@ -1,23 +1,21 @@
 # Heltec WiFi LoRa 32 V4 firmware
 
-Two images for the Heltec WiFi LoRa 32 V4 (ESP32-S3R2 + SX1262 behind an external front-end module): a repeater and a
-room server.
-Both revisions, V4.2 (GC1109 FEM) and V4.3 (KCT8103L FEM), build into one image, and the fitted part is detected at
-boot.
+Two images for the Heltec WiFi LoRa 32 V4 (ESP32-S3 + SX1262 behind an external front-end module): a repeater and a room server.
+Each image supports the V4.2 (GC1109 FEM), the V4.3 (KCT8103L FEM) and the V4-R8 (ESP32-S3R8, KCT8103L FEM), and detects the board at boot.
 
 ## Spare pins and peripherals
 
 The closure passed to `run_repeater` and `run_room` receives these in `Spare`, for tasks that publish sensor readings.
 
-| Field              | Resource                                                   |
-|--------------------|------------------------------------------------------------|
-| `gpio3`, `gpio4`   | I2C SDA and SCL of the expansion kit's sensors             |
-| `gpio38`, `gpio39` | UART of the GNSS connector                                 |
-| `gpio34`           | Enable line of the GNSS connector, active low              |
-| `gpio42`           | Reset line of the GNSS connector, active low               |
-| `i2c1`             | `I2C1`                                                     |
-| `spi3`             | `SPI3`                                                     |
-| `uart1`, `uart2`   | `UART1` and `UART2`                                        |
+| Field              | Resource                                                                      |
+|--------------------|-------------------------------------------------------------------------------|
+| `gpio3`, `gpio4`   | I2C SDA and SCL of the expansion kit's sensors                                |
+| `gpio38`, `gpio39` | UART of the GNSS connector                                                    |
+| `gpio34`           | Enable line of the GNSS connector, active low, `None` on the V4-R8            |
+| `gpio42`           | Reset line of the GNSS connector, active low, or its enable line on the V4-R8 |
+| `i2c1`             | `I2C1`                                                                        |
+| `spi3`             | `SPI3`                                                                        |
+| `uart1`, `uart2`   | `UART1` and `UART2`                                                           |
 
 ## Battery
 
