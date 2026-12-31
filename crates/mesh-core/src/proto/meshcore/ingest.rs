@@ -50,18 +50,18 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let mut resolved_scope = None;
         // Local handling runs once per packet.
         // `None` drops the packet outright, and otherwise `for_us` is whether this node consumed it.
-        let for_us = if already.dispatch {
+        let for_us = if !pkt.is_decodable() {
+            // The payload layout is unknown, so the frame is only a relay candidate
+            false
+        } else if already.dispatch {
             // An earlier copy handled it locally without consuming it (a consumed packet closes
             // forwarding), so treat it as a relay candidate.
             false
         } else if in_transit {
-            // An ACK in transit is still matched against our pending sends, so one of ours resolves
-            // early, but it is never consumed here.
-            if pkt.payload_type == PayloadType::Ack as u8 {
-                let scope = transport::RxScope::Unscoped;
-                let _ = self.handle_local(&pkt, meta, st, now, out, Some(key), scope);
-            }
-            false
+            // An ACK in transit is matched against our pending sends, so one of ours resolves early
+            // and is not relayed.
+            pkt.payload_type == PayloadType::Ack as u8
+                && self.handle_local(&pkt, meta, st, now, out, Some(key), transport::RxScope::Unscoped) == Some(true)
         } else {
             // Resolving a scope hashes the payload once per region, so it runs only here.
             // A code matching no region of ours is surfaced once per first-seen packet, for a scan or a manual lookup.
@@ -110,7 +110,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         // copies are due.
         #[cfg(feature = "repeater")]
         let ack_hold_ms = match pkt.payload.first() {
-            Some(&ctrl) if pkt.payload_type == PayloadType::Multipart as u8 => (u16::from(ctrl >> 4) + 1) * 300,
+            Some(&ctrl) if pkt.is_decodable() && pkt.payload_type == PayloadType::Multipart as u8 => {
+                (u16::from(ctrl >> 4) + 1) * 300
+            }
             _ => 0,
         };
         // The relay filter runs ahead of the stock checks, returning a flood ADVERT's origin for
@@ -158,7 +160,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
                 // A DIRECT ACK relay is held for the direct retransmit delay, and an unwrapped MULTIPART ACK also for
                 // its remaining copies.
                 // Wrapped copies then go 300 ms apart, the plain copy last.
-                let direct_ack = fwd.route.is_direct() && fwd.payload_type == PayloadType::Ack as u8;
+                let direct_ack =
+                    fwd.is_decodable() && fwd.route.is_direct() && fwd.payload_type == PayloadType::Ack as u8;
                 let mut pacing = TxPacing::Relay {
                     after_ms: if direct_ack { ack_hold_ms } else { 0 },
                 };

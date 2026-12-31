@@ -41,6 +41,8 @@ fn parse_table() {
     let setperm = format!("setperm {hex} 195");
     let setperm_over_byte = format!("setperm {hex} 256");
     let setperm_no_role = format!("setperm {hex}");
+    let owner_at_cap = format!("set owner.info |{}", "x".repeat(118));
+    let owner_past_cap = format!("set owner.info |{}", "x".repeat(119));
 
     let cases: Vec<(&str, AdminCommand)> = alloc::vec![
         // `set name` and `set owner.info` keep the multi-word remainder as the value
@@ -51,6 +53,14 @@ fn parse_table() {
         (
             "set owner.info Alice <a@b>",
             AdminCommand::Set(NodeSetting::OwnerInfo(b"Alice <a@b>".to_vec()))
+        ),
+        (
+            owner_at_cap.as_str(),
+            AdminCommand::Set(NodeSetting::OwnerInfo([b"\n".as_slice(), &[b'x'; 118]].concat()))
+        ),
+        (
+            owner_past_cap.as_str(),
+            AdminCommand::Invalid(Invalid::new("owner.info", OWNER_INFO))
         ),
         (
             "set flood.max.advert 3",

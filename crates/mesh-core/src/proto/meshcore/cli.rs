@@ -467,6 +467,9 @@ const WAKE_MINUTES: Expect = Expect::Range {
 };
 #[cfg(feature = "rtc-wake")]
 const WAKE_MINUTES_MAX: u16 = 28 * 24 * 60 - 2;
+/// Longest `owner.info` text in bytes, matching upstream so an owner-info reply fits one packet
+const MAX_OWNER_INFO_LEN: usize = 119;
+const OWNER_INFO: Expect = Expect::Form("at most 119 bytes");
 const RADIO_FORM: Expect = Expect::Form("freq,bw,sf,cr");
 
 #[cfg(feature = "repeater")]
@@ -762,7 +765,12 @@ fn parse_set(param: &str, value: &str) -> AdminCommand {
             .map_or(AdminCommand::Invalid(Invalid::new("lon", LON)), AdminCommand::SetLon);
     }
     if param == "owner.info" {
-        return AdminCommand::Set(NodeSetting::OwnerInfo(value.as_bytes().to_vec()));
+        // `|` separates lines on the CLI and is stored as a newline
+        return if value.len() <= MAX_OWNER_INFO_LEN {
+            AdminCommand::Set(NodeSetting::OwnerInfo(value.replace('|', "\n").into_bytes()))
+        } else {
+            AdminCommand::Invalid(Invalid::new("owner.info", OWNER_INFO))
+        };
     }
     // The three telemetry modes are stored as one byte, so each key sets its class and keeps the other two
     if let Some((key, class)) = telemetry_class(param) {

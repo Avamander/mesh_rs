@@ -379,6 +379,34 @@ fn scope_precedence() {
     }
 }
 
+// A group text past the length limit is cut before the character that crosses it, so receivers get valid UTF-8
+#[test]
+fn long_text_cut_at_character() {
+    let ch = GroupChannel::from_psk(&[0x11u8; 16]).unwrap();
+    let cfg = Config {
+        channels: vec![ch.clone()],
+        ..Config::default()
+    };
+    let (mut proto, mut state) = MeshCoreProto::new(ident(1, Role::Chat), cfg);
+    let limit = limits::max_group_text_len(proto.identity.name.len());
+    let mut out = Vec::new();
+    proto
+        .build(
+            Command::SendGroupText {
+                channel_idx: 0,
+                text: [vec![b'x'; limit - 1], "é".as_bytes().to_vec()].concat(),
+                timestamp: None,
+                token: None,
+            },
+            &mut state,
+            0,
+            &mut out,
+        )
+        .unwrap();
+    let msg = ch.parse(&Frame::parse(&reply_bytes(&out)).unwrap().payload).unwrap();
+    assert_eq!(msg.text, vec![b'x'; limit - 1]);
+}
+
 // SetChannelScope mutates the configured slot in place, delivers the whole channel to the driver
 // for persistence, ignores a pinned slot, and rejects an empty one.
 #[test]

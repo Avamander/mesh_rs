@@ -268,6 +268,10 @@ pub enum Command {
     /// Snapshot this node's runtime config for companion readbacks.
     /// Emits [`Event::SelfInfo`] echoing `token` without sending a wire packet.
     GetSelfInfo { token: Option<u64> },
+    /// Read the local node's telemetry with every permission class, without sending a wire packet.
+    /// Emits [`Event::Telemetry`] echoing `token`, with the local node's key as `from`.
+    /// Without a telemetry source the reply is a voltage record of 0 V.
+    GetSelfTelemetry { token: Option<u64> },
     /// Run a frame CLI line (`CMD_RUN_CLI_COMMAND`) through the node CLI at local trust (sender
     /// timestamp 0).
     /// Emits [`Event::CliReply`] echoing `token`, with `handled: false` when unrecognized so the
@@ -649,6 +653,10 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             Command::GetAdvertPath { public_key, token } => Self::build_get_advert_path(public_key, token, st, out),
             Command::GetSelfInfo { token } => self.build_get_self_info(token, out),
+            Command::GetSelfTelemetry { token } => {
+                self.build_get_self_telemetry(token, out);
+                Ok(())
+            }
             Command::RunCli { line, token } => {
                 self.run_frame_cli(&line, token, st, now, out);
                 Ok(())
@@ -1023,7 +1031,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let stamp = timestamp.unwrap_or(self.unix_time);
         // Truncate at the first NUL and clamp to the maximum group text length
         let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
-        text.truncate(end.min(limits::max_group_text_len(self.identity.name.len())));
+        text.truncate(end);
+        let max_len = limits::max_group_text_len(self.identity.name.len());
+        text.truncate(crate::text::truncate_utf8(&text, max_len).len());
         let channel_hash = Self::channel_at(st, channel_idx)?.channel_hash();
         let payload =
             Self::channel_at(st, channel_idx)?.build(txt::TxtType::Plain, 0, stamp, &self.identity.name, &text)?;
@@ -1708,6 +1718,20 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let info = alloc::boxed::Box::new(self.self_info_snapshot());
         out.push(Action::Deliver(Event::SelfInfo { info, token }));
         Ok(())
+    }
+
+    fn build_get_self_telemetry(&self, token: Option<u64>, out: &mut Vec<Action<Event>>) {
+        let readings = self.cfg.self_telemetry.as_ref().map_or_else(
+            || response::SelfTelemetry::default().records(),
+            response::SelfTelemetry::records,
+        );
+        out.push(Action::Deliver(Event::Telemetry {
+            from: self.identity.public_key(),
+            reflected_timestamp: 0,
+            lpp: alloc::boxed::Box::new(response::encode_records(&readings)),
+            readings: alloc::boxed::Box::new(readings),
+            token,
+        }));
     }
 
     /// Wrap a contact's raw advert in an export packet (FLOOD, empty path, where the reference

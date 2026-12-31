@@ -415,6 +415,20 @@ fn direct_relays_by_next_hop() {
         assert!(fwd.path.hops().is_empty());
     }
 
+    // An ACK is relayed as plain DIRECT, while other types and undecoded versions keep their transport codes
+    for (pt, version, want) in [
+        (PayloadType::Ack, 0, (RouteType::Direct, None)),
+        (PayloadType::TxtMsg, 0, (RouteType::TransportDirect, Some([7, 8]))),
+        (PayloadType::Ack, 1, (RouteType::TransportDirect, Some([7, 8]))),
+    ] {
+        let mut frame = mk(pt as u8, vec![1, 2, 3, 4]);
+        frame.route = RouteType::TransportDirect;
+        frame.transport_codes = Some([7, 8]);
+        frame.version = version;
+        let fwd = forward(&repeater(), frame, &our_key()).unwrap();
+        assert_eq!((fwd.route, fwd.transport_codes), want, "{pt:?} v{version}");
+    }
+
     // The trace handler processes TRACE, so it is never generically relayed, even when the hop
     // matches our prefix.
     let trace = mk(PayloadType::Trace as u8, vec![0u8; 9]); // a minimal trace header
@@ -449,4 +463,9 @@ fn direct_multipart_ack_resent() {
     // a non-ACK inner is dropped, not relayed
     let txt_ctrl = (1 << 4) | PayloadType::TxtMsg as u8;
     assert!(forward(&repeater(), mk(txt_ctrl, &[1, 2, 3, 4]), &our_key()).is_none());
+    // an undecoded version is relayed whole
+    let mut v1 = mk(ctrl, &[0xDE, 0xAD, 0xBE, 0xEF]);
+    v1.version = 1;
+    let fwd = forward(&repeater(), v1.clone(), &our_key()).unwrap();
+    assert_eq!((fwd.payload_type, fwd.payload), (v1.payload_type, v1.payload));
 }

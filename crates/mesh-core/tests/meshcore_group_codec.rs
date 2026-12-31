@@ -55,6 +55,14 @@ fn text_roundtrip() {
             ch.key_len * 8
         );
     }
+
+    // Golden vector for a 256-bit key, whose MAC is keyed over all 32 bytes
+    let wire = [
+        0x3a, 0x9c, 0x82, 0x59, 0x7f, 0xa8, 0x3c, 0xa8, 0xfe, 0x1c, 0x44, 0x42, 0xb2, 0x31, 0x43, 0x8c, 0xbb, 0xe1,
+        0x43,
+    ];
+    let ch = GroupChannel::from_psk(&[0x7Eu8; 32]).unwrap();
+    assert_eq!(ch.build(TxtType::Plain, 0, 0x1122_3344, b"alice", b"hi").unwrap(), wire);
 }
 
 // A payload for one channel must not parse under a different channel: a differing 1-byte hash is
@@ -102,7 +110,7 @@ fn name_split_edge_cases() {
     let inner = txt::build(1, TxtType::Plain, 0, b"nodelim");
     let mut bare = Vec::new();
     bare.push(ch.channel_hash());
-    bare.extend_from_slice(&dm::encrypt_then_mac_group(&ch.secret, &inner).unwrap());
+    bare.extend_from_slice(&dm::encrypt_then_mac(&ch.secret, &inner).unwrap());
     let msg = ch.parse(&bare).unwrap();
     assert_eq!(msg.name, b"");
     assert_eq!(msg.text, b"nodelim");
@@ -188,6 +196,6 @@ fn data_len_past_inner() {
     let inner = [0x34u8, 0x12, 200];
     let mut payload = Vec::new();
     payload.push(ch.channel_hash());
-    payload.extend_from_slice(&dm::encrypt_then_mac_group(&ch.secret, &inner).unwrap());
+    payload.extend_from_slice(&dm::encrypt_then_mac(&ch.secret, &inner).unwrap());
     assert_eq!(ch.parse_data(&payload), Err(ProtoError::Truncated));
 }

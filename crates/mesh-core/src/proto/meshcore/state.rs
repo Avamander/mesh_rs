@@ -1601,7 +1601,7 @@ impl State {
         // The receiver re-parses a pushed post as a C string and ACKs the truncated text, so bytes
         // past a NUL would make its ACK never match the CRC stored for the push.
         let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
-        let text = &text[..end.min(MAX_POST_TEXT_LEN)];
+        let text = crate::text::truncate_utf8(&text[..end], MAX_POST_TEXT_LEN);
         self.posts.push(RoomPost {
             author,
             timestamp,
@@ -1759,30 +1759,36 @@ impl State {
         has_slot.then_some(PERM_ADMIN | PERM_ALERTS_LOW | PERM_ALERTS_HIGH)
     }
 
-    /// Provision or update `pubkey`'s ACL permissions.
-    /// A guest-role byte removes the entry (the default, not persisted).
-    /// A full table evicts the oldest non-admin, and an all-admin table drops the newcomer.
+    /// Provision or update `pubkey`'s ACL permissions, applied to its live session too.
+    /// A guest-role byte removes the entry (the default, not persisted) and ends the session.
+    /// A full table evicts the oldest non-admin and ends its session, and an all-admin table drops the newcomer.
     pub fn set_acl(&mut self, pubkey: [u8; 32], perms: u8) {
         if perms & PERM_ROLE_MASK == 0 {
             self.acl.retain(|e| e.pubkey != pubkey);
+            self.sessions.retain(|s| s.client != pubkey);
             return;
         }
         if let Some(e) = self.acl.iter_mut().find(|e| e.pubkey == pubkey) {
             e.perms = perms;
-            return;
+        } else {
+            if self.acl.len() >= MAX_ACL {
+                // Evict the first non-admin to make room, and a table full of admins drops the newcomer
+                let Some(pos) = self.acl.iter().position(|e| e.perms & PERM_ROLE_MASK != PERM_ADMIN) else {
+                    return;
+                };
+                let evicted = self.acl.remove(pos);
+                self.sessions.retain(|s| s.client != evicted.pubkey);
+            }
+            self.acl.push(AclEntry {
+                pubkey,
+                perms,
+                ..AclEntry::default()
+            });
         }
-        if self.acl.len() >= MAX_ACL {
-            // Evict the first non-admin to make room, and a table full of admins drops the newcomer
-            let Some(pos) = self.acl.iter().position(|e| e.perms & PERM_ROLE_MASK != PERM_ADMIN) else {
-                return;
-            };
-            self.acl.remove(pos);
+        if let Some(session) = self.session_mut(&pubkey) {
+            session.perms = perms;
+            session.shared_login = false;
         }
-        self.acl.push(AclEntry {
-            pubkey,
-            perms,
-            ..AclEntry::default()
-        });
     }
 
     /// Configure a group channel (pre-shared key).

@@ -133,8 +133,10 @@ fn undecodable_flood_relayed() {
     // (payload type, payload version)
     let cases = [
         (PayloadType::Req, 0),
-        // Future wire format tagged as payload version 1
+        // Future wire format tagged as payload version 1, which a v0 parse of an advert would drop
         (PayloadType::TxtMsg, 1),
+        (PayloadType::Advert, 1),
+        (PayloadType::GrpTxt, 1),
     ];
     for (payload_type, version) in cases {
         let bob = ident(2, Role::Repeater);
@@ -167,6 +169,35 @@ fn undecodable_flood_relayed() {
             cfg!(feature = "repeater"),
             "a repeater relays it opaquely"
         );
+    }
+
+    // A v1 frame does not mark the v0 packet with the same payload as seen
+    #[cfg(feature = "repeater")]
+    {
+        let (mut eng, mut state) = NodeEngine::<MeshCoreProto>::new(ident(2, Role::Repeater), Config::default());
+        for version in [1, 0] {
+            let mut frame = Frame::originate(
+                RouteType::Flood,
+                PayloadType::TxtMsg,
+                Path::empty(1).unwrap(),
+                vec![0x99; 20],
+            );
+            frame.version = version;
+            let mut out = Vec::new();
+            eng.handle(
+                &mut state,
+                Input::RawRx {
+                    frame: &frame.serialize().unwrap(),
+                    meta: None,
+                    now: 0,
+                },
+                &mut out,
+            );
+            assert!(
+                out.iter().any(|o| matches!(o, Output::Tx { .. })),
+                "v{version} is relayed"
+            );
+        }
     }
 }
 

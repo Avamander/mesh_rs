@@ -961,18 +961,15 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     }
 
     /// Format the ACL for `get acl`: an `ACL:` header then `perms pubkey` lines (2-hex perms, full
-    /// pubkey hex), skipping the zero-permission (guest/cleared) entries, cut at the frame budget.
+    /// pubkey hex), skipping the zero-permission (guest/cleared) entries.
+    /// The command is local only, and a companion reply longer than one frame is split into several.
     fn format_acl(st: &State) -> String {
-        const BUDGET: usize = 134;
         let mut s = String::from("ACL:");
         for entry in &st.acl {
             if entry.perms == 0 {
                 continue;
             }
             let line = alloc::format!("\n{:02x} {}", u32::from(entry.perms), crate::hex::encode(&entry.pubkey));
-            if s.len() + line.len() > BUDGET {
-                break;
-            }
             s.push_str(&line);
         }
         s
@@ -1043,7 +1040,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             GetKey::MultiAcks => alloc::format!("{}", u32::from(cfg.multi_acks)),
             GetKey::ManualAdd => on_off(cfg.autoadd.manual_add),
-            GetKey::OwnerInfo => String::from_utf8_lossy(&cfg.owner_info).into_owned(),
+            GetKey::OwnerInfo => String::from_utf8_lossy(&cfg.owner_info).replace('\n', "|"),
             GetKey::LocalAdvertInterval => {
                 alloc::format!("{}", cfg.local_advert_interval.map(|ms| ms / (60 * 1000)).unwrap_or(0))
             }

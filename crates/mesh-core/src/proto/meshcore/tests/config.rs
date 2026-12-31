@@ -725,6 +725,9 @@ fn admin_cli_reflects_prefix() {
         ("4F|set nope 1", "4F|Error: unknown setting"),
         ("4F|get nope", "4F|Error: unknown setting"),
         ("4F|get config", "4F|All defaults"),
+        ("set owner.info Alice|Ops", "OK"),
+        ("get owner.info", "> Alice|Ops"),
+        ("get config", "set owner.info Alice|Ops"),
     ];
     for (ts, (line, expected)) in (4000..).zip(cases) {
         let inner = txt::build(ts, txt::TxtType::CliData, 0, line.as_bytes());
@@ -760,6 +763,7 @@ fn admin_cli_reflects_prefix() {
             .expect("the admin decodes the reply");
         assert_eq!(core::str::from_utf8(&text), Ok(expected), "{line}");
     }
+    assert_eq!(node.cfg.owner_info, b"Alice\nOps", "clients receive separate lines");
 }
 
 // A CLI reply sent back to the node with its dest and src hash bytes swapped decrypts as a CLI text from the admin

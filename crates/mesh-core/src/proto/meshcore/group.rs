@@ -1,10 +1,8 @@
 //! Group channels (GRP_TXT = 0x05 / GRP_DATA = 0x06).
 //!
 //! Wire layout: `[ channel_hash(1) || mac(2) || ciphertext ]`, the same encrypt-then-MAC primitive as DMs, but keyed by
-//! the channel PSK instead of an ECDH secret: AES-128 key = `secret[..16]`, and the HMAC is keyed over the 16-byte PSK
-//! (`secret[..16]`), not the whole buffer.
-//! A 128-bit channel's upper 16 bytes are zero, so this tags identically to keying over all 32.
-//! A 256-bit PSK keys the HMAC over its lower half only, so the two differ.
+//! the channel PSK instead of an ECDH secret: AES-128 key = `secret[..16]`, HMAC key = the whole 32-byte buffer.
+//! The upper 16 bytes are zero for a 128-bit channel.
 //! `channel_hash = SHA-256(secret[..key_len])[0]`.
 //!
 //! `GRP_TXT` plaintext mirrors `TXT_MSG` (`ts || control || text`) and prepends the sender name
@@ -24,6 +22,7 @@ use super::limits::max_group_text_len;
 use super::reader::Reader;
 use super::txt::TxtType;
 use super::{dm, txt};
+use crate::text::truncate_utf8;
 use crate::types::ProtoError;
 
 /// Largest locally originated GRP_DATA blob.
@@ -119,7 +118,7 @@ impl GroupChannel {
     /// The inner plaintext uses the `TXT_MSG` layout `ts || control || "name: text"`.
     /// The sender name is prepended into the text because a group packet has no separate sender field, and the text is
     /// truncated so the combined payload fits [`MAX_TEXT_LEN`](super::limits::MAX_TEXT_LEN).
-    /// It is sealed with the channel PSK via encrypt-then-MAC, with the MAC keyed over the 16-byte PSK.
+    /// It is sealed with the channel PSK via encrypt-then-MAC.
     ///
     /// # Errors
     /// [`ProtoError::Decrypt`] if the cipher layer rejects the (block-aligned) inner.
@@ -131,10 +130,10 @@ impl GroupChannel {
         name: &[u8],
         text: &[u8],
     ) -> Result<Vec<u8>, ProtoError> {
-        let text = text.get(..max_group_text_len(name.len())).unwrap_or(text);
+        let text = truncate_utf8(text, max_group_text_len(name.len()));
         let folded = fold_name(name, text);
         let inner = txt::build(timestamp, txt_type, attempt, &folded);
-        let sealed = dm::encrypt_then_mac_group(&self.secret, &inner)?;
+        let sealed = dm::encrypt_then_mac(&self.secret, &inner)?;
         let mut payload = Vec::with_capacity(1 + sealed.len());
         payload.push(self.channel_hash());
         payload.extend_from_slice(&sealed);
@@ -157,7 +156,7 @@ impl GroupChannel {
         if hash != self.channel_hash() {
             return Err(ProtoError::Other("group channel hash mismatch"));
         }
-        let raw = dm::mac_then_decrypt_group(&self.secret, sealed)?;
+        let raw = dm::mac_then_decrypt(&self.secret, sealed)?;
         let inner = txt::parse(&raw)?;
         // Group text is only ever TXT_TYPE_PLAIN.
         // Any other inner type is rejected, e.g. a SIGNED_PLAIN whose 4-byte sender prefix would be mistaken for
@@ -202,7 +201,7 @@ impl GroupChannel {
         )]
         inner.push(data.len() as u8);
         inner.extend_from_slice(data);
-        let sealed = dm::encrypt_then_mac_group(&self.secret, &inner)?;
+        let sealed = dm::encrypt_then_mac(&self.secret, &inner)?;
         let mut payload = Vec::with_capacity(1 + sealed.len());
         payload.push(self.channel_hash());
         payload.extend_from_slice(&sealed);
@@ -225,7 +224,7 @@ impl GroupChannel {
         if hash != self.channel_hash() {
             return Err(ProtoError::Other("group channel hash mismatch"));
         }
-        let mut raw = dm::mac_then_decrypt_group(&self.secret, sealed)?;
+        let mut raw = dm::mac_then_decrypt(&self.secret, sealed)?;
         let mut r = Reader::new(&raw);
         let data_type = r.u16_le()?;
         let data_len = usize::from(r.u8()?);

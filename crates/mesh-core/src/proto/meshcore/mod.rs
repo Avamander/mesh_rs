@@ -1118,10 +1118,7 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
     }
 
     fn dedup_key(&self, pkt: &Frame) -> DedupKey {
-        // packet hash: SHA-256 over the payload-type byte, the path_len for TRACE, then the payload, truncated to 8
-        // bytes.
-        // Path bytes are excluded so a forwarder mutating the path keeps the key.
-        DedupKey(u64::from_le_bytes(pkt.packet_hash8()))
+        DedupKey(pkt.seen_key())
     }
 
     // A copy of a packet seen before counts toward the GET_STATUS duplicate totals, split by route

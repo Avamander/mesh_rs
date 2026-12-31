@@ -14,10 +14,9 @@ pub const MAX_PAYLOAD: usize = 184;
 pub const MAX_PATH_SIZE: usize = 64;
 /// Max hop count: encoded in the low 6 bits (0..=5) of `path_length`, allowing 0..=63
 pub const MAX_HOP_COUNT: usize = 63;
-/// Highest payload-format version this implementation accepts. v0 is the only format this implementation decodes
-/// (1-byte hashes,
-/// 2-byte MAC). v1 is a reserved future format this implementation accepts but never decodes, so a repeater still
-/// relays it opaquely instead of dropping it. v2-v3 are reserved and rejected.
+/// Highest payload-format version this implementation accepts.
+/// v0 is the only format it decodes (1-byte hashes, 2-byte MAC), and v2-v3 are rejected.
+/// Divergence: upstream drops the reserved v1 at parse, where a repeater here relays it without decoding the payload.
 pub const MAX_PAYLOAD_VERSION: u8 = 1;
 
 /// Routing mode (header bits 0-1, `ROUTE_TYPE_*` `0x00..=0x03`).
@@ -355,13 +354,44 @@ impl Frame {
         2 + codes_len + self.path.hops().len() + self.payload.len()
     }
 
-    /// Packet hash truncated to 8 bytes: the dedup key.
+    /// Whether the payload is in the v0 format, the only one decoded
+    #[must_use]
+    pub fn is_decodable(&self) -> bool {
+        self.version == 0
+    }
+
+    /// Packet hash truncated to 8 bytes, as reported by observers.
     ///
     /// SHA-256 over: the payload-type byte, then (TRACE only, since those revisit nodes on the
     /// return path) the 2-byte little-endian `path_len`, then the payload.
     /// Path bytes are otherwise excluded so forwarders that mutate the path don't change the hash.
     #[must_use]
     pub fn packet_hash8(&self) -> [u8; 8] {
+        self.hash8(&self.payload)
+    }
+
+    /// Key of the frame in the seen table.
+    ///
+    /// The [`packet_hash8`](Self::packet_hash8), except that a MULTIPART ACK is hashed without its control byte, so all
+    /// wrapped copies of an ACK share a key that differs from the key of the plain ACK.
+    /// The version is mixed in, so an undecoded v1 frame does not mark a v0 packet with the same payload as seen.
+    #[must_use]
+    pub fn seen_key(&self) -> u64 {
+        let payload = match self.payload.split_first() {
+            Some((&ctrl, inner))
+                if self.is_decodable()
+                    && self.payload_type == PayloadType::Multipart as u8
+                    && ctrl & 0x0F == PayloadType::Ack as u8
+                    && inner.len() >= 4 =>
+            {
+                inner
+            }
+            _ => self.payload.as_slice(),
+        };
+        u64::from_le_bytes(self.hash8(payload)) ^ u64::from(self.version)
+    }
+
+    fn hash8(&self, payload: &[u8]) -> [u8; 8] {
         let t = self.payload_type & 0x0F;
         // `path_len` is hashed as 2 LE bytes though the value fits one
         let path_len = if t == PayloadType::Trace as u8 {
@@ -370,7 +400,7 @@ impl Frame {
             [0, 0]
         };
         let trace = usize::from(t == PayloadType::Trace as u8);
-        let frags: [&[u8]; 3] = [&[t], &path_len[..2 * trace], self.payload.as_slice()];
+        let frags: [&[u8]; 3] = [&[t], &path_len[..2 * trace], payload];
         let digest = crate::crypto::sha256(&frags);
         let mut out = [0u8; 8];
         out.copy_from_slice(&digest[..8]);
@@ -393,8 +423,6 @@ impl Frame {
         let route = RouteType::from_bits(hdr);
         let payload_type = (hdr >> 2) & 0x0F;
         let version = (hdr >> 6) & 0x03;
-        // v0 and the reserved v1 are both forwarded, so a repeater relays a future-version flood
-        // opaquely. A v1 frame we can't decrypt falls through local handling and is forwarded on.
         if version > MAX_PAYLOAD_VERSION {
             return Err(ProtoError::BadHeader);
         }

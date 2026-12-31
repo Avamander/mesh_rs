@@ -550,8 +550,7 @@ pub struct Config {
     /// Public hashtag channel names advertised in anonymous channels replies
     pub advertised_channels: Vec<Vec<u8>>,
     /// Extra DIRECT ACK copies: an origin sends one MULTIPART-wrapped duplicate ahead of the plain
-    /// ACK when > 0, and relays forward up to the configured count (each wrapper byte producing a
-    /// distinct packet hash).
+    /// ACK when > 0, and relays send the configured count of wrapped copies ahead of the plain ACK.
     /// `0` sends a single ACK (default 1).
     pub multi_acks: u8,
     /// Contact auto-add policy applied to inbound adverts (default: auto-add everything)

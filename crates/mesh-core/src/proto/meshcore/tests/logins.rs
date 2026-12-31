@@ -1748,6 +1748,45 @@ fn setperm_blank_password() {
     assert_eq!(st.acl_perms(&client.public_key()), Some(3));
     server.build(perm(0), &mut st, 0, &mut sink).unwrap();
     assert_eq!(st.acl_perms(&client.public_key()), None);
+
+    // A live session follows setperm, and a revoked client's later guest login receives the guest role.
+    // Fields: session perms, shared login, setperm, session perms afterwards, grant of a guest login afterwards.
+    let cases = [
+        (PERM_ACL_ADMIN, false, 0, None, (PERM_ACL_GUEST, true)),
+        (
+            PERM_ACL_ADMIN,
+            false,
+            PERM_ACL_READ_ONLY,
+            Some(PERM_ACL_READ_ONLY),
+            (PERM_ACL_READ_ONLY, false),
+        ),
+        (
+            PERM_ACL_GUEST,
+            true,
+            PERM_ACL_ADMIN,
+            Some(PERM_ACL_ADMIN),
+            (PERM_ACL_ADMIN, false),
+        ),
+    ];
+    let key = client.public_key();
+    for (before, shared_login, set, after, guest_grant) in cases {
+        let label = alloc::format!("{before} set to {set}");
+        let mut st = State::default();
+        st.sessions.push(Session {
+            client: key,
+            perms: before,
+            shared_login,
+            last_msg_ts: 77,
+            ..Session::default()
+        });
+        server.build(perm(set), &mut st, 0, &mut sink).unwrap();
+        assert_eq!(st.session_perms(&key), after, "{label}");
+        assert_eq!(st.shared_login_grant(&key, PERM_ACL_GUEST), guest_grant, "{label}");
+        assert!(
+            st.sessions.iter().all(|s| s.last_msg_ts == 77),
+            "{label}: watermark lost"
+        );
+    }
 }
 
 // REQ timestamps and CLI text timestamps are gated separately, so neither kind blocks the other, and a replayed REQ
@@ -2483,9 +2522,12 @@ fn room_paused_member_recovery() {
         "a fresh login re-baselines the post-dedup clock"
     );
 
-    // Retained post text stops at the first NUL
+    // Retained post text stops at the first NUL, and at a character boundary when it is too long
     st.add_post(member, b"hi\0hidden", 7_000, 3_000);
     assert_eq!(st.posts[0].text, b"hi");
+    let split = [vec![b'x'; state::MAX_POST_TEXT_LEN - 1], "é".as_bytes().to_vec()].concat();
+    st.add_post(member, &split, 7_001, 3_000);
+    assert_eq!(st.posts[1].text, vec![b'x'; state::MAX_POST_TEXT_LEN - 1]);
 }
 
 // Only a guest is barred from posting: a read-only client (ACL-provisioned, blank-password

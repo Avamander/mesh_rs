@@ -485,6 +485,7 @@ pub enum Event {
     /// Decoded `ProtocolResponse` telemetry body (CayenneLPP) from `from`.
     /// `readings` contains the decoded records, and `lpp` contains the raw bytes verbatim.
     /// `reflected_timestamp` and `token` echo the request.
+    /// A [`Command::GetSelfTelemetry`] reply has the local node's key as `from` and a zero `reflected_timestamp`.
     Telemetry {
         from: [u8; 32],
         reflected_timestamp: u32,

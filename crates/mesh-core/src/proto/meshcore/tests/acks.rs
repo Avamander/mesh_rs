@@ -1,6 +1,8 @@
 //! ACKs: CRC correlation to sent texts, multipart ACK wrappers, and foreign-ACK filtering
 
 use super::*;
+#[cfg(feature = "repeater")]
+use crate::engine::{Input, NodeEngine, Output};
 
 // A retransmit whose attempt wrapped past 3 reuses the same control byte, so its ACK CRC matches
 // the original CRC.
@@ -565,4 +567,44 @@ fn relayed_direct_multi_copies() {
     assert_eq!(relays.len(), 1, "no duplicate when multi_acks is off");
     assert_eq!(relays[0].payload_kind(), Some(PayloadType::Ack));
     assert_eq!(pacing, vec![delay]);
+
+    // Through the seen table, the wrapped copies of one ACK are relayed once and the plain ACK once, so a relay
+    // sends 2 * (multi_acks + 1) frames however many copies it receives.
+    let cfg = Config {
+        multi_acks: 2,
+        ..Config::default()
+    };
+    let (mut eng, mut st) = NodeEngine::<MeshCoreProto>::new(rptr.clone(), cfg);
+    let copy = |remaining: u8| {
+        routed(
+            PayloadType::Multipart,
+            vec![(remaining << 4) | PayloadType::Ack as u8, 1, 2, 3, 4],
+        )
+    };
+    let mut sent = Vec::new();
+    for (now, frame) in [copy(2), copy(1), routed(PayloadType::Ack, vec![1, 2, 3, 4])]
+        .iter()
+        .enumerate()
+    {
+        let mut out = Vec::new();
+        eng.handle(
+            &mut st,
+            Input::RawRx {
+                frame: &frame.serialize().unwrap(),
+                meta: None,
+                now: now as u64 * 300,
+            },
+            &mut out,
+        );
+        sent.push(out.iter().filter(|o| matches!(o, Output::Tx { .. })).count());
+    }
+    assert_eq!(sent, [3, 0, 3]);
+
+    // An ACK of our own send is not relayed, even when we are its next hop
+    let (mut r, mut st) = MeshCoreProto::new(rptr.clone(), Config::default());
+    assert!(st.track_pending_ack([2u8; 32], 1000, b"x".to_vec(), 0, [1, 2, 3, 4], 10_000, TxTag(0), 0));
+    let mut out = Vec::new();
+    r.ingest_first(routed(PayloadType::Ack, vec![1, 2, 3, 4]), None, &mut st, 1, &mut out);
+    assert!(matches!(deliver(&out), Some(Event::Ack { crc: [1, 2, 3, 4] })));
+    assert!(!out.iter().any(|a| matches!(a, Action::Rebroadcast(_))));
 }

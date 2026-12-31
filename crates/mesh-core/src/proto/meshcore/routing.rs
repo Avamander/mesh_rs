@@ -170,18 +170,24 @@ pub fn forward(policy: &ForwardPolicy<'_>, pkt: Frame, our_pubkey: &[u8; 32]) ->
     }
     match pkt.route {
         // DIRECT is forwarded by next-hop path match regardless of payload type, except that TRACE
-        // holds SNR bytes instead of pubkey hashes and isn't matched here, and MULTIPART is never
-        // relayed whole but has its ACK re-sent as a plain ACK.
+        // holds SNR bytes instead of pubkey hashes and isn't matched here, and a decodable MULTIPART is
+        // never relayed whole but has its ACK re-sent as a plain ACK.
         RouteType::Direct | RouteType::TransportDirect => {
             if pkt.payload_type == PayloadType::Trace as u8 {
                 return None;
             }
             if pkt.path.matches_self(our_pubkey) {
-                if pkt.payload_type == PayloadType::Multipart as u8 {
+                let decodable = pkt.is_decodable();
+                if decodable && pkt.payload_type == PayloadType::Multipart as u8 {
                     return forward_multipart_direct(pkt);
                 }
                 let mut fwd = pkt;
                 fwd.path.remove_self();
+                // A relayed ACK is sent as plain DIRECT, and other payload types keep their transport codes
+                if decodable && fwd.payload_type == PayloadType::Ack as u8 {
+                    fwd.route = RouteType::Direct;
+                    fwd.transport_codes = None;
+                }
                 Some(fwd)
             } else {
                 None // not the next hop, drop
@@ -206,8 +212,7 @@ pub fn forward(policy: &ForwardPolicy<'_>, pkt: Frame, our_pubkey: &[u8; 32]) ->
 
 /// A MULTIPART frame at a DIRECT next hop: the wrapper is not relayed, an ACK inner is re-sent as
 /// a fresh plain DIRECT ACK along the remaining path, any other inner dropped.
-/// Duplicates each re-send one copy (receivers dedup), where the reference suppresses repeats of the same inner at
-/// the relay.
+/// All wrapped copies of an ACK share a [`seen_key`](Frame::seen_key), so only the first copy received is relayed.
 fn forward_multipart_direct(pkt: Frame) -> Option<Frame> {
     let (&ctrl, inner) = pkt.payload.split_first()?;
     if ctrl & 0x0F != PayloadType::Ack as u8 || inner.len() < 4 {
@@ -230,7 +235,7 @@ fn forward_multipart_direct(pkt: Frame) -> Option<Frame> {
 
 /// A MULTIPART-wrapped copy of a DIRECT ACK for `multi_acks` redundancy, same route and path,
 /// with its wrapper nibble indicating the count of remaining copies.
-/// Each wrapper byte gives the copy a distinct packet hash, so the mesh relays it instead of dedup-dropping it.
+/// A receiver tracks the wrapped copies and the plain ACK under separate seen keys, so it handles one of each.
 #[must_use]
 pub fn multipart_ack_duplicate(ack: &Frame, remaining: u8) -> Option<Frame> {
     if ack.payload.len() < 4 {

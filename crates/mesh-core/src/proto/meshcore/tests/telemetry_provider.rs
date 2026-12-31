@@ -9,7 +9,7 @@ use super::super::*;
 use crate::proto::traits::MeshProtocol;
 use crate::types::Action;
 
-use super::{ident, learn_each_other, reply_bytes};
+use super::{deliver, ident, learn_each_other, reply_bytes};
 
 // Build a GET_TELEMETRY_DATA REQ from `sender` to `recipient`: inner is
 // [ts(4 LE) || 0x03 || reserved(4)=0] DM-framed (the reserved bytes are the permission mask).
@@ -356,6 +356,32 @@ fn permission_mask_filters() {
         !b_out.iter().any(|a| matches!(a, Action::Reply(_))),
         "a mask without the base bit produces no telemetry reply"
     );
+
+    // A local read is not filtered, and reports 0 V without a source
+    let self_read = |proto: &mut MeshCoreProto, state: &mut State| {
+        let mut out = Vec::new();
+        proto
+            .build(Command::GetSelfTelemetry { token: Some(7) }, state, 43, &mut out)
+            .unwrap();
+        match deliver(&out) {
+            Some(Event::Telemetry {
+                from,
+                readings,
+                lpp,
+                token: Some(7),
+                ..
+            }) => {
+                assert_eq!(**lpp, response::encode_records(readings));
+                (*from, readings.to_vec())
+            }
+            other => panic!("expected own telemetry, got {other:?}"),
+        }
+    };
+    let want = b_proto.cfg.self_telemetry.as_ref().unwrap().records();
+    assert_eq!(self_read(&mut b_proto, &mut b_state), (bob.public_key(), want));
+    let none = response::SelfTelemetry::from_battery_mv(0).records();
+    let (mut c_proto, mut c_state) = MeshCoreProto::new(alice.clone(), Config::default());
+    assert_eq!(self_read(&mut c_proto, &mut c_state), (alice.public_key(), none));
 }
 
 // Config of a node with one reading of each telemetry class
