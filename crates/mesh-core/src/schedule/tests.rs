@@ -17,21 +17,39 @@ fn can_send_inclusive() {
     assert!(budget.can_send(59_999, 0), "under budget still fits");
 }
 
-// Flood delay = airtime * 0.52 * rand * tx_delay_factor, floored/capped.
-// Direct is within 5 * airtime * direct_tx_delay_factor.
+// Random delays span the window of the frame's pacing and route, and the window of a long frame is capped at 5 s.
+// The hold of a relay is added to its draw.
 #[test]
-fn delays_bounded() {
-    // rand=0 produces zero delay, and rand=5 with big airtime and a large factor caps at 5 s
-    assert_eq!(flood_delay_ms(51_456, 1.0, 0.0), 0);
-    assert_eq!(flood_delay_ms(1_000_000, 10.0, 5.0), MAX_DELAY_MS);
-    // 51.456 ms * 0.52 * 2.5 * 1.0 = 66.89 ms
-    assert_eq!(flood_delay_ms(51_456, 1.0, 2.5), 66);
-    // 1000 ms * 0.52 * 5 * 1.0 = 2600 ms, pinning CW_BASE_PERCENT at 52
-    assert_eq!(flood_delay_ms(1_000_000, 1.0, 5.0), 2600);
-    // 100 ms * 0.2 = 20 ms, so every direct delay lands in [0, 100], and a zero factor yields 0
-    let mut rng = Rng::new(0xDEAD_BEEF);
-    assert!((0..64).all(|_| direct_delay_ms(100_000, 0.2, &mut rng) <= 100));
-    assert_eq!(direct_delay_ms(100_000, 0.0, &mut rng), 0);
+fn delays_span_window() {
+    let relay = TxPacing::Relay { after_ms: 0 };
+    // is_flood, pacing, airtime, lowest and highest delay
+    let cases = [
+        (true, relay, 100_000, 0, 250),
+        (true, TxPacing::Origin, 100_000, 0, 250),
+        (true, TxPacing::Relay { after_ms: 600 }, 100_000, 600, 850),
+        (false, relay, 100_000, 0, 150),
+        (false, TxPacing::Contend, 100_000, 0, 1_000),
+        (false, TxPacing::Contend, 1_000_000, 0, MAX_DELAY_MS),
+        (true, relay, 3_000_000, 0, MAX_DELAY_MS),
+    ];
+    for (is_flood, pacing, airtime_us, lowest, highest) in cases {
+        let mut budget = DutyCycleBudget::new(3_600);
+        let mut rng = Rng::new(0xDEAD_BEEF);
+        let (mut lo, mut hi) = (u64::MAX, 0);
+        for _ in 0..512 {
+            let TxPlan::Send { delay_ms } = plan_transmit(&mut budget, &mut rng, is_flood, pacing, airtime_us, 0, None)
+            else {
+                panic!("the empty budget admits the frame");
+            };
+            lo = lo.min(delay_ms);
+            hi = hi.max(delay_ms);
+        }
+        let margin = (highest - lowest) / 20;
+        assert!(
+            (lowest..=lowest + margin).contains(&lo) && (highest - margin..=highest).contains(&hi),
+            "{pacing:?}, flood {is_flood}, {airtime_us} us: {lo}..={hi}, expected {lowest}..={highest}"
+        );
+    }
 }
 
 // Every sample is in range, varies, and spans most of the range over a run
@@ -41,11 +59,11 @@ fn rng_range_and_spread() {
     type InRange = fn(f32) -> bool;
     let cases: [(&str, u64, Sample, InRange, f32); 2] = [
         (
-            "the contention sample",
+            "the bounded integer",
             0xDEAD_BEEF,
-            |rng| rng.next_0_to_5(),
-            |v| (0.0..5.0).contains(&v),
-            5.0,
+            |rng| rng.next_below(5_000) as f32,
+            |v| (0.0..5_000.0).contains(&v),
+            5_000.0,
         ),
         (
             "the cad retry hold",
@@ -107,61 +125,13 @@ fn scored_delay_eligibility() {
     assert_eq!(scored_delay_ms(1000, Some(0.5)), 500, "half score -> 0.5x");
 }
 
-// A flood frame's delay is the randomized flood window from the rng, not the fixed direct delay
-#[test]
-fn flood_random_delay() {
-    let airtime_us = 51_456;
-    let tx_delay_factor = 1.0;
-    // Advance the rng to the first non-zero delay so the assertion is not the trivial 0 == 0
-    let mut expect_rng = Rng::new(0xABCD);
-    let mut samples = 0;
-    let expected = loop {
-        samples += 1;
-        let d = flood_delay_ms(airtime_us, tx_delay_factor, expect_rng.next_0_to_5());
-        if d > 0 {
-            break d;
-        }
-    };
-    let mut rng = Rng::new(0xABCD);
-    for _ in 0..samples - 1 {
-        rng.next_0_to_5(); // advance to just before the matching sample
-    }
-
-    let mut budget = DutyCycleBudget::new(3600);
-    // direct factor 9.9 would produce a very different delay if the wrong branch ran
-    assert_eq!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            true,
-            TxPacing::Relay { after_ms: 0 },
-            airtime_us,
-            0,
-            tx_delay_factor,
-            9.9,
-            None,
-        ),
-        TxPlan::Send { delay_ms: expected }
-    );
-}
-
-// An originated direct frame waits the fixed hold, independent of airtime, factors and the rng
+// An originated direct frame waits the fixed hold, independent of airtime and the rng
 #[test]
 fn direct_fixed_delay() {
     let mut budget = DutyCycleBudget::new(3600);
     let mut rng = Rng::new(0xABCD);
     assert_eq!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            false,
-            TxPacing::Origin,
-            999_999,
-            0,
-            7.0,
-            0.5,
-            None
-        ),
+        plan_transmit(&mut budget, &mut rng, false, TxPacing::Origin, 999_999, 0, None),
         TxPlan::Send {
             delay_ms: DIRECT_ORIGIN_HOLD_MS
         }
@@ -176,12 +146,12 @@ fn gate_before_delay() {
     let mut rng = Rng::new(0x1234);
     let mut untouched = Rng::new(0x1234);
     assert_eq!(
-        plan_transmit(&mut budget, &mut rng, true, TxPacing::Origin, 60_000, 0, 1.0, 0.0, None),
+        plan_transmit(&mut budget, &mut rng, true, TxPacing::Origin, 60_000, 0, None),
         TxPlan::Defer
     );
     assert_eq!(
-        rng.next_0_to_5(),
-        untouched.next_0_to_5(),
+        rng.next_u32(),
+        untouched.next_u32(),
         "a deferred frame must not advance the rng"
     );
 }
@@ -193,17 +163,7 @@ fn airtime_freed_after_window() {
     let mut rng = Rng::new(1);
     // Gate admits at now_ms = 0, and the frame keys up after a delay, recording at tx_ms = 500
     assert!(matches!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            false,
-            TxPacing::Origin,
-            60_000,
-            0,
-            1.0,
-            0.0,
-            None
-        ),
+        plan_transmit(&mut budget, &mut rng, false, TxPacing::Origin, 60_000, 0, None),
         TxPlan::Send { .. }
     ));
     assert_eq!(budget.used_us(0), 0, "nothing is charged before key-up");
@@ -212,46 +172,16 @@ fn airtime_freed_after_window() {
     // A second 60_000 us frame breaches the budget (120_000 > 100_000), so it and a smaller frame
     // both defer.
     assert_eq!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            false,
-            TxPacing::Origin,
-            60_000,
-            600,
-            1.0,
-            0.0,
-            None
-        ),
+        plan_transmit(&mut budget, &mut rng, false, TxPacing::Origin, 60_000, 600, None),
         TxPlan::Defer
     );
     assert_eq!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            false,
-            TxPacing::Origin,
-            50_000,
-            600,
-            1.0,
-            0.0,
-            None
-        ),
+        plan_transmit(&mut budget, &mut rng, false, TxPacing::Origin, 50_000, 600, None),
         TxPlan::Defer
     );
     // Once the entry at tx_ms = 500 ages out of the 60 s window, the budget frees again
     assert!(matches!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            false,
-            TxPacing::Origin,
-            60_000,
-            61_000,
-            1.0,
-            0.0,
-            None
-        ),
+        plan_transmit(&mut budget, &mut rng, false, TxPacing::Origin, 60_000, 61_000, None),
         TxPlan::Send { .. }
     ));
     assert_eq!(budget.used_us(61_000), 0, "the aged-out entry is evicted");
@@ -267,7 +197,7 @@ fn high_score_shortens_flood() {
     let mut samples = 0;
     loop {
         samples += 1;
-        if flood_delay_ms(airtime_us, 1.0, probe.next_0_to_5()) >= 50 {
+        if window_delay_ms(airtime_us, FLOOD_WINDOW_TENTHS, &mut probe) >= 50 {
             break;
         }
     }
@@ -275,10 +205,10 @@ fn high_score_shortens_flood() {
         let mut budget = DutyCycleBudget::new(3600);
         let mut rng = Rng::new(7);
         for _ in 0..samples - 1 {
-            rng.next_0_to_5();
+            rng.next_u32();
         }
         let pacing = TxPacing::Origin;
-        match plan_transmit(&mut budget, &mut rng, true, pacing, airtime_us, 0, 1.0, 0.0, score) {
+        match plan_transmit(&mut budget, &mut rng, true, pacing, airtime_us, 0, score) {
             TxPlan::Send { delay_ms } => delay_ms,
             TxPlan::Defer => unreachable!("within budget"),
         }
@@ -295,17 +225,7 @@ fn high_score_shortens_flood() {
     let mut budget = DutyCycleBudget::new(3600);
     let mut rng = Rng::new(7);
     assert_eq!(
-        plan_transmit(
-            &mut budget,
-            &mut rng,
-            false,
-            TxPacing::Origin,
-            airtime_us,
-            0,
-            1.0,
-            0.5,
-            Some(1.0)
-        ),
+        plan_transmit(&mut budget, &mut rng, false, TxPacing::Origin, airtime_us, 0, Some(1.0)),
         TxPlan::Send {
             delay_ms: DIRECT_ORIGIN_HOLD_MS
         }
@@ -572,8 +492,6 @@ fn multipart_hold_chains_after_prior_tx_and_preserves_ack_hold() {
             admitted: true,
         },
         400_000,
-        0.5,
-        0.5,
         None,
         &cfg,
         16,

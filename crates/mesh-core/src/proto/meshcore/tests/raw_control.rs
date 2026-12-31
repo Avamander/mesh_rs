@@ -289,6 +289,11 @@ fn discover_reply_gating() {
         match expected {
             None => assert!(!has_reply(&out), "an excluded or gated node produces no reply"),
             Some(len) => {
+                assert!(
+                    out.iter()
+                        .any(|a| matches!(a, Action::Reply(f) if f.pacing == TxPacing::Contend)),
+                    "the reply is sent in the contention window"
+                );
                 let resp = Frame::parse(&reply_bytes(&out)).unwrap();
                 assert_eq!(resp.payload_kind(), Some(PayloadType::Control));
                 assert!(resp.route.is_direct(), "the reply is DIRECT");

@@ -430,9 +430,10 @@ pub enum TxPacing {
     /// frame a fixed hold.
     #[default]
     Origin,
-    /// Relayed: a random retransmit delay from the route's flood or direct delay factor, then
-    /// `after_ms` more.
+    /// Relayed: a random retransmit delay from the route's flood or direct window, then `after_ms` more
     Relay { after_ms: u16 },
+    /// Reply that several nodes send to the same request: a random delay from a window four times the flood window
+    Contend,
     /// A fixed hold with no random draw
     Hold { ms: u16 },
 }

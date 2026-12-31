@@ -105,14 +105,15 @@ fn multi_acks_copy_first() {
         40,
         &mut b_out,
     );
-    let replies: Vec<Frame> = b_out
+    let (replies, pacing): (Vec<Frame>, Vec<TxPacing>) = b_out
         .iter()
         .filter_map(|a| match a {
-            Action::Reply(f) => Frame::parse(&f.bytes).ok(),
+            Action::Reply(f) => Some((Frame::parse(&f.bytes).ok()?, f.pacing)),
             _ => None,
         })
-        .collect();
+        .unzip();
     assert_eq!(replies.len(), 2, "one duplicate + the plain ACK");
+    assert_eq!(pacing, [TxPacing::Origin, TxPacing::Hold { ms: 300 }]);
     assert_eq!(replies[0].payload_kind(), Some(PayloadType::Multipart));
     assert_eq!(replies[0].payload[0], (1 << 4) | PayloadType::Ack as u8);
     assert_eq!(replies[1].payload_kind(), Some(PayloadType::Ack));

@@ -735,7 +735,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             let alpha_pm = state.pacing_loop.alpha_pm();
             // Drain newly emitted frames into the multi-band queue, drawing each frame's release delay on enqueue
             // so a delayed flood never head-of-line blocks a higher-priority frame.
-            drain_egress(transport, &mut state, &cfg, &egress, &mut queue, alpha_pm, now_ms);
+            drain_egress(transport, &mut state, &egress, &mut queue, alpha_pm, now_ms);
             expired_qos.clear();
             let sched_active = state.qos_cfg.scheduler_active();
             let due = if pacing_active {
@@ -992,7 +992,7 @@ pub async fn radio_loop_on<RK, DLY, L, FE, RS, RD, H>(
             // The gate runs only on a release, and a clear result transmits at once.
             let due = match next_outbound(transport, &mut state, &egress, &mut queue, now_ms) {
                 Some((frame, true)) => Some(frame),
-                Some((frame, false)) => schedule_frame(&mut state, &cfg, frame, now_ms),
+                Some((frame, false)) => schedule_frame(&mut state, frame, now_ms),
                 None => None,
             };
             if let Some(frame) = due {
@@ -1981,11 +1981,9 @@ fn record_crc_drop_feedback<RK: RadioKind, DLY: DelayNs>(state: &mut RadioSched<
 
 /// Drain every pending frame from `egress` into `queue`, drawing its release delay on enqueue
 #[cfg(feature = "repeater")]
-#[allow(clippy::too_many_arguments, reason = "flat radio loop state")]
 fn drain_egress<RK: RadioKind, DLY: DelayNs>(
     transport: usize,
     state: &mut RadioSched<RK, DLY>,
-    cfg: &BoardConfig,
     egress: &EgressReceiver,
     queue: &mut QosTxQueue,
     alpha_permille: u16,
@@ -2002,8 +2000,6 @@ fn drain_egress<RK: RadioKind, DLY: DelayNs>(
             pacing,
             qos,
             airtime_us,
-            cfg.tx_delay_factor,
-            cfg.direct_tx_delay_factor,
             None,
             &state.qos_cfg,
             cad_ms,
@@ -2097,7 +2093,6 @@ fn defer<RK: RadioKind, DLY: DelayNs>(state: &mut RadioSched<RK, DLY>, frame: Ve
 #[cfg(not(feature = "repeater"))]
 fn schedule_frame<RK: RadioKind, DLY: DelayNs>(
     state: &mut RadioSched<RK, DLY>,
-    cfg: &BoardConfig,
     frame: Vec<u8>,
     now_ms: u64,
 ) -> Option<Vec<u8>> {
@@ -2116,8 +2111,6 @@ fn schedule_frame<RK: RadioKind, DLY: DelayNs>(
         state.pending_pacing,
         airtime_us,
         now_ms,
-        cfg.tx_delay_factor,
-        cfg.direct_tx_delay_factor,
         None,
     );
     match plan {

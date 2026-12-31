@@ -754,12 +754,14 @@ impl<F: PacketFilter> MeshCoreProto<F> {
     /// Wrap an ACK payload in standalone ACK frame(s), DIRECT over the cached return path else
     /// flooded.
     /// With `multi_acks`, a MULTIPART-wrapped duplicate precedes it with a distinct packet
-    /// hash.
+    /// hash, and the plain ACK is sent 300 ms after the duplicate.
     fn build_acks(&self, st: &State, to: &[u8; 32], payload: Vec<u8>) -> Vec<OutFrame> {
         let mut frames = Vec::new();
+        let mut pacing = TxPacing::Origin;
         let mut push = |frame: Frame| {
             if let Ok(bytes) = frame.serialize() {
-                frames.push(OutFrame::new(bytes, TxPriority::Ack));
+                frames.push(OutFrame::new(bytes, TxPriority::Ack).with_pacing(pacing));
+                pacing = TxPacing::Hold { ms: 300 };
             }
         };
         let Some(ack) = self.ack_frame(st, to, payload) else {

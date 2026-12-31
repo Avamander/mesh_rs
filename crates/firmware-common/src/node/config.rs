@@ -92,11 +92,6 @@ pub struct BoardConfig {
     pub tx_power_dbm: i32,
     pub rx_window_symbols: u16,
     pub max_airtime_per_minute_ms: u32,
-    /// Scales the random wait before a flood is sent or relayed, against its airtime
-    pub tx_delay_factor: f32,
-    /// Scales the random wait before a DIRECT relay: uniform over five times the frame's airtime
-    /// times this factor.
-    pub direct_tx_delay_factor: f32,
     /// Wall-clock origin: Unix seconds captured at build time.
     /// The engine's wall clock is this plus uptime, so originated advert timestamps increase monotonically within a
     /// boot.
@@ -133,9 +128,6 @@ impl BoardConfig {
             rx_window_symbols: 248,
             // 6000 ms = the 10% duty cycle the EU/UK Narrow band allows
             max_airtime_per_minute_ms: 6000,
-            tx_delay_factor: 1.0,
-            // The MeshCore repeater default
-            direct_tx_delay_factor: 0.3,
             // A placeholder every caller overrides with its own `parse_build_epoch`-derived const
             build_epoch: 1_715_731_200,
             // Two minutes, so a node in a boot loop or about to restore a backup never adverts

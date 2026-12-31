@@ -466,6 +466,7 @@ fn direct_multipart_ack_resent() {
     // an undecoded version is relayed whole
     let mut v1 = mk(ctrl, &[0xDE, 0xAD, 0xBE, 0xEF]);
     v1.version = 1;
-    let fwd = forward(&repeater(), v1.clone(), &our_key()).unwrap();
-    assert_eq!((fwd.payload_type, fwd.payload), (v1.payload_type, v1.payload));
+    let whole = (v1.payload_type, v1.payload.clone());
+    let fwd = forward(&repeater(), v1, &our_key()).unwrap();
+    assert_eq!((fwd.payload_type, fwd.payload), whole);
 }

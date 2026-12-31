@@ -594,7 +594,8 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     /// Build a NODE_DISCOVER_RESP: `[0x90 | role, inbound_snr, tag(4), pubkey]`, with the pubkey truncated to an 8-byte
     /// prefix when the request sets prefix-only.
-    /// Zero-hop DIRECT CONTROL.
+    /// Zero-hop DIRECT CONTROL, sent after a [`TxPacing::Contend`] delay because every node in range replies to the
+    /// same request.
     /// The wire has no encoding for an unmeasured SNR, so `None` is sent as 0.
     fn build_discover_resp(
         &self,
@@ -614,7 +615,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             Path::empty(self.identity.path_hash_size())?,
             payload,
         );
-        Ok(OutFrame::new(frame.serialize()?, TxPriority::Data))
+        Ok(OutFrame::new(frame.serialize()?, TxPriority::Data).with_pacing(TxPacing::Contend))
     }
 
     /// Record a neighbour from a NODE_DISCOVER_RESP responding to an active probe. `data` contains:

@@ -197,56 +197,53 @@ where
     } = store;
     boot.settings = settings;
     boot.adc_cal = adc_cal;
-    match stores {
-        Ok(mut stores) => {
-            // A blank chip holds nothing to lose, so it is laid out here rather than waiting for a confirm.
-            // Foreign or stock contents are formatted only after the operator confirms.
-            if stores.state() == MountState::NeedsFormat(ChipContents::Blank) {
-                defmt::info!("storage: blank store, formatting");
-                if stores.format(&mut session).await.is_err() {
-                    defmt::warn!("storage: formatting the blank store failed");
-                }
+    // `mount` logs a failed mount
+    if let Ok(mut stores) = stores {
+        // A blank chip holds nothing to lose, so it is laid out here rather than waiting for a confirm.
+        // Foreign or stock contents are formatted only after the operator confirms.
+        if stores.state() == MountState::NeedsFormat(ChipContents::Blank) {
+            defmt::info!("storage: blank store, formatting");
+            if stores.format(&mut session).await.is_err() {
+                defmt::warn!("storage: formatting the blank store failed");
             }
-            // A corrupt record found by the settings read quarantines the store while reading the remaining records
-            if readable || stores.state() == MountState::Mounted {
-                mounted = true;
-                let seeded = read_singles(&mut stores, &mut session, &mut boot).await;
-                // Nothing above queues a write, so the extension's writes queued after it receives its records
-                // are the first boot writes.
-                read_ext(&mut stores, &mut session, &mut boot.ext).await;
-                // Channels and contacts share the CONTACTS partition with what the extension
-                // keeps there, so one scan restores all of it by key tag rather than 32 per-slot
-                // channel fetches plus further scans.
-                let (mut channels, contacts) =
-                    read_contacts_partition(&mut stores, &mut session, contacts_kept, &mut boot.ext).await;
-                let seed = records::seed_channels(&mut channels, seeded, &records::default_channel_records());
-                queue_channel_seed(seed);
-                boot.channels = channels;
-                boot.contacts = contacts;
-                // One header read per store page gives the used-flash figure the companion serves
-                match crate::flash_store::measure_used_kb(&mut session).await {
-                    Ok(kb) => crate::flash_store::set_used_kb(kb),
-                    Err(_) => defmt::warn!("storage: used-page scan failed"),
-                }
-                defmt::info!(
-                    "storage: restored {=usize} settings, {=usize} channels, {=usize} of {=u32} \
-                     contacts",
-                    boot.settings.len(),
-                    boot.channels.len(),
-                    boot.contacts.len(),
-                    stores.contacts_stored(),
-                );
-            }
-            // The console's own wording, so the log and the `storage` command read the same
-            defmt::info!(
-                "storage: {=str}",
-                crate::store_words::mount_line(stores.state()).as_str()
-            );
-            crate::flash_store::set_mount_state(stores.state());
-            boot.stores = Ok(stores);
         }
-        // Logged when the mount failed
-        Err(()) => {}
+        // A corrupt record found by the settings read quarantines the store while reading the remaining records
+        if readable || stores.state() == MountState::Mounted {
+            mounted = true;
+            let seeded = read_singles(&mut stores, &mut session, &mut boot).await;
+            // Nothing above queues a write, so the extension's writes queued after it receives its records
+            // are the first boot writes.
+            read_ext(&mut stores, &mut session, &mut boot.ext).await;
+            // Channels and contacts share the CONTACTS partition with what the extension
+            // keeps there, so one scan restores all of it by key tag rather than 32 per-slot
+            // channel fetches plus further scans.
+            let (mut channels, contacts) =
+                read_contacts_partition(&mut stores, &mut session, contacts_kept, &mut boot.ext).await;
+            let seed = records::seed_channels(&mut channels, seeded, &records::default_channel_records());
+            queue_channel_seed(seed);
+            boot.channels = channels;
+            boot.contacts = contacts;
+            // One header read per store page gives the used-flash figure the companion serves
+            match crate::flash_store::measure_used_kb(&mut session).await {
+                Ok(kb) => crate::flash_store::set_used_kb(kb),
+                Err(_) => defmt::warn!("storage: used-page scan failed"),
+            }
+            defmt::info!(
+                "storage: restored {=usize} settings, {=usize} channels, {=usize} of {=u32} \
+                     contacts",
+                boot.settings.len(),
+                boot.channels.len(),
+                boot.contacts.len(),
+                stores.contacts_stored(),
+            );
+        }
+        // The console's own wording, so the log and the `storage` command read the same
+        defmt::info!(
+            "storage: {=str}",
+            crate::store_words::mount_line(stores.state()).as_str()
+        );
+        crate::flash_store::set_mount_state(stores.state());
+        boot.stores = Ok(stores);
     }
     // Signalled on every path, because a consumer waiting on the boot read must be released when
     // nothing is stored as well as when records are.

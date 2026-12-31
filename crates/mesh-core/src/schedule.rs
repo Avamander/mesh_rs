@@ -19,8 +19,12 @@ use crate::airtime::{HourlyAirtime, HourlyLimit};
 use crate::types::OutQos;
 use crate::types::{TxPacing, TxPriority};
 
-/// Contention-window base: a flood waits ~`airtime * 0.52` before the random multiplier scales it
-const CW_BASE_PERCENT: u64 = 52;
+/// Flood contention window in tenths of the frame's airtime, the MeshCore repeater default (`txdelay` 0.5)
+const FLOOD_WINDOW_TENTHS: u64 = 25;
+/// Direct relay window in tenths of the frame's airtime, the MeshCore repeater default (`direct.txdelay` 0.3)
+const DIRECT_WINDOW_TENTHS: u64 = 15;
+/// Window of a [`TxPacing::Contend`] reply in tenths of the frame's airtime, four flood windows as in MeshCore
+const CONTEND_WINDOW_TENTHS: u64 = 4 * FLOOD_WINDOW_TENTHS;
 
 /// Fixed hold before an originated DIRECT frame keys up
 pub const DIRECT_ORIGIN_HOLD_MS: u64 = 500;
@@ -173,22 +177,30 @@ impl DutyCycleBudget {
     }
 }
 
-/// Flood contention-window delay (ms): the [`CW_BASE_PERCENT`] base scaled by a random multiplier
-/// in `[0, 5)` and `tx_delay_factor`, capped at [`MAX_DELAY_MS`] to spread rebroadcasts.
-/// Single precision throughout, as upstream, so a Cortex-M4F keeps the arithmetic on its FPU.
-#[must_use]
-pub fn flood_delay_ms(airtime_us: u32, tx_delay_factor: f32, rand_0_to_5: f32) -> u64 {
-    let base_ms = (u64::from(airtime_us) * CW_BASE_PERCENT / 100) as f32 / 1000.0;
-    let ms = base_ms * rand_0_to_5.clamp(0.0, 5.0) * tx_delay_factor.max(0.0);
-    (ms as u64).min(MAX_DELAY_MS)
+/// Random delay (ms), uniform from 0 to `window_tenths` tenths of the frame's airtime.
+/// The window is capped at [`MAX_DELAY_MS`] before the draw, so the delays of long frames are spread over all of it.
+fn window_delay_ms(airtime_us: u32, window_tenths: u64, rng: &mut Rng) -> u64 {
+    let window_ms = (u64::from(airtime_us) * window_tenths / 10_000).min(MAX_DELAY_MS);
+    u64::from(rng.next_below(window_ms as u32 + 1))
 }
 
-/// Direct retransmit delay (ms): uniform over `[0, 5t]`, where `t` is the frame's airtime in whole
-/// ms scaled by `direct_tx_delay_factor`, capped at [`MAX_DELAY_MS`].
-#[must_use]
-pub fn direct_delay_ms(airtime_us: u32, direct_tx_delay_factor: f32, rng: &mut Rng) -> u64 {
-    let t = ((airtime_us / 1000) as f32 * direct_tx_delay_factor.max(0.0)) as u32;
-    u64::from(rng.next_below(t.saturating_mul(5).saturating_add(1))).min(MAX_DELAY_MS)
+/// Delay (ms) of a frame without adaptive pacing: a random draw from the window of its `pacing` and route, or a fixed
+/// hold.
+fn static_delay_ms(rng: &mut Rng, is_flood: bool, pacing: TxPacing, airtime_us: u32, flood_score: Option<f32>) -> u64 {
+    let after_ms = match pacing {
+        TxPacing::Hold { ms } => return u64::from(ms),
+        TxPacing::Contend => return window_delay_ms(airtime_us, CONTEND_WINDOW_TENTHS, rng),
+        TxPacing::Origin if !is_flood => return DIRECT_ORIGIN_HOLD_MS,
+        TxPacing::Origin => 0,
+        TxPacing::Relay { after_ms } => u64::from(after_ms),
+    };
+    let draw_ms = if is_flood {
+        // `flood_score` is `None` unless scoring is enabled and the packet's reception score was cached at RX
+        scored_delay_ms(window_delay_ms(airtime_us, FLOOD_WINDOW_TENTHS, rng), flood_score)
+    } else {
+        window_delay_ms(airtime_us, DIRECT_WINDOW_TENTHS, rng)
+    };
+    draw_ms + after_ms
 }
 
 /// Floor and span of the random hold applied before a channel-busy frame is retried
@@ -270,12 +282,6 @@ impl Rng {
         (self.next_u64() >> 32) as u32
     }
 
-    /// Uniform float in `[0, 5)`
-    pub fn next_0_to_5(&mut self) -> f32 {
-        // 24-bit mantissa -> [0,1), then scale
-        ((self.next_u64() >> 40) as f32 / (1u32 << 24) as f32) * 5.0
-    }
-
     /// Uniform integer in `[0, bound)`, or 0 when `bound` is 0
     pub fn next_below(&mut self, bound: u32) -> u32 {
         if bound == 0 {
@@ -298,9 +304,8 @@ pub enum TxPlan {
 /// `budget` and jitter `rng` (`is_flood` from the header's route bits).
 /// The gate runs first: the budget only frees with time, so a frame rejected now is rejected after any wait,
 /// letting the caller defer without a delay.
-/// If admitted, `pacing` picks the wait: a flood or a relay draws its route's random delay,
+/// If admitted, `pacing` picks the wait: a flood, a relay or a contending reply draws a random delay,
 /// an originated direct takes [`DIRECT_ORIGIN_HOLD_MS`], a hold is exact.
-#[expect(clippy::too_many_arguments, reason = "one flat scheduling decision")]
 pub fn plan_transmit(
     budget: &mut DutyCycleBudget,
     rng: &mut Rng,
@@ -308,39 +313,13 @@ pub fn plan_transmit(
     pacing: TxPacing,
     airtime_us: u32,
     now_ms: u64,
-    tx_delay_factor: f32,
-    direct_tx_delay_factor: f32,
     flood_score: Option<f32>,
 ) -> TxPlan {
     if !budget.can_send(airtime_us, now_ms) {
         return TxPlan::Defer;
     }
-    let after_ms = match pacing {
-        TxPacing::Hold { ms } => {
-            return TxPlan::Send {
-                delay_ms: u64::from(ms),
-            };
-        }
-        TxPacing::Origin if !is_flood => {
-            return TxPlan::Send {
-                delay_ms: DIRECT_ORIGIN_HOLD_MS,
-            };
-        }
-        TxPacing::Origin => 0,
-        TxPacing::Relay { after_ms } => u64::from(after_ms),
-    };
-    let draw_ms = if is_flood {
-        // `flood_score` is `None` unless scoring is on and we cached this packet's reception score
-        // at RX.
-        scored_delay_ms(
-            flood_delay_ms(airtime_us, tx_delay_factor, rng.next_0_to_5()),
-            flood_score,
-        )
-    } else {
-        direct_delay_ms(airtime_us, direct_tx_delay_factor, rng)
-    };
     TxPlan::Send {
-        delay_ms: draw_ms + after_ms,
+        delay_ms: static_delay_ms(rng, is_flood, pacing, airtime_us, flood_score),
     }
 }
 
@@ -1010,8 +989,9 @@ fn redraw_band(
     }
 }
 
-/// Compute the initial release delay (ms) for a newly enqueued frame, selecting adaptive EDCA
-/// pacing when `qos_cfg.pacing_active()` is true and legacy `tx_delay_factor` pacing otherwise.
+/// Compute the initial release delay (ms) for a newly enqueued frame.
+/// Relays use adaptive EDCA pacing when `qos_cfg.pacing_active()` is true, and every other frame uses a static window
+/// or hold.
 /// Random draws are bounded by [`MAX_DELAY_MS`] while explicit `after_ms` holds (such as multipart ACK holds)
 /// are added unclipped so multipart jitter is preserved.
 #[cfg(feature = "repeater")]
@@ -1022,21 +1002,16 @@ pub fn compute_release_delay_ms(
     pacing: TxPacing,
     qos: OutQos,
     airtime_us: u32,
-    tx_delay_factor: f32,
-    direct_tx_delay_factor: f32,
     flood_score: Option<f32>,
     qos_cfg: &QosRadioConfig,
     cad_ms: u32,
     alpha_permille: u16,
 ) -> u64 {
-    let after_ms = match pacing {
-        TxPacing::Hold { ms } => return u64::from(ms),
-        TxPacing::Origin if !is_flood => return DIRECT_ORIGIN_HOLD_MS,
-        TxPacing::Origin => 0,
-        TxPacing::Relay { after_ms } => u64::from(after_ms),
-    };
-    let draw_ms = if qos_cfg.pacing_active() && qos.band != TxBand::Local {
-        mesh_qos::pacing_delay_ms(
+    if qos_cfg.pacing_active()
+        && qos.band != TxBand::Local
+        && let TxPacing::Relay { after_ms } = pacing
+    {
+        let draw_ms = mesh_qos::pacing_delay_ms(
             qos.band,
             airtime_us,
             qos.hash_size,
@@ -1044,16 +1019,10 @@ pub fn compute_release_delay_ms(
             cad_ms,
             alpha_permille,
             rng.next_u32(),
-        )
-    } else if is_flood {
-        scored_delay_ms(
-            flood_delay_ms(airtime_us, tx_delay_factor, rng.next_0_to_5()),
-            flood_score,
-        )
-    } else {
-        direct_delay_ms(airtime_us, direct_tx_delay_factor, rng)
-    };
-    draw_ms.min(MAX_DELAY_MS).saturating_add(after_ms)
+        );
+        return draw_ms + u64::from(after_ms);
+    }
+    static_delay_ms(rng, is_flood, pacing, airtime_us, flood_score)
 }
 
 #[cfg(test)]

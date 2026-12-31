@@ -483,8 +483,6 @@ mod tests {
             tx_power_dbm: 22,
             rx_window_symbols: 248,
             max_airtime_per_minute_ms: 3600,
-            tx_delay_factor: 1.0,
-            direct_tx_delay_factor: 0.3,
             build_epoch: 1_715_731_200,
             boot_advert_secs: 16,
             lbt_mode: mesh_core::proto::meshcore::LbtMode::Rssi,
