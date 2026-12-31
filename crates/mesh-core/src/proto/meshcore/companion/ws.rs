@@ -163,8 +163,9 @@ impl Handshake {
         };
         let (name, rest) = line.split_at(colon);
         let value = rest.get(1..).unwrap_or_default().trim_ascii();
-        // A space before the colon is rejected (RFC 9112 section 5.1), so ` Origin :` is not skipped as another header
-        if name.iter().any(u8::is_ascii_whitespace) {
+        // Reject an empty name and a space before the colon (RFC 9112 section 5.1), so ` Origin :` is not skipped as
+        // another header.
+        if name.is_empty() || name.iter().any(u8::is_ascii_whitespace) {
             return Upgrade::Refused(Refusal::Invalid);
         }
         if name.eq_ignore_ascii_case(b"host") {
