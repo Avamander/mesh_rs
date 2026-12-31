@@ -1653,7 +1653,7 @@ fn synthetic_frame(opcode: u8, len: usize) -> Vec<u8> {
 #[test]
 fn fragment_header_layout() {
     let frame = synthetic_frame(PUSH_CODE_RAW_DATA, 200);
-    let frags = fragment_frame(&frame, 0x0102);
+    let frags = fragment_frame(&frame, 0x0102, MAX_FRAME_SIZE);
     assert_eq!(frags.len(), 2);
 
     let f0 = &frags[0];
@@ -1692,7 +1692,7 @@ fn reassemble_all(frags: &[Vec<u8>]) -> Option<Vec<u8>> {
 fn fragment_round_trips() {
     for len in [177, 2 * FRAME_FRAGMENT_CHUNK_LEN, 400, 500] {
         let frame = synthetic_frame(PUSH_CODE_STATUS_RESPONSE, len);
-        let frags = fragment_frame(&frame, 0x00AB);
+        let frags = fragment_frame(&frame, 0x00AB, MAX_FRAME_SIZE);
         assert!(frags.iter().all(|f| f.len() <= MAX_FRAME_SIZE));
         assert_eq!(reassemble_all(&frags), Some(frame), "len {len}");
     }
@@ -1703,7 +1703,7 @@ fn fragment_round_trips() {
 #[test]
 fn reassembler_ignores_repeat() {
     let frame = synthetic_frame(PUSH_CODE_RAW_DATA, 400); // 3 fragments
-    let frags = fragment_frame(&frame, 7);
+    let frags = fragment_frame(&frame, 7, MAX_FRAME_SIZE);
     assert!(frags.len() >= 3);
 
     let mut r = FrameReassembler::new();
@@ -1724,8 +1724,8 @@ fn reassembler_ignores_repeat() {
 fn reassembler_interleaved_ids() {
     let a = synthetic_frame(PUSH_CODE_RAW_DATA, 300);
     let b = synthetic_frame(PUSH_CODE_STATUS_RESPONSE, 200);
-    let fa = fragment_frame(&a, 1);
-    let fb = fragment_frame(&b, 2);
+    let fa = fragment_frame(&a, 1, MAX_FRAME_SIZE);
+    let fb = fragment_frame(&b, 2, MAX_FRAME_SIZE);
 
     let mut r = FrameReassembler::new();
     assert_eq!(r.push(&fa[0]), None); // start frag_id 1

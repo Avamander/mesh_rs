@@ -31,6 +31,9 @@ pub const NODE_NAME_MAX: usize = 31;
 
 /// Companion frame buffer size: maximum byte length of a single transport frame
 pub const MAX_FRAME_SIZE: usize = 176;
+/// Maximum byte length of a node-to-app frame: a 4-byte push header and a whole mesh payload.
+/// Diverges from upstream, which cuts the text of a received message to fit [`MAX_FRAME_SIZE`].
+pub const MAX_REPLY_FRAME_SIZE: usize = 4 + super::header::MAX_PAYLOAD;
 
 /// `CMD_RUN_CLI_COMMAND` (v14+): opcode followed by CLI command text, replied to with
 /// [`RESP_CODE_CLI_REPLY`] frames. Runs at local trust (sender timestamp 0).

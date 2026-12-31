@@ -28,8 +28,8 @@ use mesh_core::types::ProtoError;
 
 pub use mesh_core::proto::meshcore::companion::{
     CHANNEL_NAME_SIZE, CMD_RUN_CLI_COMMAND, CONTACT_FLAG_FAVOURITE, CONTACT_FLAG_REMOTE_CLI, CONTACT_FLAG_TIME_TOWER,
-    ERR_CODE_UNSUPPORTED_CMD, MAX_FRAME_SIZE, NODE_NAME_MAX, REQ_TYPE_GET_ACCESS_LIST, REQ_TYPE_GET_AVG_MIN_MAX,
-    REQ_TYPE_GET_TELEMETRY_DATA, RESP_CODE_CLI_REPLY, RESP_CODE_ERR,
+    ERR_CODE_UNSUPPORTED_CMD, MAX_FRAME_SIZE, MAX_REPLY_FRAME_SIZE, NODE_NAME_MAX, REQ_TYPE_GET_ACCESS_LIST,
+    REQ_TYPE_GET_AVG_MIN_MAX, REQ_TYPE_GET_TELEMETRY_DATA, RESP_CODE_CLI_REPLY, RESP_CODE_ERR,
 };
 pub use mesh_core::proto::meshcore::{
     ADVERT_LOC_NONE, ADVERT_LOC_PREFS, ADVERT_LOC_SHARE, AdvertLocPolicy, FloodScope,
@@ -1787,18 +1787,22 @@ pub fn encode_device_query(app_target_ver: u8) -> Vec<u8> {
 
 /// Split an oversized node->app `frame` into [`PUSH_CODE_FRAME_FRAGMENT`] chunks, which an app at or above
 /// [`APP_TARGET_VER_FRAME_FRAGMENTS`] reassembles (see [`FrameReassembler`]).
-/// Each fragment is `header(10) | chunk(<= FRAME_FRAGMENT_CHUNK_LEN)` within `MAX_FRAME_SIZE`.
+/// Each fragment is `header(10) | chunk` of at most `max_len` bytes, and at most [`MAX_FRAME_SIZE`].
 /// The fragments of one frame share `frag_id`.
-/// Callers pass only frames longer than `MAX_FRAME_SIZE`.
+/// Callers pass only frames that the link cannot deliver whole.
 #[must_use]
-pub fn fragment_frame(frame: &[u8], frag_id: u16) -> Vec<Vec<u8>> {
+pub fn fragment_frame(frame: &[u8], frag_id: u16, max_len: usize) -> Vec<Vec<u8>> {
     let orig_len = frame.len();
-    let count = orig_len.div_ceil(FRAME_FRAGMENT_CHUNK_LEN).max(1);
+    let chunk_len = max_len
+        .saturating_sub(FRAME_FRAGMENT_HEADER_LEN)
+        .max(1)
+        .min(FRAME_FRAGMENT_CHUNK_LEN);
+    let count = orig_len.div_ceil(chunk_len).max(1);
     let orig_type = frame.first().copied().unwrap_or(0);
     (0..count)
         .map(|index| {
-            let offset = index * FRAME_FRAGMENT_CHUNK_LEN;
-            let chunk = &frame[offset..(offset + FRAME_FRAGMENT_CHUNK_LEN).min(orig_len)];
+            let offset = index * chunk_len;
+            let chunk = &frame[offset..(offset + chunk_len).min(orig_len)];
             let mut out = Vec::with_capacity(FRAME_FRAGMENT_HEADER_LEN + chunk.len());
             out.push(PUSH_CODE_FRAME_FRAGMENT);
             out.extend_from_slice(&frag_id.to_le_bytes());

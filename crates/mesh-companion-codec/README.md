@@ -10,7 +10,8 @@ Unrecognized opcodes decode to `CompanionEvent::Other` or `CompanionCommand::Oth
 
 A byte stream (serial or TCP) carries frames as `sync | u16 LE length | payload`.
 The sync byte is `SYNC_TO_NODE` (`0x3C`) for app to node and `SYNC_FROM_NODE` (`0x3E`) for node to app.
-A payload is 1 to `MAX_FRAME_SIZE` (176) bytes, and BLE transfers whole payloads without framing.
+A payload is 1 to `MAX_FRAME_SIZE` (176) bytes from the app and 1 to `MAX_REPLY_FRAME_SIZE` (188) bytes from the node.
+BLE transfers whole payloads without framing.
 The module is `mesh_core::proto::meshcore::companion::framing`, re-exported here as `framing`.
 
 ```rust
@@ -18,7 +19,7 @@ use mesh_companion_codec::{encode_app_start, decode, framing};
 
 // Send: check that the payload fits, then write the header and the payload
 let payload = encode_app_start(b"my-app");
-assert!(framing::fits(&payload));
+assert!(framing::fits(framing::SYNC_TO_NODE, &payload));
 let header = framing::header(framing::SYNC_TO_NODE, &payload);
 
 // Receive: feed every read, with any monotonic millisecond counter
@@ -28,7 +29,7 @@ deframer.feed(now_ms, &bytes_read, |payload| {
 });
 ```
 
-The deframer rejects a declared length above `MAX_FRAME_SIZE`, and drops a frame that is incomplete after `PARTIAL_TIMEOUT_MS` (2 s), so a corrupt length does not consume the frames after it.
+The deframer rejects a declared length above the maximum of its direction, and drops a frame that is incomplete after `PARTIAL_TIMEOUT_MS` (2 s), so a corrupt length does not consume the frames after it.
 
 ## Opening a session
 

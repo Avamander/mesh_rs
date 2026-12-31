@@ -4,13 +4,15 @@
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, Receiver, Sender};
-use mesh_core::proto::meshcore::companion::MAX_FRAME_SIZE;
 pub use mesh_core::proto::meshcore::companion::framing::{
     Deframer, HEADER_LEN, PARTIAL_TIMEOUT_MS, SYNC_FROM_NODE, SYNC_TO_NODE, fits, header,
 };
+use mesh_core::proto::meshcore::companion::{MAX_FRAME_SIZE, MAX_REPLY_FRAME_SIZE};
 
-/// One whole frame payload, inline so the link never allocates
+/// Payload of one app-to-node or vendor frame, inline so the link never allocates
 pub type Frame = heapless::Vec<u8, MAX_FRAME_SIZE>;
+/// Payload of one companion reply or push frame
+pub type ReplyFrame = heapless::Vec<u8, MAX_REPLY_FRAME_SIZE>;
 
 /// Queue depth between the pump and a companion driver, each direction
 pub const COMPANION_DEPTH: usize = 4;
@@ -37,15 +39,15 @@ pub struct Companion {
 /// A board's two companion channels, one per direction, connecting the link pump and serial
 /// companion driver.
 pub type LinkCompanionChannel = Channel<CriticalSectionRawMutex, LinkCompanionEvent, COMPANION_DEPTH>;
-pub type LinkReplyChannel = Channel<CriticalSectionRawMutex, Frame, COMPANION_DEPTH>;
+pub type LinkReplyChannel = Channel<CriticalSectionRawMutex, ReplyFrame, COMPANION_DEPTH>;
 
 /// Pump end, driver end: non-vendor frames and lifecycle flow pump to driver
 pub type LinkCompanionSender = Sender<'static, CriticalSectionRawMutex, LinkCompanionEvent, COMPANION_DEPTH>;
 pub type LinkCompanionReceiver = Receiver<'static, CriticalSectionRawMutex, LinkCompanionEvent, COMPANION_DEPTH>;
 
 /// Driver end, pump end: reply frames flow driver to pump
-pub type LinkReplySender = Sender<'static, CriticalSectionRawMutex, Frame, COMPANION_DEPTH>;
-pub type LinkReplyReceiver = Receiver<'static, CriticalSectionRawMutex, Frame, COMPANION_DEPTH>;
+pub type LinkReplySender = Sender<'static, CriticalSectionRawMutex, ReplyFrame, COMPANION_DEPTH>;
+pub type LinkReplyReceiver = Receiver<'static, CriticalSectionRawMutex, ReplyFrame, COMPANION_DEPTH>;
 
 /// Transport for the companion link: USB CDC, USB-Serial-JTAG or UART.
 /// Platform crates implement this interface without adding HAL dependencies to `firmware-common`.
@@ -157,7 +159,7 @@ pub async fn serve_without_identity(inbound: LinkCompanionReceiver, outbound: Li
         loop {
             if let LinkCompanionEvent::Frame(frame) = inbound.receive().await
                 && !crate::vendor::try_run_cli(&frame)
-                && let Ok(reply) = Frame::from_slice(&[RESP_CODE_ERR, ERR_CODE_UNSUPPORTED_CMD])
+                && let Ok(reply) = ReplyFrame::from_slice(&[RESP_CODE_ERR, ERR_CODE_UNSUPPORTED_CMD])
             {
                 outbound.send(reply).await;
             }
@@ -197,7 +199,7 @@ pub async fn pump<I: LinkIo>(io: &mut I, companion: Option<&Companion>) -> DfuRe
         let reply = async {
             match companion {
                 Some(c) => c.outbound.receive().await,
-                None => core::future::pending::<Frame>().await,
+                None => core::future::pending::<ReplyFrame>().await,
             }
         };
         // Resolves when a log is queued, on the link that sends them
@@ -258,7 +260,7 @@ async fn serve_inbound<I: LinkIo>(
     companion: Option<&Companion>,
     deframer: &mut Deframer,
     buf: &[u8],
-    got: embassy_futures::select::Either4<Result<usize, ()>, Frame, crate::vendor::HistoryBytes, Frame>,
+    got: embassy_futures::select::Either4<Result<usize, ()>, Frame, crate::vendor::HistoryBytes, ReplyFrame>,
 ) -> bool {
     use embassy_futures::select::Either4;
 
@@ -355,7 +357,7 @@ async fn write_history<I: LinkIo>(io: &mut I, page: crate::vendor::HistoryBytes)
 
 /// Header then payload, so a frame needs no copy of its body
 async fn write<I: LinkIo>(io: &mut I, payload: &[u8]) {
-    if !fits(payload) {
+    if !fits(SYNC_FROM_NODE, payload) {
         return;
     }
     let _ = io.write_all(&header(SYNC_FROM_NODE, payload)).await;

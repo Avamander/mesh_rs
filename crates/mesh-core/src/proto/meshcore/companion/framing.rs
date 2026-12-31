@@ -5,12 +5,12 @@
 //! The parser converts input bytes into complete frames without transport or
 //! HAL dependencies, so the same code runs over USB CDC, UART, TCP, and on the host.
 //!
-//! Unlike the upstream parser, this parser rejects a length above [`MAX_FRAME_SIZE`] instead of
+//! Unlike the upstream parser, this parser rejects a length above [`max_len`] instead of
 //! truncating and parsing the shortened frame.
 //! It also resynchronizes an incomplete frame after
 //! [`PARTIAL_TIMEOUT_MS`], preventing an invalid length from consuming subsequent frames.
 
-use super::MAX_FRAME_SIZE;
+use super::{MAX_FRAME_SIZE, MAX_REPLY_FRAME_SIZE};
 
 /// App -> node
 pub const SYNC_TO_NODE: u8 = 0x3C;
@@ -22,6 +22,16 @@ pub const PARTIAL_TIMEOUT_MS: u32 = 2_000;
 
 /// `sync | len_lo | len_hi`
 pub const HEADER_LEN: usize = 3;
+
+/// Maximum payload length in bytes of a frame that starts with `sync`
+#[must_use]
+pub const fn max_len(sync: u8) -> usize {
+    if sync == SYNC_FROM_NODE {
+        MAX_REPLY_FRAME_SIZE
+    } else {
+        MAX_FRAME_SIZE
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -37,7 +47,7 @@ pub struct Deframer {
     state: State,
     /// Declared length, counted down as bytes arrive
     want: u16,
-    buf: heapless::Vec<u8, MAX_FRAME_SIZE>,
+    buf: heapless::Vec<u8, MAX_REPLY_FRAME_SIZE>,
     started_ms: u32,
 }
 
@@ -74,7 +84,7 @@ impl Deframer {
                     self.state = if self.want == 0 {
                         // A zero-length frame has no opcode, so there is nothing to dispatch
                         State::Idle
-                    } else if usize::from(self.want) > MAX_FRAME_SIZE {
+                    } else if usize::from(self.want) > max_len(self.sync) {
                         // Reject rather than truncate: a short read of a long frame decodes as
                         // something the sender did not send.
                         State::Idle
@@ -105,16 +115,16 @@ impl Deframer {
 /// Check [`fits`] first, because a longer payload wraps its length here and is rejected by the peer.
 #[must_use]
 pub fn header(sync: u8, payload: &[u8]) -> [u8; HEADER_LEN] {
-    debug_assert!(fits(payload));
+    debug_assert!(fits(sync, payload));
     let len = payload.len() as u16;
     [sync, (len & 0xFF) as u8, (len >> 8) as u8]
 }
 
-/// True when `payload` fits a frame.
-/// A longer payload is rejected by every peer, so it is dropped before sending.
+/// True when `payload` fits a frame that starts with `sync`.
+/// A longer payload is rejected by the peer, so it is dropped before sending.
 #[must_use]
-pub fn fits(payload: &[u8]) -> bool {
-    !payload.is_empty() && payload.len() <= MAX_FRAME_SIZE
+pub fn fits(sync: u8, payload: &[u8]) -> bool {
+    !payload.is_empty() && payload.len() <= max_len(sync)
 }
 
 #[cfg(test)]
@@ -188,9 +198,15 @@ mod tests {
         stream.extend_from_slice(&frame(SYNC_TO_NODE, b"\x01after"));
         assert_eq!(run(&[(0, &stream)]), alloc::vec![b"\x01after".to_vec()]);
 
-        // A frame of exactly `MAX_FRAME_SIZE` is accepted
-        let max = alloc::vec![0xAB; MAX_FRAME_SIZE];
-        assert_eq!(run(&[(0, &frame(SYNC_TO_NODE, &max))]), alloc::vec![max]);
+        // Each direction accepts a frame of exactly its own maximum
+        for (sync, limit) in [(SYNC_TO_NODE, MAX_FRAME_SIZE), (SYNC_FROM_NODE, MAX_REPLY_FRAME_SIZE)] {
+            let max = alloc::vec![0xAB; limit];
+            let mut stream = raw(sync, limit + 1, b"");
+            stream.extend_from_slice(&frame(sync, &max));
+            let mut got = Vec::new();
+            Deframer::new(sync).feed(0, &stream, |f| got.push(f.to_vec()));
+            assert_eq!(got, alloc::vec![max]);
+        }
     }
 
     /// A frame that stalls mid-body is abandoned once the window passes.
