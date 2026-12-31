@@ -30,7 +30,7 @@ pub fn fei_to_hz(raw: u32, bw_hz: u32) -> i32 {
 // The radio task owns its source concretely, so an unnameable, non-`Send` future is fine here
 #[allow(async_fn_in_trait)]
 pub trait FreqErrorSource {
-    /// Carrier offset of the last packet from the local centre (Hz), or `None` if the read failed
+    /// Carrier of the last packet minus the local centre in Hz, or `None` if the read failed
     async fn freq_error_hz(&mut self, bw_hz: u32) -> Option<i32>;
 
     /// Whether the measurement may move the local carrier (`false` for display-only measurements)
@@ -84,7 +84,8 @@ impl<S: SpiDevice> FreqErrorSource for Sx1276Fei<S> {
         // A read clears the register's high bit, and the chip streams 0x28..0x2A back after it
         self.spi.transfer(&mut rx, &[REG_FEI_MSB & 0x7F, 0, 0, 0]).await.ok()?;
         let raw = (u32::from(rx[1]) << 16) | (u32::from(rx[2]) << 8) | u32::from(rx[3]);
-        Some(fei_to_hz(raw, bw_hz))
+        // The chip reports the local centre minus the received carrier (DS section 4.1.6)
+        Some(-fei_to_hz(raw, bw_hz))
     }
 }
 
@@ -98,8 +99,8 @@ pub fn sx126x_fei_to_hz(raw: u32, bw_hz: u32) -> i32 {
     (value * 31 * i64::from(bw_hz) / 32_000_000) as i32
 }
 
-/// SX126x frequency-error indicator (register 0x076B), read via a separate SPI handle.
-/// Read between receive windows to avoid interrupting the main driver.
+/// SX126x frequency-error indicator (register 0x076B), read via a separate SPI handle between receive windows.
+/// The datasheet does not specify the sign, so the value must not move the carrier.
 pub struct Sx126xFei<S> {
     spi: S,
 }
@@ -239,7 +240,7 @@ impl FreqCal {
         }
         let step = median.clamp(-MAX_STEP_HZ, MAX_STEP_HZ);
         let clamp = self.clamp_hz();
-        let applied = (self.applied_hz - step).clamp(-clamp, clamp);
+        let applied = (self.applied_hz + step).clamp(-clamp, clamp);
         if applied == self.applied_hz {
             return None; // already at the correction bound
         }

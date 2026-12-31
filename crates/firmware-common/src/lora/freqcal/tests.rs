@@ -31,18 +31,18 @@ fn sx1276_fei_scaling() {
     assert_eq!(fei_to_hz(1000, WIDE_BW), fei_to_hz(4000, NARROW_BW));
 }
 
-// A positive error means our centre is above the signal, so it moves down: FRFnew = FRF - FErr
+// A positive error means the signal is above the local centre, so the centre moves up
 #[test]
-fn positive_error_tunes_down() {
+fn positive_error_tunes_up() {
     let mut now = 0u64;
     let mut cal = FreqCal::new(EU_NARROW, NARROW_BW);
     let corrected = converge(&mut cal, 8_000, &mut now).expect("8 kHz is past hysteresis");
-    assert_eq!(corrected, EU_NARROW - MAX_STEP_HZ as u32, "one bounded step down");
+    assert_eq!(corrected, EU_NARROW + MAX_STEP_HZ as u32, "one bounded step up");
     assert_eq!(cal.freq_hz(), corrected);
 
     let mut cal = FreqCal::new(EU_NARROW, NARROW_BW);
-    let corrected = converge(&mut cal, -8_000, &mut now).expect("negative error tunes up");
-    assert_eq!(corrected, EU_NARROW + MAX_STEP_HZ as u32);
+    let corrected = converge(&mut cal, -8_000, &mut now).expect("negative error tunes down");
+    assert_eq!(corrected, EU_NARROW - MAX_STEP_HZ as u32);
 }
 
 // One packet, or a burst of them, must never move the node: samples are rate-limited and the ring
@@ -94,7 +94,7 @@ fn total_clamped_to_ppm() {
         for _ in 0..100 {
             converge(&mut cal, 40_000, &mut now);
         }
-        assert_eq!(cal.freq_hz(), EU_NARROW - by_crystal, "pinned at {bw} Hz bw");
+        assert_eq!(cal.freq_hz(), EU_NARROW + by_crystal, "pinned at {bw} Hz bw");
         assert!(
             converge(&mut cal, 40_000, &mut now).is_none(),
             "no correction once pinned"
@@ -103,11 +103,11 @@ fn total_clamped_to_ppm() {
 }
 
 // Closed loop: a node whose crystal puts its actual centre `crystal_err_hz` above nominal receives
-// each peer at that offset, and the offset shrinks as it retunes. Returns the residual error.
+// each peer that far below its centre, and the offset shrinks as it retunes. Returns the residual error.
 fn settle(cal: &mut FreqCal, crystal_err_hz: i32, rounds: usize, now: &mut u64) -> i32 {
     let residual = |cal: &FreqCal| (i64::from(cal.freq_hz()) - i64::from(EU_NARROW)) as i32 + crystal_err_hz;
     for _ in 0..rounds {
-        let measured = residual(cal);
+        let measured = -residual(cal);
         converge(cal, measured, now);
     }
     residual(cal)
@@ -148,9 +148,9 @@ fn correction_reversible() {
     let mut cal = FreqCal::new(EU_NARROW, NARROW_BW);
     converge(&mut cal, 8_000, &mut now).unwrap();
     converge(&mut cal, 8_000, &mut now).unwrap();
-    assert_eq!(cal.freq_hz(), EU_NARROW - 2 * MAX_STEP_HZ as u32);
+    assert_eq!(cal.freq_hz(), EU_NARROW + 2 * MAX_STEP_HZ as u32);
     converge(&mut cal, -8_000, &mut now).unwrap();
-    assert_eq!(cal.freq_hz(), EU_NARROW - MAX_STEP_HZ as u32, "steps back");
+    assert_eq!(cal.freq_hz(), EU_NARROW + MAX_STEP_HZ as u32, "steps back");
 }
 
 // Sign extension and both bandwidth scalings through the one conversion: each LSB is 1.55 Hz per
