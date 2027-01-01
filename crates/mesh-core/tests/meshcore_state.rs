@@ -337,4 +337,20 @@ fn out_path_stamps_lastmod() {
     st.set_out_path(&[0xEE; 32], Path::new(1, vec![1]).unwrap(), 500);
     st.reset_out_path(&[0xEE; 32], 600);
     assert_eq!(st.contacts.len(), 1);
+
+    // A session's path is used until its contact learns a newer one, and does not return once the contact is removed
+    let client = [0xAB; 32];
+    let old = Path::new(1, vec![0x11]).unwrap();
+    assert!(st.upsert_session(&client, PERM_ADMIN, 1, 0));
+    assert!(!st.set_out_path(&client, old.clone(), 700));
+    assert_eq!(st.out_path(&client), Some(&old), "without a contact");
+    assert!(
+        st.upsert_advert(None, &advert(client, b"dave"), None, 1, 800, WhenFull::Reject)
+            .is_stored()
+    );
+    assert_eq!(st.out_path(&client), Some(&old), "with a contact that has no path");
+    assert!(st.set_out_path(&client, path.clone(), 900));
+    assert_eq!(st.out_path(&client), Some(&path), "with a contact that has a path");
+    assert!(st.remove_contact(&client));
+    assert_eq!(st.out_path(&client), None, "after the contact is removed");
 }

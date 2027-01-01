@@ -369,7 +369,6 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         } else {
             // An upstream sensor floods the reply to every DIRECT login
             let force_flood = role == Role::Sensor;
-            // Divergence: the out_path is stored per contact, so the reply to a client that is not a contact is flooded
             self.build_dm(st, client, PayloadType::Response, &secret, &reply, force_flood)
                 .ok()?
                 .serialize()

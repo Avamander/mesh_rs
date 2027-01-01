@@ -470,7 +470,7 @@ pub enum Event {
     /// Repeat ACK received for a message already confirmed by [`Ack`](Self::Ack).
     /// `crc` is the attempt-0 `Sent` CRC, and `count` is the cumulative ACK count (2, 3, ...).
     AckRepeated { crc: [u8; 4], count: u32 },
-    /// A DIRECT return path to `peer` was learned and cached as their `out_path`
+    /// A DIRECT return path to the contact `peer` was learned and cached as its `out_path`
     PathLearned { peer: [u8; 32] },
     /// Reply to a [`SendPathDiscovery`](Command::SendPathDiscovery) probe: `out_path` is the forward route to the peer,
     /// and `in_path` is the return route.

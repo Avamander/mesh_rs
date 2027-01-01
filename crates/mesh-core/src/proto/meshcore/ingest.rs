@@ -805,8 +805,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             return true;
         }
         let learned = pkt.route.is_flood().then(|| info.path.clone());
-        st.set_out_path(&from, info.path, self.unix_time);
-        out.push(Action::Deliver(Event::PathLearned { peer: from }));
+        if st.set_out_path(&from, info.path, self.unix_time) {
+            out.push(Action::Deliver(Event::PathLearned { peer: from }));
+        }
         if info.extra_type == PayloadType::Response as u8 {
             Self::handle_contact_response(&from, &info.extra, st, out);
         } else if info.extra_type == PayloadType::Ack as u8 {

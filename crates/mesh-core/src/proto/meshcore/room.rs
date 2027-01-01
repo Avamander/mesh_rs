@@ -127,7 +127,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         let Some((frame, crc)) = self.build_post_push(st, &client, post, attempt & 0x03) else {
             return false;
         };
-        let deadline = now.saturating_add(match st.contact(&client).and_then(|c| c.out_path.as_ref()) {
+        let deadline = now.saturating_add(match st.out_path(&client) {
             Some(p) => {
                 state::PUSH_ACK_TIMEOUT_BASE_MS
                     + state::PUSH_ACK_TIMEOUT_PER_HOP_MS * (Instant::from(p.hop_count()) + 1)

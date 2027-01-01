@@ -348,6 +348,8 @@ pub struct Session {
     pub push_attempt: u8,
     /// Telemetry subscription state for sensor and repeater clients
     pub subscription: Option<Box<super::sensor::Subscription>>,
+    /// Return path for DIRECT routing to this client, used when its contact has none, see [`State::out_path`]
+    pub out_path: Option<Path>,
 }
 
 impl Session {
@@ -883,6 +885,10 @@ impl State {
         last_active: Option<NonZeroU32>,
         when_full: WhenFull,
     ) -> ContactPush {
+        // The record's route replaces the session path, including a record without a route
+        if let Some(s) = self.session_mut(&public_key) {
+            s.out_path = None;
+        }
         if let Some(c) = self.contacts.iter_mut().find(|c| c.public_key == public_key) {
             c.name = contact_name(name);
             c.role = role;
@@ -1170,20 +1176,46 @@ impl State {
         Some(&*c)
     }
 
-    /// Cache a learned return path for DIRECT routing to `peer` (from a PATH discovery reply) and
-    /// stamp `lastmod` (the local node's wall clock), since the contact changed. No-op if the peer is unknown.
-    pub fn set_out_path(&mut self, peer: &[u8; 32], path: Path, lastmod: u32) {
-        if let Some(c) = self.contacts.iter_mut().find(|c| &c.public_key == peer) {
+    /// Cached return path for DIRECT routing to `peer`: its contact's path, else its session's
+    #[must_use]
+    pub fn out_path(&self, peer: &[u8; 32]) -> Option<&Path> {
+        self.contact(peer).and_then(|c| c.out_path.as_ref()).or_else(|| {
+            self.sessions
+                .iter()
+                .find(|s| &s.client == peer)
+                .and_then(|s| s.out_path.as_ref())
+        })
+    }
+
+    /// Cache a learned return path for DIRECT routing to `peer` on its contact, or on its session without a contact.
+    /// Returns whether a contact was updated, which also stamps its `lastmod` (the local node's wall clock).
+    /// No-op if the peer is unknown.
+    pub fn set_out_path(&mut self, peer: &[u8; 32], path: Path, lastmod: u32) -> bool {
+        let contact = self.contacts.iter_mut().find(|c| &c.public_key == peer);
+        let session = self.sessions.iter_mut().find(|s| &s.client == peer);
+        if let Some(c) = contact {
             c.out_path = Some(path);
             c.lastmod = lastmod;
+            // Drop the session's older path, which would be used again after the contact is evicted
+            if let Some(s) = session {
+                s.out_path = None;
+            }
+            return true;
         }
+        if let Some(s) = session {
+            s.out_path = Some(path);
+        }
+        false
     }
 
     /// Clear the cached return path to `peer` (e.g. after DIRECT retransmits received no ACK), so the next DM floods
     /// and learns it again.
-    /// Stamps `lastmod`.
+    /// Stamps the contact's `lastmod` if it had a path.
     /// No-op if the peer is unknown or has no cached path.
     pub fn reset_out_path(&mut self, peer: &[u8; 32], lastmod: u32) {
+        if let Some(s) = self.session_mut(peer) {
+            s.out_path = None;
+        }
         if let Some(c) = self.contacts.iter_mut().find(|c| &c.public_key == peer)
             && c.out_path.is_some()
         {

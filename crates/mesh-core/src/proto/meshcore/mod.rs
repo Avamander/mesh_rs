@@ -803,7 +803,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     /// Wrap an ACK payload in one standalone ACK frame, DIRECT over the cached return path else flooded
     fn ack_frame(&self, st: &State, to: &[u8; 32], payload: Vec<u8>) -> Option<Frame> {
-        match st.contact(to).and_then(|c| c.out_path.clone()) {
+        match st.out_path(to).cloned() {
             Some(path) => Some(Frame::originate(RouteType::Direct, PayloadType::Ack, path, payload)),
             None => {
                 let p = Path::empty(self.identity.path_hash_size()).ok()?;
@@ -826,11 +826,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         inner: &[u8],
         force_flood: bool,
     ) -> Result<Frame, ProtoError> {
-        let cached = if force_flood {
-            None
-        } else {
-            st.contact(to).and_then(|c| c.out_path.clone())
-        };
+        let cached = if force_flood { None } else { st.out_path(to).cloned() };
         let (route, path) = match cached {
             Some(p) => (RouteType::Direct, p),
             None => (RouteType::Flood, Path::empty(self.identity.path_hash_size())?),

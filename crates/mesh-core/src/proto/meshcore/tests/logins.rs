@@ -479,6 +479,7 @@ fn reply_path_and_grant() {
 
 // A repeater replies to a flooded login with a flooded PATH return and clears the client's cached `out_path`.
 // It replies to a DIRECT login with a RESPONSE, sent DIRECT over the cached `out_path` or flooded when none is cached.
+// A client that is not a contact is replied to the same way, with the `out_path` cached on its session.
 #[test]
 fn login_reply_route() {
     let client_id = ident(1, Role::Chat);
@@ -490,49 +491,39 @@ fn login_reply_route() {
     learn_each_other(&mut client, &mut cst, &mut server, &mut st);
 
     let stored = || Some(Path::new(1, vec![0x11, 0x22]).unwrap());
-    // Case tuple: label, login route, `out_path` before login, reply payload type, whether the reply is flooded,
-    // reply outer path, and `out_path` after login.
+    // Case tuple: label, login route, whether the client is a contact of the server, `out_path` before login, reply
+    // payload type, whether the reply is flooded, reply outer path, and `out_path` after login.
     type Case = (
         &'static str,
         RouteType,
+        bool,
         Option<Path>,
         PayloadType,
         bool,
         &'static [u8],
         Option<Path>,
     );
-    let cases: [Case; 3] = [
-        (
-            "flooded",
-            RouteType::Flood,
-            stored(),
-            PayloadType::Path,
-            true,
-            &[],
-            None,
-        ),
-        (
-            "DIRECT with an out_path",
-            RouteType::Direct,
-            stored(),
-            PayloadType::Response,
-            false,
-            &[0x11, 0x22],
-            stored(),
-        ),
-        (
-            "DIRECT without an out_path",
-            RouteType::Direct,
-            None,
-            PayloadType::Response,
-            true,
-            &[],
-            None,
-        ),
+    const PATH: PayloadType = PayloadType::Path;
+    const RESPONSE: PayloadType = PayloadType::Response;
+    let hops: &[u8] = &[0x11, 0x22];
+    // The cases without a contact use the session of the cases before them, so they are last
+    #[rustfmt::skip]
+    let cases: [Case; 6] = [
+        ("flooded", RouteType::Flood, true, stored(), PATH, true, &[], None),
+        ("DIRECT with an out_path", RouteType::Direct, true, stored(), RESPONSE, false, hops, stored()),
+        ("DIRECT without an out_path", RouteType::Direct, true, None, RESPONSE, true, &[], None),
+        ("no contact, DIRECT with an out_path", RouteType::Direct, false, stored(), RESPONSE, false, hops, stored()),
+        ("no contact, flooded", RouteType::Flood, false, stored(), PATH, true, &[], None),
+        ("no contact, DIRECT without an out_path", RouteType::Direct, false, None, RESPONSE, true, &[], None),
     ];
-    for (ts, (label, route, before, want_kind, want_flood, want_path, after)) in (5000..).zip(cases) {
+    for (ts, (label, route, contact, before, want_kind, want_flood, want_path, after)) in (5000..).zip(cases) {
         let key = client_id.public_key();
-        st.contacts.iter_mut().find(|c| c.public_key == key).unwrap().out_path = before;
+        if contact {
+            st.contacts.iter_mut().find(|c| c.public_key == key).unwrap().out_path = before;
+        } else {
+            st.contacts.clear();
+            st.sessions.iter_mut().find(|s| s.client == key).unwrap().out_path = before;
+        }
         let req = login_request(&client_id, &server_id, b"guest", ts, route, Path::empty(1).unwrap());
         let mut out = Vec::new();
         server.ingest_first(req, None, &mut st, 0, &mut out);
@@ -542,7 +533,7 @@ fn login_reply_route() {
         assert_eq!(reply.route.is_flood(), want_flood, "{label}");
         assert_eq!(reply.route.is_direct(), !want_flood, "{label}");
         assert_eq!(reply.path.hops(), want_path, "{label}");
-        assert_eq!(st.contact(&key).unwrap().out_path, after, "{label}");
+        assert_eq!(st.out_path(&key), after.as_ref(), "{label}");
     }
 }
 
@@ -2164,6 +2155,7 @@ fn room_guest_cannot_post() {
 // confirms it with an ACK, which must equal the CRC the server stored the push with and advances the member's
 // cursor.
 // A stock companion's MULTIPART-wrapped ACK also advances it, and so does the ACK in the PATH return to a flooded push.
+// That PATH return also makes the next push to the member DIRECT.
 #[test]
 fn room_push_ack_advances_cursor() {
     let plain: fn(Frame) -> Frame = |ack| ack;
@@ -2208,7 +2200,7 @@ fn room_push_ack_advances_cursor() {
             );
         }
         // A known return path makes the push a DIRECT DM, acknowledged with a standalone ACK.
-        // A member without a contact does not have a stored path, so its push is flooded.
+        // No path to a member without a contact has been learned yet, so its first push is flooded.
         let reader_pub = reader_id.public_key();
         if routed {
             st.contacts
@@ -2270,6 +2262,21 @@ fn room_push_ack_advances_cursor() {
             "{label}: the in-flight push resolved"
         );
         assert_eq!(s.sync_since, post_ts, "{label}: cursor advanced to the acked post");
+
+        // The first push used up to eight push rounds, so the second post arrives after them
+        let later = state::PUSH_NOTIFY_DELAY_MS + 8 * state::SYNC_PUSH_INTERVAL_MS;
+        server.ingest_first(
+            text_dm(&author_id, &server_id, 101, 0, b"again"),
+            None,
+            &mut st,
+            later,
+            &mut Vec::new(),
+        );
+        server.set_unix_time(5000 + 2 * state::POST_SYNC_DELAY_SECS);
+        let pout = tick_until_push(&mut server, &mut st, later + state::PUSH_NOTIFY_DELAY_MS);
+        let pushed = Frame::parse(&reply_bytes(&pout)).unwrap();
+        assert_eq!(pushed.payload_kind(), Some(PayloadType::TxtMsg), "{label}");
+        assert!(pushed.route.is_direct(), "{label}: the next push is DIRECT");
     }
 }
 
