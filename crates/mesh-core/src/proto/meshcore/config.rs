@@ -222,8 +222,8 @@ impl AutoAddConfig {
     /// enabled (every role with `manual_add` off) and within the hop ceiling.
     #[must_use]
     pub fn should_store(&self, adv_type: u8, hops: u8) -> bool {
-        // The role bit for ADV_TYPE_N is `1 << N` (AUTO_ADD_CHAT..SENSOR = bits 1..4)
-        let role_allowed = !self.manual_add || (adv_type < 8 && self.role_mask & (1 << adv_type) != 0);
+        // The role bit for ADV_TYPE_N is `1 << N`, defined for ADV_TYPE_CHAT to ADV_TYPE_SENSOR
+        let role_allowed = !self.manual_add || (matches!(adv_type, 1..=4) && self.role_mask & (1 << adv_type) != 0);
         role_allowed && (self.max_hops == 0 || hops < self.max_hops)
     }
 }

@@ -170,6 +170,24 @@ fn manual_add_storage_gate() {
         );
     }
 
+    // With manual add on, a mask with every bit set enables only the four roles that have a bit
+    for adv_type in 0..16 {
+        let policy = |manual_add| AutoAddConfig {
+            manual_add,
+            role_mask: 0xFF,
+            max_hops: 0,
+        };
+        assert_eq!(
+            policy(true).should_store(adv_type, 0),
+            (1..=4).contains(&adv_type),
+            "type {adv_type}"
+        );
+        assert!(
+            policy(false).should_store(adv_type, 0),
+            "type {adv_type}, manual add off"
+        );
+    }
+
     // A held contact's later advert from past the ceiling refreshes it
     let (mut b, mut b_state) = MeshCoreProto::new(ident(7, Role::Repeater), Config::default());
     let mut out = Vec::new();

@@ -308,9 +308,9 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         if adv.verify().is_err() {
             return false;
         }
-        // A valid signed advert is relayed, but recorded and delivered only when it includes a
-        // non-empty name (malformed app_data also decodes to an empty name).
-        if adv.name.first().is_none_or(|&b| b == 0) {
+        // A valid signed advert is relayed, but recorded and delivered only when it has a role and a non-empty name
+        // (malformed app_data also decodes to an empty name).
+        if adv.role() == Role::None || adv.name.first().is_none_or(|&b| b == 0) {
             return true;
         }
         let existing = st.contact_index(&adv.public_key);

@@ -212,7 +212,8 @@ fn replay_and_unix_time() {
 
 // Our own echo (a self-contact would cache a useless ECDH(self,self) secret), a forged signature,
 // and ADVERT-tagged garbage are neither learned nor re-flooded.
-// A valid nameless advert is never learned, and is relayed only when the `repeater` feature is enabled.
+// A valid advert without a name or with role `None` is never learned, and is relayed only when the `repeater` feature
+// is enabled.
 #[test]
 fn bad_or_nameless_not_learned() {
     let me = ident(7, Role::Repeater); // repeater: forwarding is otherwise enabled
@@ -259,13 +260,40 @@ fn bad_or_nameless_not_learned() {
         "a flood advert is eligible for re-flood"
     );
 
+    // A validly-signed FLOOD advert with a name and role `None`
+    let roleless = ident(3, Role::None);
+    let (mut z_proto, mut z_state) = MeshCoreProto::new(roleless.clone(), test_cfg());
+    z_proto.set_unix_time(2_000);
+    let mut z_out = Vec::new();
+    z_proto
+        .build(Command::Advertise, &mut z_state, 1000, &mut z_out)
+        .unwrap();
+    let roleless_frame = || Frame::parse(&reply_bytes(&z_out)).unwrap();
+
+    // A contact refreshed by such an advert would lose its role
+    let (mut peer, mut peer_state) = MeshCoreProto::new(ident(7, Role::Repeater), test_cfg());
+    atk_proto.set_unix_time(1_000);
+    let mut named_out = Vec::new();
+    atk_proto
+        .build(Command::Advertise, &mut atk_state, 1000, &mut named_out)
+        .unwrap();
+    let mut peer_out = Vec::new();
+    let named = Frame::parse(&reply_bytes(&named_out)).unwrap();
+    peer.ingest_first(named, None, &mut peer_state, 1, &mut peer_out);
+    peer.ingest_first(roleless_frame(), None, &mut peer_state, 2, &mut peer_out);
+    let held = peer_state
+        .contact(&roleless.public_key())
+        .expect("the chat advert is stored");
+    assert_eq!((held.role, held.last_advert_ts), (Role::Chat, 1_000));
+
     // A fresh receiving repeater per row, with the own-echo row ingesting into the advertiser itself
     let (r1, s1) = MeshCoreProto::new(ident(7, Role::Repeater), test_cfg());
     let (r2, s2) = MeshCoreProto::new(ident(7, Role::Repeater), test_cfg());
     let (r3, s3) = MeshCoreProto::new(ident(7, Role::Repeater), test_cfg());
+    let (r4, s4) = MeshCoreProto::new(ident(7, Role::Repeater), test_cfg());
     // label, receiver, initial state, frame, learned-subject key, relayed, now
     type Case<'a> = (&'a str, MeshCoreProto, State, Frame, Option<[u8; 32]>, bool, Instant);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             "own advert echo",
             own_proto,
@@ -294,6 +322,15 @@ fn bad_or_nameless_not_learned() {
             cfg!(feature = "repeater"),
             2000,
         ),
+        (
+            "advert with role none",
+            r4,
+            s4,
+            roleless_frame(),
+            Some(roleless.public_key()),
+            cfg!(feature = "repeater"),
+            2000,
+        ),
     ];
     for (label, mut proto, mut state, frame, subject, relayed, now) in cases {
         let mut out = Vec::new();
@@ -309,7 +346,7 @@ fn bad_or_nameless_not_learned() {
         assert_eq!(
             out.iter().any(|a| matches!(a, Action::Rebroadcast(_))),
             relayed,
-            "{label}: only a valid nameless advert is relayed"
+            "{label}: only a validly signed advert is relayed"
         );
     }
 }
