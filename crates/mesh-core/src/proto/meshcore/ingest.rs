@@ -590,10 +590,15 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             }
             return true;
         }
-        // A DM that decrypts is addressed to the local node, and one whose text is not UTF-8 is dropped unACKed
+        // A DM that decrypts is addressed to the local node, and one with malformed text or padding is dropped unACKed
         let Ok(msg) = txt::parse(&raw) else {
             return true;
         };
+        // SIGNED_PLAIN text follows a 4-byte sender prefix
+        let text_at = if msg.sender_prefix.is_some() { 9 } else { 5 };
+        if !raw.get(text_at..).is_some_and(txt::is_text_and_padding) {
+            return true;
+        }
         let Ok(line) = core::str::from_utf8(&msg.text) else {
             return true;
         };

@@ -504,3 +504,66 @@ fn signed_ack_receiver_key() {
         "SIGNED_PLAIN must not be keyed with the sender's pubkey"
     );
 }
+
+// A DM with malformed text or padding is dropped without a reply and leaves the sync position alone.
+// Control bytes in a SIGNED_PLAIN sender prefix and an extended attempt are not malformed.
+#[test]
+fn malformed_text_dropped() {
+    use txt::TxtType::{Plain, SignedPlain};
+    /// Name, text type, bytes after the control byte, and the delivered text or `None` for a drop
+    type Case<'a> = (&'a str, txt::TxtType, &'a [u8], Option<&'a [u8]>);
+
+    let alice = ident(1, Role::Chat);
+    let bob = ident(2, Role::Chat);
+    let (mut a_proto, mut a_state) = MeshCoreProto::new(alice.clone(), Config::default());
+    let (mut b_proto, mut b_state) = MeshCoreProto::new(bob.clone(), Config::default());
+    learn_each_other(&mut a_proto, &mut a_state, &mut b_proto, &mut b_state);
+    let shared = a_proto.shared_with(&a_state, &bob.public_key()).unwrap();
+
+    // MeshOS signature: magic, version, 8-byte key id and 64-byte signature
+    let mut meshos = b"hi\0S\x01".to_vec();
+    meshos.extend_from_slice(&[0xA5; 72]);
+    let cases: [Case; 10] = [
+        ("plain", Plain, b"hello", Some(b"hello")),
+        ("tab and line break", Plain, b"a\tb\r\nc", Some(b"a\tb\r\nc")),
+        ("extended attempt", Plain, b"hi\0\x04", Some(b"hi")),
+        ("control prefix", SignedPlain, b"\0\x01\x02\xFFpost", Some(b"post")),
+        ("invalid UTF-8", Plain, b"\xFF\xFE", None),
+        ("control character", Plain, b"he\x02llo", None),
+        ("junk after the NUL", Plain, b"hi\0\0junk", None),
+        ("attempt then junk", Plain, b"hi\0\x04j", None),
+        ("MeshOS signature", Plain, &meshos, None),
+        ("signed with junk", SignedPlain, b"\xAA\xBB\xCC\xDDpost\0\0junk", None),
+    ];
+    let mut timestamp = 1000u32;
+    for (name, txt_type, body, expected) in cases {
+        timestamp += 1;
+        let mut inner = timestamp.to_le_bytes().to_vec();
+        inner.push((txt_type as u8) << 2);
+        inner.extend_from_slice(body);
+        let dm = a_proto
+            .build_dm(&a_state, &bob.public_key(), PayloadType::TxtMsg, &shared, &inner, false)
+            .unwrap();
+        let sync_since = b_state.contact(&alice.public_key()).unwrap().sync_since;
+        let mut out = Vec::new();
+        b_proto.ingest_first(
+            Frame::parse(&dm.serialize().unwrap()).unwrap(),
+            None,
+            &mut b_state,
+            u64::from(timestamp),
+            &mut out,
+        );
+
+        let text = delivered(&out).into_iter().find_map(|e| match e {
+            Event::Text { text, .. } | Event::SignedText { text, .. } => Some(text.as_slice()),
+            _ => None,
+        });
+        assert_eq!(text, expected, "{name}: delivered text");
+        let replied = out.iter().any(|a| matches!(a, Action::Reply(_)));
+        assert_eq!(replied, expected.is_some(), "{name}: reply");
+        if expected.is_none() {
+            let after = b_state.contact(&alice.public_key()).unwrap().sync_since;
+            assert_eq!(after, sync_since, "{name}: sync position");
+        }
+    }
+}
