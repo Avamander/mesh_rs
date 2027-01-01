@@ -367,7 +367,7 @@ pub struct Neighbors<'a> {
     pub origin: Origin<'a>,
     pub at: Timestamp,
     pub coverage: Coverage,
-    /// Comma-separated region scopes of this node
+    /// Comma-separated region scopes that this node relays, with `*` first if it relays unscoped floods
     pub self_scopes: &'a str,
     /// Region name of this node's default flood scope, `*` without a default scope and `None` if the name is unknown
     pub default_scope: Option<&'a str>,

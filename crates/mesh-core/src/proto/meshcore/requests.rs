@@ -409,13 +409,7 @@ impl<F: PacketFilter> MeshCoreProto<F> {
             // neither).
             // A board that never repeats never shows the leading '*'.
             ANON_REQ_TYPE_REGIONS => {
-                #[cfg(feature = "repeater")]
-                let plain = {
-                    let policy = self.forward_policy();
-                    policy.repeat_enabled && policy.flood_max_unscoped > 0
-                };
-                #[cfg(not(feature = "repeater"))]
-                let plain = false;
+                let plain = self.unscoped_relay().relays();
                 payload.extend_from_slice(&transport::export_region_names(&self.cfg.regions, plain));
             }
             // Comma-separated names of the public hashtag channels we advertise, empty when none

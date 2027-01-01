@@ -12,6 +12,7 @@
 
 use alloc::vec::Vec;
 
+use super::NodeSetting;
 use super::header::{Frame, Path, PayloadType, RouteType};
 use super::transport::{transport_code_input, transport_code_of};
 
@@ -112,6 +113,34 @@ pub struct ForwardPolicy<'a> {
     pub transport_keys: &'a [[u8; 16]],
     /// Repeat a scoped TRANSPORT_FLOOD whether or not its code matches one of `transport_keys`
     pub any_scope: bool,
+}
+
+/// Role and settings that determine whether a node relays unscoped floods, listed as `*` in its region names
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnscopedRelay {
+    /// Whether the node has a role that relays
+    pub capable: bool,
+    /// The `repeat` setting
+    pub repeat: bool,
+    /// Hop cap for unscoped floods, where 0 drops all
+    pub max_hops: u8,
+}
+
+impl UnscopedRelay {
+    #[must_use]
+    pub const fn relays(self) -> bool {
+        self.capable && self.repeat && self.max_hops > 0
+    }
+
+    /// Store the `repeat` or `flood.max.unscoped` setting, returning `false` for any other setting
+    pub fn note_setting(&mut self, setting: &NodeSetting) -> bool {
+        match setting {
+            NodeSetting::Repeat(on) => self.repeat = *on,
+            NodeSetting::FloodMaxUnscoped(hops) => self.max_hops = *hops,
+            _ => return false,
+        }
+        true
+    }
 }
 
 impl Default for ForwardPolicy<'_> {

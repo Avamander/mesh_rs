@@ -310,6 +310,16 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         self.cfg.origin_scope
     }
 
+    /// Role and settings for relaying unscoped floods, not capable in a build without the `repeater` feature
+    #[must_use]
+    pub fn unscoped_relay(&self) -> routing::UnscopedRelay {
+        routing::UnscopedRelay {
+            capable: cfg!(feature = "repeater") && self.can_relay(),
+            repeat: !self.cfg.forwarding_disabled,
+            max_hops: self.identity.forward.flood_max_unscoped,
+        }
+    }
+
     /// Listen-before-talk mode and RSSI threshold in dBm
     #[must_use]
     pub fn lbt(&self) -> (LbtMode, i16) {
@@ -402,9 +412,11 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
     /// Whether the node has forwarding on and is a repeater, or a companion in a band with a repeat carrier
     fn relays(&self) -> bool {
-        if self.cfg.forwarding_disabled {
-            return false;
-        }
+        !self.cfg.forwarding_disabled && self.can_relay()
+    }
+
+    /// Whether the node relays with forwarding on, as a repeater or a companion in a band with a repeat carrier
+    fn can_relay(&self) -> bool {
         match self.identity.role {
             Role::Repeater => true,
             #[cfg(feature = "client-repeat")]

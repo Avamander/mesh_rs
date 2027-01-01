@@ -17,6 +17,7 @@
 
 use alloc::vec::Vec;
 
+use mesh_core::proto::meshcore::routing::UnscopedRelay;
 use mesh_core::proto::meshcore::state::MAX_PENDING_REQS;
 use mesh_core::proto::meshcore::transport::{MAX_REGION_NAME_LEN, Region};
 use mesh_core::proto::meshcore::{Command, Neighbour};
@@ -70,11 +71,12 @@ pub fn join_scopes<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Scopes {
 /// Region name without the `#`, or `*` for unscoped floods
 pub type ScopeName = heapless::String<MAX_REGION_NAME_LEN>;
 
-/// Region table and default flood scope of the local node, for the `self` object of a `neighbors` message.
+/// Regions, relaying of unscoped floods and default scope of the local node, for `self` of a `neighbors` message.
 /// The default scope is stored as its key, so its name is looked up in the region table.
 #[derive(Debug, Clone, Default)]
 pub struct SelfScopes {
     regions: Vec<Region>,
+    unscoped: UnscopedRelay,
     default_key: Option<[u8; 16]>,
 }
 
@@ -83,6 +85,11 @@ impl SelfScopes {
     pub const fn new() -> SelfScopes {
         SelfScopes {
             regions: Vec::new(),
+            unscoped: UnscopedRelay {
+                capable: false,
+                repeat: false,
+                max_hops: 0,
+            },
             default_key: None,
         }
     }
@@ -92,15 +99,22 @@ impl SelfScopes {
         core::mem::replace(&mut self.regions, regions)
     }
 
+    /// Role and settings for relaying unscoped floods
+    pub fn unscoped_mut(&mut self) -> &mut UnscopedRelay {
+        &mut self.unscoped
+    }
+
     /// Set the key of the default flood scope, `None` for unscoped floods
     pub fn set_default_key(&mut self, key: Option<[u8; 16]>) {
         self.default_key = key;
     }
 
-    /// Comma-separated region names
+    /// Comma-separated scopes that the node relays, `*` for unscoped floods and then the regions that allow flooding
     #[must_use]
     pub fn scopes(&self) -> Scopes {
-        join_scopes(self.regions.iter().map(|r| r.name.as_slice()))
+        let wildcard = self.unscoped.relays().then_some(b"*".as_slice());
+        let served = self.regions.iter().filter(|r| !r.deny_flood);
+        join_scopes(wildcard.into_iter().chain(served.map(|r| r.name.as_slice())))
     }
 
     /// Region name of the default flood scope, `*` when unset and `None` if its key is not in the region table
@@ -420,6 +434,8 @@ impl Survey {
 
 #[cfg(test)]
 mod tests {
+    use mesh_core::proto::meshcore::NodeSetting;
+
     use super::*;
 
     fn row(id: u8, heard_ts: u32, snr_qdb: i8) -> Neighbour {
@@ -496,6 +512,40 @@ mod tests {
         scopes.set_regions([region(&longest)].to_vec());
         scopes.set_default_key(Some(region(&longest).key));
         assert_eq!(scopes.default_scope().as_deref(), Some(longest.as_str()));
+    }
+
+    /// The scopes omit a region with flooding denied, and begin with `*` only while unscoped floods are relayed
+    #[test]
+    fn scopes_list_relayed_floods() {
+        let mut denied = Region::from_name("uk").expect("a valid name");
+        denied.deny_flood = true;
+        let served = Region::from_name("eu").expect("a valid name");
+        let mut scopes = SelfScopes::new();
+        scopes.set_regions([denied.clone(), served].to_vec());
+        scopes.set_default_key(Some(denied.key));
+        assert_eq!(scopes.scopes().as_str(), "eu");
+        assert_eq!(scopes.default_scope().as_deref(), Some("uk"), "sent but not relayed");
+
+        *scopes.unscoped_mut() = UnscopedRelay {
+            capable: true,
+            repeat: true,
+            max_hops: 64,
+        };
+        let changes = [
+            (NodeSetting::FloodMaxUnscoped(0), "eu"),
+            (NodeSetting::FloodMaxUnscoped(1), "*,eu"),
+            (NodeSetting::Repeat(false), "eu"),
+            (NodeSetting::Repeat(true), "*,eu"),
+        ];
+        for (setting, want) in changes {
+            assert!(scopes.unscoped_mut().note_setting(&setting));
+            assert_eq!(scopes.scopes().as_str(), want, "{setting:?}");
+        }
+        assert!(!scopes.unscoped_mut().note_setting(&NodeSetting::FloodMax(0)));
+
+        // The role of a companion or a room does not relay with either setting on
+        scopes.unscoped_mut().capable = false;
+        assert_eq!(scopes.scopes().as_str(), "eu");
     }
 
     /// The queried count has the neighbours awaiting a reply, and not those whose every query was rejected
