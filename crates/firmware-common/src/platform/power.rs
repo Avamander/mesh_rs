@@ -44,8 +44,10 @@ static SLEEP_LISTEN_SECS: AtomicU32 = AtomicU32::new(DEFAULT_SLEEP_LISTEN_SECS.g
 static GNSS_FIX_INTERVAL_SECS: AtomicU32 = AtomicU32::new(DEFAULT_GNSS_FIX_INTERVAL_SECS.get());
 /// Set while a cadence wake holds the receiver up for a fix, which holds the MCU awake with it
 static GNSS_WINDOW: AtomicBool = AtomicBool::new(false);
-/// Set while an operator request runs the receiver periodically in every mode, on the fix interval
+/// Set while periodic acquisition on the fix interval is selected for every mode, by the operator or the board default
 static GNSS_PERIODIC: AtomicBool = AtomicBool::new(false);
+/// Set once an operator's fix interval or `gps period` is applied, so that it also applies on external power
+static GNSS_INTERVAL_SET: AtomicBool = AtomicBool::new(false);
 /// Longest a periodic acquisition searches before the first fix since boot, `0` no limit
 static GNSS_FIRST_FIX_SECS: AtomicU32 = AtomicU32::new(DEFAULT_GNSS_FIRST_FIX_SECS);
 /// Raised by a one-off acquisition request and taken by the loop's next pass
@@ -60,8 +62,8 @@ static GNSS_CALIBRATION: AtomicBool = AtomicBool::new(false);
 static GNSS_HW_OFF: AtomicBool = AtomicBool::new(false);
 /// The receiver's last solution, its fix dimensions (0, 2 or 3) above its satellites used
 static GNSS_SOLUTION: AtomicU32 = AtomicU32::new(0);
-/// Set while external power or a calibration session keeps the receiver running through SleepListen, which holds the
-/// MCU awake with it so the receiver's stream is still read.
+/// Set while the receiver runs continuously on external power or for a SleepListen calibration session.
+/// The MCU does not sleep while it is set, so the receiver's stream is read.
 static GNSS_SUPPLY_HOLD: AtomicBool = AtomicBool::new(false);
 /// The low-battery floor, as the last state-of-charge reading left it
 static SOC_FLOOR: AtomicU8 = AtomicU8::new(SocFloor::Clear.as_u8());
@@ -621,9 +623,10 @@ pub fn gnss_fix_interval_secs() -> Option<NonZeroU32> {
     NonZeroU32::new(GNSS_FIX_INTERVAL_SECS.load(Ordering::Relaxed))
 }
 
-/// Set the fix interval, taken from the loop's next pass
+/// Set the operator's fix interval, taken from the loop's next pass
 pub fn set_gnss_fix_interval_secs(secs: Option<NonZeroU32>) {
     GNSS_FIX_INTERVAL_SECS.store(secs.map_or(0, NonZeroU32::get), Ordering::Relaxed);
+    GNSS_INTERVAL_SET.store(true, Ordering::Relaxed);
     WAKE.signal(());
 }
 
@@ -667,10 +670,17 @@ pub fn gnss_hw_switch_off() -> bool {
     GNSS_HW_OFF.load(Ordering::Relaxed)
 }
 
+/// Whether periodic acquisition applies to the current power source.
+/// External power keeps the receiver running continuously unless the operator set the period.
+fn gnss_periodic() -> bool {
+    GNSS_PERIODIC.load(Ordering::Relaxed)
+        && (GNSS_INTERVAL_SET.load(Ordering::Relaxed) || !power_source().on_external_power())
+}
+
 /// Seconds between periodic acquisitions, `None` while the receiver runs continuously
 #[must_use]
 pub fn gnss_period_secs() -> Option<NonZeroU32> {
-    if GNSS_PERIODIC.load(Ordering::Relaxed) {
+    if gnss_periodic() {
         gnss_fix_interval_secs()
     } else {
         None
@@ -704,6 +714,10 @@ pub fn apply_gnss_acquisition_settings(settings: &[NodeSetting]) {
             first_fix_secs,
         } = setting
         {
+            // On a board with periodic acquisition by default, a record written by `gps firstfix` repeats the default
+            if *periodic && !GNSS_PERIODIC.load(Ordering::Relaxed) {
+                GNSS_INTERVAL_SET.store(true, Ordering::Relaxed);
+            }
             set_gnss_acquisition(*periodic, *first_fix_secs);
         }
     }
@@ -1878,10 +1892,9 @@ enum GnssHold {
 /// Called every pass, not only on transitions, because a full request queue requires a retry on the next pass.
 /// Only a receiver stopped by this loop is woken by it, so a receiver turned off by the user is powered only during a
 /// one-off acquisition.
-/// A stopped receiver is woken every fix interval for one fix in SleepListen and whenever the operator's periodic mode
-/// is active.
-/// External power keeps the receiver running during SleepListen so it can collect navigation data, resuming periodic
-/// stops once external power is removed.
+/// A stopped receiver is woken every fix interval for one fix in SleepListen and whenever periodic mode is active.
+/// External power keeps the receiver running in every mode unless the operator set a period, so it disciplines the
+/// clock and collects navigation data, and periodic stops resume once external power is removed.
 /// While [`gnss_deferred`] returns `true`, the receiver runs only for one-off acquisitions and calibration sessions.
 /// Return the duration until the next GNSS action is due.
 fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold) -> Option<Duration> {
@@ -1893,15 +1906,16 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
     let sleep_listen = mode == PowerMode::SleepListen;
     let supplied = power_source().on_external_power();
     let calibrating = GNSS_CALIBRATION.load(Ordering::Relaxed) && !gnss_user_off();
-    GNSS_SUPPLY_HOLD.store(
-        sleep_listen && (supplied || calibrating) && !gnss_user_off(),
-        Ordering::Relaxed,
-    );
     // An operator period runs the cadence in every mode and on any supply.
-    // A calibration session suspends both, as external power suspends the SleepListen stops.
-    let periodic = GNSS_PERIODIC.load(Ordering::Relaxed) && interval.is_some();
+    // External power suspends a default period and the SleepListen stops, and a calibration session suspends all three.
+    let periodic = gnss_periodic() && interval.is_some();
     let deferred = gnss_deferred() && !calibrating;
     let engaged = (periodic || deferred || (sleep_listen && !supplied)) && !calibrating;
+    // While `engaged` is set the receiver runs only in acquisitions, and `GNSS_WINDOW` keeps the MCU awake for those
+    GNSS_SUPPLY_HOLD.store(
+        (supplied || (sleep_listen && calibrating)) && !engaged && !gnss_user_off(),
+        Ordering::Relaxed,
+    );
     if GNSS_ONCE.swap(false, Ordering::Relaxed)
         && let Some(retry) = start_once(gnss, hold, now, deferred)
     {
@@ -2140,6 +2154,7 @@ pub(crate) fn reset_for_test() {
     GNSS_FIX_INTERVAL_SECS.store(DEFAULT_GNSS_FIX_INTERVAL_SECS.get(), Ordering::Relaxed);
     GNSS_WINDOW.store(false, Ordering::Relaxed);
     GNSS_PERIODIC.store(false, Ordering::Relaxed);
+    GNSS_INTERVAL_SET.store(false, Ordering::Relaxed);
     GNSS_FIRST_FIX_SECS.store(DEFAULT_GNSS_FIRST_FIX_SECS, Ordering::Relaxed);
     GNSS_ONCE.store(false, Ordering::Relaxed);
     GNSS_ONCE_ACTIVE.store(false, Ordering::Relaxed);

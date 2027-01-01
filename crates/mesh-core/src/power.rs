@@ -6,8 +6,15 @@ use core::num::NonZeroU32;
 /// Default idle timeout in seconds before `Auto` enters sleep-listen on battery power
 pub const DEFAULT_SLEEP_LISTEN_SECS: NonZeroU32 = NonZeroU32::new(300).unwrap();
 
-/// Default interval in seconds between periodic GNSS fixes during sleep-listen
-pub const DEFAULT_GNSS_FIX_INTERVAL_SECS: NonZeroU32 = NonZeroU32::new(600).unwrap();
+/// Default interval in seconds between periodic GNSS fixes: one day on a repeater, and 10 minutes on any other node,
+/// including a companion with repeat mode.
+pub const DEFAULT_GNSS_FIX_INTERVAL_SECS: NonZeroU32 =
+    NonZeroU32::new(if cfg!(all(feature = "repeater", not(feature = "client-repeat"))) {
+        24 * 60 * 60
+    } else {
+        600
+    })
+    .unwrap();
 
 /// Policy bytes, as persisted and as stored in the configuration overlay
 pub const POWER_POLICY_AUTO: u8 = 0;

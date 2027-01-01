@@ -99,6 +99,18 @@ fn headless_settings_persist() {
         "unlisted settings retain their previous values"
     );
 
+    // External power suspends the default period, which a `gps firstfix` record repeats, and not an operator's period
+    power::set_gnss_acquisition(true, 0);
+    power::note_power_source(power::PowerSource::Plugged);
+    let acquisition = NodeSetting::GnssAcquisition {
+        periodic: true,
+        first_fix_secs: 1800,
+    };
+    apply_power_settings(core::slice::from_ref(&acquisition));
+    assert_eq!(power::gnss_period_secs(), None, "the default period is suspended");
+    apply_power_settings(&[NodeSetting::GnssFixIntervalSecs(secs(7200)), acquisition]);
+    assert_eq!(power::gnss_period_secs(), secs(7200), "the operator's period applies");
+
     mount(true);
     let _ = drained_configs();
 
