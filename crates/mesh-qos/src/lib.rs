@@ -289,14 +289,14 @@ impl QosFlags {
     pub const ADMISSION: u8 = 1 << 0;
     /// Class-aware `TxQueue`, preemption, hop-ordered flood ties, ADRR, and stale-TTL expiry
     pub const SCHEDULER: u8 = 1 << 1;
-    /// EDCA uniform adaptive contention pacing with closed-loop LBT/CRC AIMD (default off)
+    /// EDCA uniform adaptive contention pacing with closed-loop LBT/CRC AIMD
     pub const PACING: u8 = 1 << 2;
     /// Five-minute EWMA per-flow heavy-hitter dampener for `fint`, `fadv`, and `bulk`
     pub const FAIRNESS: u8 = 1 << 3;
     /// All recognized flag bits
     pub const ALL: u8 = Self::ADMISSION | Self::SCHEDULER | Self::PACING | Self::FAIRNESS;
-    /// Default flags on a new repeater build: admission, scheduler, and fairness on with pacing off
-    pub const DEFAULT_BITS: u8 = Self::ADMISSION | Self::SCHEDULER | Self::FAIRNESS;
+    /// Default flags on a new repeater build
+    pub const DEFAULT_BITS: u8 = Self::ALL;
 
     #[must_use]
     pub const fn bits(self) -> u8 {

@@ -435,7 +435,7 @@ mod tests {
         let mut eng = QosEngine::new(6000);
         let (status, _) = run(parse(""), &mut eng, 0);
         assert!(status.len() <= REPLY_MAX, "status too long: {status}");
-        assert!(status.starts_with("on (adm+sch+fair)"));
+        assert!(status.starts_with("on (adm+sch+pac+fair)"));
 
         let (table, _) = run(parse("table"), &mut eng, 0);
         assert!(table.len() <= REPLY_MAX, "table too long ({} B): {table}", table.len());
