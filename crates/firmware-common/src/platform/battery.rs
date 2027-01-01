@@ -514,9 +514,8 @@ pub fn assume_sample_mv() -> Option<u16> {
     ASSUME_SAMPLE_MV.lock(core::cell::Cell::get)
 }
 
-/// Battery detection by cell voltage for a board that cannot sense external power.
-/// Battery operation is assumed after [`ASSUME_SAMPLES`] consecutive samples under the `battery assume` voltage.
-/// It ends after the same number of consecutive samples at or above the return voltage or without a cell.
+/// Battery detection by cell voltage for a board without supply sensing, switching after [`ASSUME_SAMPLES`] samples.
+/// Returns `None` until [`ASSUME_SAMPLES`] consecutive under-threshold samples or one sample at or above threshold.
 #[cfg(feature = "battery-assume")]
 #[derive(Default)]
 pub struct AssumeDetector {
@@ -525,6 +524,8 @@ pub struct AssumeDetector {
     /// Consecutive samples at or above the return voltage, or without a cell
     over: u8,
     assumed: bool,
+    /// Whether the samples since the detection started have given a result
+    decided: bool,
 }
 
 #[cfg(feature = "battery-assume")]
@@ -535,13 +536,15 @@ impl AssumeDetector {
             under: 0,
             over: 0,
             assumed: false,
+            decided: false,
         }
     }
 
     /// Process a cell-voltage sample taken after divider scaling, and return whether battery operation is assumed.
+    /// The result is `None` while the detection is off or the samples have not decided.
     /// `threshold` is [`assume_mv`], and `None` ends assumed battery operation at once.
     /// Assumed battery operation also ends when the detection was off for less than the time between two samples.
-    pub fn update(&mut self, mv: i32, threshold: Option<u16>) -> bool {
+    pub fn update(&mut self, mv: i32, threshold: Option<u16>) -> Option<bool> {
         let mv = apply_multiplier(mv);
         ASSUME_SAMPLE_MV.lock(|cell| cell.set(Some(mv.max(0).min(i32::from(u16::MAX)) as u16)));
         let restart = ASSUME_RESTART.swap(false, portable_atomic::Ordering::Relaxed);
@@ -553,7 +556,7 @@ impl AssumeDetector {
                 );
             }
             *self = AssumeDetector::new();
-            return false;
+            return None;
         };
         if restart {
             *self = AssumeDetector::new();
@@ -587,7 +590,8 @@ impl AssumeDetector {
                 back
             );
         }
-        self.assumed
+        self.decided |= self.assumed || self.under == 0;
+        self.decided.then_some(self.assumed)
     }
 }
 

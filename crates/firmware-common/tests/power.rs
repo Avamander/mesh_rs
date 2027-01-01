@@ -111,6 +111,22 @@ fn headless_settings_persist() {
     apply_power_settings(&[NodeSetting::GnssFixIntervalSecs(secs(7200)), acquisition]);
     assert_eq!(power::gnss_period_secs(), secs(7200), "the operator's period applies");
 
+    // Without supply sensing, external power is a result of no battery operation from the cell voltage
+    #[cfg(feature = "battery-assume")]
+    {
+        power::note_power_source(power::PowerSource::Unknown);
+        power::declare_supply(power::SupplySense::Unsensed);
+        let _ = power::take_wake_for_test();
+        for (assumed, external) in [(None, false), (Some(false), true), (Some(true), false)] {
+            let before = power::on_external_power();
+            power::note_battery_assumed(assumed);
+            assert_eq!(power::on_external_power(), external, "detection result {assumed:?}");
+            assert_eq!(power::take_wake_for_test(), before != external, "wake for {assumed:?}");
+        }
+        power::note_battery_assumed(None);
+        power::declare_supply(power::SupplySense::Sensed);
+    }
+
     mount(true);
     let _ = drained_configs();
 

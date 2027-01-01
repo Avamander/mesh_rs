@@ -246,7 +246,7 @@ pub async fn run_sampler<S: CellSampler>(mut sampler: S, curve: Curve, publish: 
             // Battery detection uses the sample and not the gauge reading, which is `None` for a cell under the
             // curve's empty voltage.
             #[cfg(feature = "battery-assume")]
-            firmware_common::power::note_on_cell(
+            firmware_common::power::note_battery_assumed(
                 detector.update(cell_mv, firmware_common::battery::assume_mv()),
             );
             #[cfg(feature = "battery-floor")]

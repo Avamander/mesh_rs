@@ -356,7 +356,7 @@ pub(super) fn battery_assume(cmd: crate::console::BatteryAssumeCmd) {
         crate::battery::set_assume_mv(mv);
         // End assumed battery operation now, so the power loop does not wait for the next sample
         if mv.is_none() {
-            crate::power::note_on_cell(false);
+            crate::power::note_battery_assumed(None);
         }
         if crate::flash_store::store_mounted()
             && let Some(record) =

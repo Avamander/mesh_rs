@@ -36,6 +36,9 @@ static INFER_CELL: AtomicBool = AtomicBool::new(false);
 /// Whether the battery task has detected battery operation from the cell voltage.
 /// Acted on only where [`INFER_CELL`] is set.
 static ON_CELL: AtomicBool = AtomicBool::new(false);
+/// Whether the cell voltage shows that a board without supply sensing is not running on battery
+#[cfg(feature = "battery-assume")]
+static ASSUMED_EXTERNAL: AtomicBool = AtomicBool::new(false);
 /// Idle seconds before `Auto` sleep-listens, as configured, `0` never and read through
 /// [`sleep_listen_secs`].
 static SLEEP_LISTEN_SECS: AtomicU32 = AtomicU32::new(DEFAULT_SLEEP_LISTEN_SECS.get());
@@ -682,8 +685,7 @@ pub fn gnss_hw_switch_off() -> bool {
 /// Whether periodic acquisition applies to the current power source.
 /// External power keeps the receiver running continuously unless the operator set the period.
 fn gnss_periodic() -> bool {
-    GNSS_PERIODIC.load(Ordering::Relaxed)
-        && (GNSS_INTERVAL_SET.load(Ordering::Relaxed) || !power_source().on_external_power())
+    GNSS_PERIODIC.load(Ordering::Relaxed) && (GNSS_INTERVAL_SET.load(Ordering::Relaxed) || !on_external_power())
 }
 
 /// Seconds between periodic acquisitions, `None` while the receiver runs continuously
@@ -949,6 +951,28 @@ pub fn effective_source() -> PowerSource {
 #[must_use]
 pub fn battery_assumed() -> bool {
     supply_sense() == SupplySense::Unsensed && effective_source().on_battery()
+}
+
+/// Report the result of battery detection by cell voltage, `None` while the detection is off or has no result.
+/// Wakes the loop when [`on_external_power`] changes, which a first result of no battery operation does.
+#[cfg(feature = "battery-assume")]
+pub fn note_battery_assumed(assumed: Option<bool>) {
+    let external = assumed == Some(false);
+    if ASSUMED_EXTERNAL.swap(external, Ordering::Relaxed) != external {
+        WAKE.signal(());
+    }
+    note_on_cell(assumed == Some(true));
+}
+
+/// Whether the node runs on external power.
+/// On a board without supply sensing, battery detection by cell voltage decides, and this is false without a result.
+#[must_use]
+pub fn on_external_power() -> bool {
+    #[cfg(feature = "battery-assume")]
+    if supply_sense() == SupplySense::Unsensed && ASSUMED_EXTERNAL.load(Ordering::Relaxed) {
+        return true;
+    }
+    power_source().on_external_power()
 }
 
 /// Longest wait for the observer to report battery operation before Wi-Fi turns off
@@ -1943,7 +1967,7 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
     };
     let interval = gnss_fix_interval_secs().map(|secs| Duration::from_secs(u64::from(secs.get())));
     let sleep_listen = mode == PowerMode::SleepListen;
-    let supplied = power_source().on_external_power();
+    let supplied = on_external_power();
     let calibrating = GNSS_CALIBRATION.load(Ordering::Relaxed) && !gnss_user_off();
     // An operator period runs the cadence in every mode and on any supply.
     // External power suspends a default period and the SleepListen stops, and a calibration session suspends all three.
@@ -2235,6 +2259,8 @@ pub(crate) fn reset_for_test() {
     LAST_ACTIVITY_SECS.store(0, Ordering::Relaxed);
     LAST_CONSOLE_SECS.store(0, Ordering::Relaxed);
     SUPPLY_SENSE.store(SupplySense::Sensed.as_u8(), Ordering::Relaxed);
+    #[cfg(feature = "battery-assume")]
+    ASSUMED_EXTERNAL.store(false, Ordering::Relaxed);
     USB_HOST.store(false, Ordering::Relaxed);
     CONSOLE_SUSPENDED.store(false, Ordering::Relaxed);
     BATTERY_LIGHT_SLEEP.store(false, Ordering::Relaxed);
