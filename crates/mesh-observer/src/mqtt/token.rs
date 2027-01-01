@@ -531,7 +531,7 @@ mod tests {
             let settings = crate::Settings {
                 audience: heapless::Vec::from_slice(b"mqtt.waev.app").unwrap(),
                 owner: key,
-                owner_publish,
+                owner_publish: Some(owner_publish),
                 ..Default::default()
             };
             assert_eq!(

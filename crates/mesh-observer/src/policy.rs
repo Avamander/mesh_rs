@@ -35,7 +35,7 @@ pub enum TxPublish {
 pub struct PublishPolicy {
     /// Publish `status` messages
     pub status: bool,
-    /// Include QoS telemetry in `status` messages (opt-in per observer slot)
+    /// Include QoS telemetry in `status` messages (set per observer slot)
     #[cfg(feature = "repeater")]
     pub qos: bool,
     /// Publish `packets` messages, without which `rx` and `tx` have no effect

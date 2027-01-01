@@ -23,6 +23,15 @@ pub const AUDIENCE_MAX: usize = 64;
 /// Default broker port, the IANA `mqtt` port
 pub const DEFAULT_PORT: u16 = 1883;
 
+/// Broker that receives the `owner` message, the neighbour survey and repeater QoS telemetry by default
+pub const FULL_REPORT_HOST: &str = "mqtt.meshcore.ee";
+
+/// Whether `host` is [`FULL_REPORT_HOST`], ignoring case
+#[must_use]
+pub fn is_full_report_host(host: &[u8]) -> bool {
+    host.eq_ignore_ascii_case(FULL_REPORT_HOST.as_bytes())
+}
+
 /// Observer destination and publication settings.
 /// String fields store the bytes entered by the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,11 +65,11 @@ pub struct Settings {
     pub neighbours_secs: u32,
     /// Public key of the account that owns the observer, sent as the `owner` claim of the login token
     pub owner: Option<[u8; 32]>,
-    /// Publish `owner` in the retained `owner` message (default false)
-    pub owner_publish: bool,
-    /// Include repeater QoS telemetry in `status` messages (default false)
+    /// Publish `owner` in the retained `owner` message, by default only to [`FULL_REPORT_HOST`]
+    pub owner_publish: Option<bool>,
+    /// Include repeater QoS telemetry in `status` messages, by default only to [`FULL_REPORT_HOST`]
     #[cfg(feature = "repeater")]
-    pub qos: bool,
+    pub qos: Option<bool>,
 }
 
 impl Settings {
@@ -74,10 +83,29 @@ impl Settings {
         template.windows(6).any(|w| w == b"{iata}") && !crate::topic::is_topic_level(&self.iata)
     }
 
-    /// Owner key for the retained `owner` message, `None` without `owner_publish` or without an owner
+    /// Default of `owner_publish` and `qos` for the configured broker
+    #[must_use]
+    pub fn full_report(&self) -> bool {
+        is_full_report_host(&self.host)
+    }
+
+    /// `owner_publish`, or its default for the broker when unset
+    #[must_use]
+    pub fn publishes_owner(&self) -> bool {
+        self.owner_publish.unwrap_or_else(|| self.full_report())
+    }
+
+    /// `qos`, or its default for the broker when unset
+    #[cfg(feature = "repeater")]
+    #[must_use]
+    pub fn publishes_qos(&self) -> bool {
+        self.qos.unwrap_or_else(|| self.full_report())
+    }
+
+    /// Owner key for the retained `owner` message, `None` when owner publishing is off or no owner is set
     #[must_use]
     pub fn published_owner(&self) -> Option<[u8; 32]> {
-        self.owner.filter(|_| self.owner_publish)
+        self.owner.filter(|_| self.publishes_owner())
     }
 }
 
@@ -107,9 +135,9 @@ impl Default for Settings {
             status_interval_secs: policy.status_interval_secs,
             neighbours_secs: DEFAULT_PERIOD_SECS,
             owner: None,
-            owner_publish: false,
+            owner_publish: None,
             #[cfg(feature = "repeater")]
-            qos: policy.qos,
+            qos: None,
         }
     }
 }
