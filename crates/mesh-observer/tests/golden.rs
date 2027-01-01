@@ -2,7 +2,7 @@
 
 use mesh_observer::message::{Position, Stats, Status, write_status};
 use mesh_observer::{
-    Direction, Neighbor, NeighborStatus, Neighbors, Origin, Packet, Timestamp, write_neighbors, write_packet,
+    Coverage, Direction, Neighbor, NeighborStatus, Neighbors, Origin, Packet, Timestamp, write_neighbors, write_packet,
 };
 
 use mesh_core::proto::meshcore::header::{Frame, Path, PayloadType, RouteType};
@@ -385,7 +385,13 @@ fn neighbour_snr_is_number() {
                 public_key: &key,
             },
             at: at(),
+            coverage: Coverage {
+                total: 4,
+                queried: 3,
+                truncated: true,
+            },
             self_scopes: "Europe,UK",
+            default_scope: Some("UK"),
         },
         [
             Neighbor {
@@ -413,7 +419,8 @@ fn neighbour_snr_is_number() {
         format!(
             concat!(
                 r#"{{"timestamp":"2026-01-02T03:04:05.678901+00:00","origin":"obs","#,
-                r#""origin_id":"{key}","self":{{"scopes":"Europe,UK"}},"neighbors":["#,
+                r#""origin_id":"{key}","total_neighbors":4,"queried_neighbors":3,"truncated":true,"#,
+                r#""self":{{"scopes":"Europe,UK","default_scope":"UK"}},"neighbors":["#,
                 r#"{{"pubkey":"AAAAAAAA","snr":8.5,"heard_secs_ago":120,"#,
                 r#""scopes":"*,Europe","status":"responded"}},"#,
                 r#"{{"pubkey":"BBBBBBBB","snr":-5.0,"heard_secs_ago":3600,"#,
@@ -442,7 +449,13 @@ fn empty_neighbour_list() {
                 public_key: &key,
             },
             at: at(),
+            coverage: Coverage {
+                total: 0,
+                queried: 0,
+                truncated: false,
+            },
             self_scopes: "",
+            default_scope: None,
         },
         core::iter::empty(),
     )
@@ -464,7 +477,13 @@ fn scope_names_are_escaped() {
                 public_key: &key,
             },
             at: at(),
+            coverage: Coverage {
+                total: 1,
+                queried: 0,
+                truncated: false,
+            },
             self_scopes: "say \"eu\"",
+            default_scope: Some("\"eu\""),
         },
         [Neighbor {
             public_key: &[0x01],
@@ -477,6 +496,7 @@ fn scope_names_are_escaped() {
     .unwrap();
     let v: serde_json::Value = serde_json::from_str(&out).expect("well-formed JSON");
     assert_eq!(v["self"]["scopes"], "say \"eu\"");
+    assert_eq!(v["self"]["default_scope"], "\"eu\"");
     assert_eq!(v["neighbors"][0]["scopes"], "back\\slash");
     assert_eq!(v["neighbors"][0]["status"], "send_failed");
 }

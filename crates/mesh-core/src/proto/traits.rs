@@ -102,11 +102,6 @@ pub trait MeshProtocol: Sized {
         None
     }
 
-    /// The node's configured region names (flood scopes), for the observer's own-node scope join
-    fn region_names(&self) -> impl Iterator<Item = &[u8]> {
-        core::iter::empty()
-    }
-
     /// Coordinates included in self-adverts
     #[cfg(feature = "meshcore")]
     fn advert_loc_policy(&self) -> crate::proto::meshcore::AdvertLocPolicy {

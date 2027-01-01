@@ -298,6 +298,18 @@ impl<F: PacketFilter> MeshCoreProto<F> {
         Some(self.qos.radio_config())
     }
 
+    /// Configured region table
+    #[must_use]
+    pub fn regions(&self) -> &[transport::Region] {
+        &self.cfg.regions
+    }
+
+    /// Key of the default flood scope, `None` for unscoped floods
+    #[must_use]
+    pub fn origin_scope(&self) -> Option<[u8; 16]> {
+        self.cfg.origin_scope
+    }
+
     /// Listen-before-talk mode and RSSI threshold in dBm
     #[must_use]
     pub fn lbt(&self) -> (LbtMode, i16) {
@@ -1096,10 +1108,6 @@ impl<F: PacketFilter> MeshProtocol for MeshCoreProto<F> {
 
     fn set_radio(&mut self, radio: Modem) {
         self.cfg.radio = Some(radio);
-    }
-
-    fn region_names(&self) -> impl Iterator<Item = &[u8]> {
-        self.cfg.regions.iter().map(|r| r.name.as_slice())
     }
 
     fn advert_loc_policy(&self) -> AdvertLocPolicy {

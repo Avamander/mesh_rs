@@ -35,14 +35,15 @@ pub mod topic;
 /// Value for the `client_version` field of `status` messages, with the version of this crate
 pub const CLIENT_VERSION: &str = concat!("mesh-rs/", env!("CARGO_PKG_VERSION"));
 
+pub use message::{
+    Coverage, Neighbor, NeighborStatus, Neighbors, Packet, Position, Stats, Status, write_neighbors, write_packet,
+    write_status,
+};
 #[cfg(feature = "repeater")]
 pub use message::{LbtStats, PacingStats};
-pub use message::{
-    Neighbor, NeighborStatus, Neighbors, Packet, Position, Stats, Status, write_neighbors, write_packet, write_status,
-};
 pub use policy::{PublishPolicy, TxPublish, is_marked_name};
 pub use settings::Settings;
-pub use survey::{Entry, SCOPES_MAX, Survey, Tick, join_scopes};
+pub use survey::{Entry, SCOPES_MAX, SelfScopes, Survey, Tick, join_scopes};
 pub use time::Timestamp;
 pub use topic::{DEFAULT_TEMPLATE, MessageType, TopicVars, is_topic_level, write_topic};
 

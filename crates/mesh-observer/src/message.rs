@@ -351,12 +351,26 @@ pub struct Neighbor<'a> {
     pub status: NeighborStatus,
 }
 
+/// Number of neighbours known, queried and left out of a `neighbors` message
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coverage {
+    /// Neighbours in the node's neighbour table, including those not reported yet
+    pub total: usize,
+    /// Neighbours to which a scope query was transmitted
+    pub queried: usize,
+    /// Whether the neighbour table has more rows than the survey can store
+    pub truncated: bool,
+}
+
 /// Content of a `neighbors` message apart from the neighbours, which [`write_neighbors`] takes as an iterator
 pub struct Neighbors<'a> {
     pub origin: Origin<'a>,
     pub at: Timestamp,
+    pub coverage: Coverage,
     /// Comma-separated region scopes of this node
     pub self_scopes: &'a str,
+    /// Region name of this node's default flood scope, `*` without a default scope and `None` if the name is unknown
+    pub default_scope: Option<&'a str>,
 }
 
 /// Write a `neighbors` message.
@@ -380,8 +394,17 @@ pub fn write_neighbors<'a, W: Write>(
     write_str(w, n.origin.name)?;
     w.write_str(",\"origin_id\":")?;
     write_hex_upper(w, n.origin.public_key)?;
+    write!(
+        w,
+        ",\"total_neighbors\":{},\"queried_neighbors\":{},\"truncated\":{}",
+        n.coverage.total, n.coverage.queried, n.coverage.truncated
+    )?;
     w.write_str(",\"self\":{\"scopes\":")?;
     write_str(w, n.self_scopes)?;
+    if let Some(scope) = n.default_scope {
+        w.write_str(",\"default_scope\":")?;
+        write_str(w, scope)?;
+    }
     w.write_str("},\"neighbors\":[")?;
     for (i, neighbor) in neighbors.into_iter().enumerate() {
         if i > 0 {

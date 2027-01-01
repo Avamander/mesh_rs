@@ -18,9 +18,10 @@
 use alloc::vec::Vec;
 
 use mesh_core::proto::meshcore::state::MAX_PENDING_REQS;
+use mesh_core::proto::meshcore::transport::{MAX_REGION_NAME_LEN, Region};
 use mesh_core::proto::meshcore::{Command, Neighbour};
 
-use crate::{Neighbor, NeighborStatus};
+use crate::{Coverage, Neighbor, NeighborStatus};
 
 /// Capacity in bytes for the comma-separated scope names of one neighbour.
 /// A regions reply has up to 160 bytes of names, but repeaters typically have three or four names.
@@ -64,6 +65,53 @@ pub fn join_scopes<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Scopes {
         let _ = out.push_str(name);
     }
     out
+}
+
+/// Region name without the `#`, or `*` for unscoped floods
+pub type ScopeName = heapless::String<MAX_REGION_NAME_LEN>;
+
+/// Region table and default flood scope of the local node, for the `self` object of a `neighbors` message.
+/// The default scope is stored as its key, so its name is looked up in the region table.
+#[derive(Debug, Clone, Default)]
+pub struct SelfScopes {
+    regions: Vec<Region>,
+    default_key: Option<[u8; 16]>,
+}
+
+impl SelfScopes {
+    #[must_use]
+    pub const fn new() -> SelfScopes {
+        SelfScopes {
+            regions: Vec::new(),
+            default_key: None,
+        }
+    }
+
+    /// Replace the region table and return the previous one, so a caller can free it outside a critical section
+    pub fn set_regions(&mut self, regions: Vec<Region>) -> Vec<Region> {
+        core::mem::replace(&mut self.regions, regions)
+    }
+
+    /// Set the key of the default flood scope, `None` for unscoped floods
+    pub fn set_default_key(&mut self, key: Option<[u8; 16]>) {
+        self.default_key = key;
+    }
+
+    /// Comma-separated region names
+    #[must_use]
+    pub fn scopes(&self) -> Scopes {
+        join_scopes(self.regions.iter().map(|r| r.name.as_slice()))
+    }
+
+    /// Region name of the default flood scope, `*` when unset and `None` if its key is not in the region table
+    #[must_use]
+    pub fn default_scope(&self) -> Option<ScopeName> {
+        let name = match self.default_key {
+            None => "*",
+            Some(key) => core::str::from_utf8(&self.regions.iter().find(|r| r.key == key)?.name).ok()?,
+        };
+        ScopeName::try_from(name).ok()
+    }
 }
 
 /// Seconds after the start of a pass in which the engine accepts replies to the discovery probe
@@ -115,6 +163,12 @@ impl Entry {
     /// Whether the entry has a query result and is therefore reported
     fn resolved(&self) -> bool {
         self.status.is_some()
+    }
+
+    /// Whether a query to the neighbour was transmitted, in this pass or for the result of the last one
+    fn queried(&self) -> bool {
+        matches!(self.phase, Phase::Pending(_))
+            || matches!(self.status, Some(NeighborStatus::Responded | NeighborStatus::Timeout))
     }
 }
 
@@ -339,6 +393,17 @@ impl Survey {
         mesh_core::sort::by_key_desc(&mut self.entries, |e| (e.heard_ts, e.snr_qdb));
     }
 
+    /// Counts for a `neighbors` message, with `total` as the number of rows in the engine's neighbour table.
+    /// `total` is a parameter because a board with little memory passes only the first rows to the survey.
+    #[must_use]
+    pub fn coverage(&self, total: usize) -> Coverage {
+        Coverage {
+            total,
+            queried: self.entries.iter().filter(|e| e.queried()).count(),
+            truncated: total > self.entries.len(),
+        }
+    }
+
     /// Neighbours to report, in the order set by the last [`prepare`](Survey::prepare)
     pub fn neighbors(&self, now_secs: u32) -> impl Iterator<Item = Neighbor<'_>> + '_ {
         self.entries.iter().filter_map(move |e| {
@@ -407,6 +472,67 @@ mod tests {
             let got = join_scopes(names.iter().map(|n| n.as_bytes()));
             assert_eq!(got.as_str(), want, "{names:?}");
         }
+    }
+
+    /// The default scope has a name only while the region table has its key, whichever of the two is set first
+    #[test]
+    fn default_scope_follows_regions() {
+        let region = |name| Region::from_name(name).expect("a valid name");
+        let mut scopes = SelfScopes::new();
+        assert_eq!(scopes.default_scope().as_deref(), Some("*"));
+
+        scopes.set_default_key(Some(region("uk").key));
+        assert_eq!(scopes.default_scope(), None);
+        scopes.set_regions([region("eu"), region("#uk")].to_vec());
+        assert_eq!(scopes.default_scope().as_deref(), Some("uk"));
+        assert_eq!(scopes.scopes().as_str(), "eu,uk");
+
+        scopes.set_regions([region("eu")].to_vec());
+        assert_eq!(scopes.default_scope(), None);
+        scopes.set_default_key(None);
+        assert_eq!(scopes.default_scope().as_deref(), Some("*"));
+
+        let longest = "x".repeat(MAX_REGION_NAME_LEN);
+        scopes.set_regions([region(&longest)].to_vec());
+        scopes.set_default_key(Some(region(&longest).key));
+        assert_eq!(scopes.default_scope().as_deref(), Some(longest.as_str()));
+    }
+
+    /// The queried count has the neighbours awaiting a reply, and not those whose every query was rejected
+    #[test]
+    fn coverage_counts_transmitted_queries() {
+        let mut s = survey(3);
+        let table = [row(1, 990, 20), row(2, 990, 20), row(3, 990, 20)];
+        let reject_third = |cmd: Command| !matches!(cmd, Command::RequestRegions { to } if to[0] == 3);
+        let coverage = |total, queried, truncated| Coverage {
+            total,
+            queried,
+            truncated,
+        };
+        s.tick(1000, &table, reject_third);
+        assert_eq!(s.coverage(3), coverage(3, 2, false), "two queries await a reply");
+        s.reply(&[1; 32], "eu");
+        s.tick(1010, &table, reject_third);
+        s.tick(1030, &table, reject_third);
+        assert_eq!(
+            listed(&s, 1030),
+            [
+                (1, "eu", NeighborStatus::Responded),
+                (2, "", NeighborStatus::Timeout),
+                (3, "", NeighborStatus::SendFailed),
+            ]
+        );
+        assert_eq!(s.coverage(3), coverage(3, 2, false));
+
+        // The next pass transmits the query that was rejected before
+        s.set_period(300);
+        let (_, asked, _) = step(&mut s, 1300, &table);
+        assert_eq!(asked, [1, 2, 3]);
+        assert_eq!(
+            s.coverage(5),
+            coverage(5, 3, true),
+            "two table rows are not in the survey"
+        );
     }
 
     /// A new neighbour is queried in the next wave and reported once that query has resolved

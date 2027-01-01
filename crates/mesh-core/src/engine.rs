@@ -125,11 +125,6 @@ impl<P: MeshProtocol> NodeEngine<P> {
         self.proto.radio()
     }
 
-    /// The engine's configured region names, for seeding the observer's own-node scope join
-    pub fn region_names(&self) -> impl Iterator<Item = &[u8]> {
-        self.proto.region_names()
-    }
-
     /// Configured location-sharing policy for self-adverts
     #[cfg(feature = "meshcore")]
     pub fn advert_loc_policy(&self) -> crate::proto::meshcore::AdvertLocPolicy {
