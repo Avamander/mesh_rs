@@ -200,9 +200,13 @@ impl<F: PacketFilter> MeshCoreProto<F> {
 
         SeenSet {
             // Only the copy that ran local handling records the dispatch role.
-            // A copy in transit ran none, so it leaves dispatch open for the copy that reaches us, unless it was
-            // relayed.
-            dispatch: if in_transit { forwarded } else { !already.dispatch },
+            // A copy in transit leaves dispatch open for the copy that reaches us, unless it was relayed or its ACK
+            // resolved a pending send, which the later copy would count as a repeated ACK.
+            dispatch: if in_transit {
+                forwarded || for_us
+            } else {
+                !already.dispatch
+            },
             // Dispatch and forward are recorded separately: a copy released in transit (not the next hop, or a gate
             // blocked the relay) leaves forwarding open, so a later better-pathed copy retries.
             // A relay-filter or QoS drop closes forwarding so duplicate copies do not retry admission.
