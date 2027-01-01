@@ -23,7 +23,7 @@ use esp_common::flash::Window;
 use esp_common::headless_node::{Board, ConsoleLink, RadioWiring, Role};
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{GPIO5, GPIO6, GPIO33, GPIO34, GPIO47, GPIO48, I2C1, SPI3, UART1, UART2};
+use esp_hal::peripherals::{GPIO5, GPIO6, GPIO26, GPIO33, GPIO34, GPIO47, GPIO48, I2C1, SPI3, UART1, UART2};
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
@@ -73,10 +73,11 @@ pub use esp_common::rail;
 pub use esp_common::reset::full_system_reset;
 pub use esp_common::storage;
 
-/// Header pins and bus peripherals that no image of this board uses
+/// Header pins and bus peripherals that the shared boot does not use, and the Vext claims
 pub struct Spare {
     pub gpio5: GPIO5<'static>,
     pub gpio6: GPIO6<'static>,
+    pub gpio26: GPIO26<'static>,
     pub gpio33: GPIO33<'static>,
     pub gpio34: GPIO34<'static>,
     pub gpio47: GPIO47<'static>,
@@ -85,6 +86,8 @@ pub struct Spare {
     pub spi3: SPI3<'static>,
     pub uart1: UART1<'static>,
     pub uart2: UART2<'static>,
+    /// Supply of the header's `Ve` pins and the OLED
+    pub vext: &'static rail::SharedVext,
 }
 
 /// Bring the board up and run the repeater with the build's additions and the add-ons of `A`.
@@ -139,6 +142,9 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
     // on the S3FN8). The main stack takes the DRAM the statics leave, so a larger region here shrinks it.
     esp_common::claim_heap!(main: 112 * 1024);
 
+    // GPIO36 switches Vext active low on this board, so the rail powers on driven low
+    let vext = rail::Vext::shared(peripherals.GPIO36, Level::Low);
+
     // The OLED status pages, on the panel task that owns the SSD1306 and reads the button
     #[cfg(feature = "oled")]
     let panel = move |spawner: Spawner, boot: headless_node::PanelBoot| {
@@ -152,8 +158,7 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                 reset: peripherals.GPIO21.into(),
                 // PRG button
                 button: peripherals.GPIO0.into(),
-                // GPIO36 switches Vext active low on this board, so the rail powers on driven low
-                vext: rail::Vext::shared(peripherals.GPIO36, Level::Low),
+                vext,
             },
         );
     };
@@ -232,6 +237,7 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                     Spare {
                         gpio5: peripherals.GPIO5,
                         gpio6: peripherals.GPIO6,
+                        gpio26: peripherals.GPIO26,
                         gpio33: peripherals.GPIO33,
                         gpio34: peripherals.GPIO34,
                         gpio47: peripherals.GPIO47,
@@ -240,6 +246,7 @@ async fn run<X: Extension, A: AddonSet, R: Role>(
                         spi3: peripherals.SPI3,
                         uart1: peripherals.UART1,
                         uart2: peripherals.UART2,
+                        vext,
                     },
                 );
             },

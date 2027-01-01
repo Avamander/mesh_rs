@@ -11,7 +11,7 @@ publish = false
 test = false
 
 [features]
-esp32 = ["esp-hal/esp32", "esp-rtos/esp32", "esp-storage/esp32"]
+esp32 = ["esp-hal/esp32", "esp-rtos/esp32", "esp-storage/esp32", "dep:embassy-sync", "dep:static_cell"]
 esp32s3 = [
     "esp-hal/esp32s3",
     "esp-rtos/esp32s3",

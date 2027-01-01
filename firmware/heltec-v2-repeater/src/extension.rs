@@ -55,6 +55,11 @@ pub trait Extension {
         tx_done: firmware_common::TxDoneReceiver,
         cfg: BoardConfig,
     ) -> Result<SpawnToken<impl Sized>, SpawnError>;
+
+    /// Receiver switch for the power loop, `None` in a build without a GNSS receiver
+    fn gnss() -> Option<firmware_common::power::GnssSwitch> {
+        None
+    }
 }
 
 /// The public image: the engine forwards every eligible frame unfiltered, the store holds only the

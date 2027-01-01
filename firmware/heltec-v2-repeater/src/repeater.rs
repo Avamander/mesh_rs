@@ -12,7 +12,7 @@ use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{GPIO0, I2C0, I2C1, SPI3, UART1, UART2};
+use esp_hal::peripherals::{GPIO0, GPIO21, GPIO33, GPIO36, I2C0, I2C1, SPI3, UART1, UART2};
 use esp_hal::spi::Mode;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::Rate;
@@ -39,8 +39,13 @@ static RADIO_CTRL: firmware_common::RadioCtrlChannel = Channel::new();
 /// The engine's `State`, held in a `'static` cell for the spawned engine task
 static ENGINE_STATE: StaticCell<RefCell<State>> = StaticCell::new();
 
-/// Bus peripherals that no image of this board uses
+/// Header pins and bus peripherals that the shared boot does not use
 pub struct Spare {
+    /// Vext switch, active low
+    pub gpio21: GPIO21<'static>,
+    pub gpio33: GPIO33<'static>,
+    /// Input only
+    pub gpio36: GPIO36<'static>,
     pub i2c0: I2C0<'static>,
     pub i2c1: I2C1<'static>,
     pub spi3: SPI3<'static>,
@@ -248,6 +253,9 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     sources(
         spawner,
         Spare {
+            gpio21: peripherals.GPIO21,
+            gpio33: peripherals.GPIO33,
+            gpio36: peripherals.GPIO36,
             i2c0: peripherals.I2C0,
             i2c1: peripherals.I2C1,
             spi3: peripherals.SPI3,
@@ -260,7 +268,7 @@ pub async fn run<X: Extension, A: AddonSet>(spawner: Spawner, sources: impl FnOn
     // Declare `Unsensed` because the board lacks supply or battery sensing, so `powersaving on` selects `SleepListen`
     // instead of `Auto`.
     firmware_common::power::declare_supply(firmware_common::power::SupplySense::Unsensed);
-    firmware_common::power::power_loop(firmware_common::power::PowerChannels::default()).await
+    firmware_common::power::power_loop(firmware_common::power::PowerChannels { gnss: X::gnss() }).await
 }
 
 /// Wait for a confirmed power-off, quieten the node and deep-sleep.

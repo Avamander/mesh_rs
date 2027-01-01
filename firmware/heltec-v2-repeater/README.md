@@ -20,12 +20,14 @@ Firmware updates write only the app partition, preserving both the settings stor
 | SX1276 DIO0 / DIO1       | 26 / 35     |
 | LED                      | 25          |
 
-## Spare peripherals
+## Spare pins and peripherals
 
 The closure passed to `repeater::run` receives these in `repeater::Spare`, for tasks that publish sensor readings.
 
-| Field            | Resource            |
-|------------------|---------------------|
-| `i2c0`, `i2c1`   | `I2C0` and `I2C1`   |
-| `spi3`           | `SPI3`              |
-| `uart1`, `uart2` | `UART1` and `UART2` |
+| Field              | Resource                                             |
+|--------------------|------------------------------------------------------|
+| `gpio21`           | Switch of the `Vext` pins and the OLED, active low   |
+| `gpio33`, `gpio36` | Header pins of the same numbers, `gpio36` input only |
+| `i2c0`, `i2c1`     | `I2C0` and `I2C1`                                    |
+| `spi3`             | `SPI3`                                               |
+| `uart1`, `uart2`   | `UART1` and `UART2`                                  |

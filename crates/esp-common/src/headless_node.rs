@@ -113,6 +113,11 @@ pub trait Extension {
         variant: Option<firmware_common::dfu::Build>,
         seed: u64,
     );
+
+    /// Receiver switch for the power loop, `None` in a build without a GNSS receiver
+    fn gnss() -> Option<firmware_common::power::GnssSwitch> {
+        None
+    }
 }
 
 /// The public images: the engine forwards every eligible frame unfiltered and the store keeps only the shared records
@@ -665,7 +670,7 @@ where
 
     // Reconcile the active power mode with policy
     firmware_common::power::declare_slow_cpu();
-    firmware_common::power::power_loop(firmware_common::power::PowerChannels::default()).await
+    firmware_common::power::power_loop(firmware_common::power::PowerChannels { gnss: X::gnss() }).await
 }
 
 /// The bring-up's future in internal memory behind `dyn`, so the boot's own future holds a pointer to it rather than

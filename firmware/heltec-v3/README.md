@@ -9,12 +9,13 @@ at boot.
 
 The closure passed to `run_repeater` and `run_room` receives these in `Spare`, for tasks that publish sensor readings.
 
-| Field                                                    | Resource                        |
-|----------------------------------------------------------|---------------------------------|
-| `gpio5`, `gpio6`, `gpio33`, `gpio34`, `gpio47`, `gpio48` | Header pins of the same numbers |
-| `i2c1`                                                   | `I2C1`                          |
-| `spi3`                                                   | `SPI3`                          |
-| `uart1`, `uart2`                                         | `UART1` and `UART2`             |
+| Field                                                              | Resource                                               |
+|--------------------------------------------------------------------|--------------------------------------------------------|
+| `gpio5`, `gpio6`, `gpio26`, `gpio33`, `gpio34`, `gpio47`, `gpio48` | Header pins of the same numbers                        |
+| `i2c1`                                                             | `I2C1`                                                 |
+| `spi3`                                                             | `SPI3`                                                 |
+| `uart1`, `uart2`                                                   | `UART1` and `UART2`                                    |
+| `vext`                                                             | Claims on the supply of the `Ve` pins and the OLED     |
 
 ## Battery
 

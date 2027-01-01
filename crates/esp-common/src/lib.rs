@@ -61,7 +61,7 @@ pub mod psram;
 pub mod pwm;
 #[cfg(any(feature = "esp32s3", feature = "esp32p4"))]
 pub mod radio;
-#[cfg(feature = "esp32s3")]
+#[cfg(any(feature = "esp32", feature = "esp32s3"))]
 pub mod rail;
 pub mod random;
 pub mod reset;
