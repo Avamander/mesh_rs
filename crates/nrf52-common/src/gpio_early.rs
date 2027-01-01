@@ -188,6 +188,29 @@ pub(crate) fn button_held(pin: EarlyPin, pressed: Pressed) -> bool {
     });
     // Allow 1 ms at 64 MHz for the internal pull resistor to settle the pin level
     cortex_m::asm::delay(64_000);
+    reads_pressed(pin, pressed)
+}
+
+/// Whether the pin is at its pressed level now
+fn reads_pressed(pin: EarlyPin, pressed: Pressed) -> bool {
     let high = pin.port.in_().read().0 & pin.mask() != 0;
     high == (pressed == Pressed::High)
+}
+
+/// Pin reads in [`button_released`], which at 64 MHz take longer than two periods of a 32.768 kHz clock signal
+#[cfg(feature = "battery-floor")]
+const RELEASE_READS: u32 = 2000;
+
+/// Whether the button pin reads released in every one of [`RELEASE_READS`] reads, so a clock signal is not a release.
+/// Otherwise the pin is disconnected, since its pull draws about 250 µA into a line at the pressed level.
+#[cfg(feature = "battery-floor")]
+#[must_use]
+pub(crate) fn button_released(pin: EarlyPin, pressed: Pressed) -> bool {
+    let released = !button_held(pin, pressed) && (0..RELEASE_READS).all(|_| !reads_pressed(pin, pressed));
+    if !released {
+        pin.port
+            .pin_cnf(pin.pin as usize)
+            .write(|w| w.set_input(vals::Input::Disconnect));
+    }
+    released
 }

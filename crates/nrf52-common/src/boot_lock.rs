@@ -5,6 +5,7 @@
 //! The cell is read again every [`HOLD_RECHECK`], and bus power and the wake button are polled every [`HOLD_POLL`].
 //! The hold ends with a system reset when the cell reaches the wake voltage, when bus power arrives, or when the wake
 //! button is pressed and released.
+//! The wake button is armed once its line reads released, so a line that another part drives does not end the hold.
 //!
 //! The hold stores a hold request in retained RAM.
 //! With a hold request the boot check compares the cell with the wake voltage instead of the floor.
@@ -24,7 +25,7 @@ use firmware_common::battery_floor::{self, BootLockState, Limits};
 use firmware_common::store_task::Mounted;
 
 use crate::battery::Battery;
-use crate::gpio_early::{EarlyPin, Pressed, button_held, drive_low};
+use crate::gpio_early::{EarlyPin, Pressed, button_held, button_released, drive_low};
 
 /// Interval between cell readings during the hold
 pub const HOLD_RECHECK: Duration = Duration::from_secs(600);
@@ -168,7 +169,7 @@ async fn hold(
                 if pressed_seen && !button_held(pin, pressed) {
                     break Release::Button;
                 }
-            } else if !button_held(pin, pressed) {
+            } else if button_released(pin, pressed) {
                 // Arm after the release, so the press that woke the node from System OFF does not end the hold
                 crate::power_off::arm_sense(pin, pressed);
                 pin.clear_latch();
