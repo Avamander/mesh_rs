@@ -1334,9 +1334,7 @@ fn format_gnss_fix_stats(stats: &crate::GnssReadback) -> String {
     )
 }
 
-/// Formats the meshcore-rs `gps diag` reply for diagnosing missing fixes.
-/// Fields cover power, time since the last valid sentence, link rate and receiver model, verified and failed sentence
-/// counts, satellite use and visibility, HDOP, acquisition progress, the last time to first fix, and stored assistance.
+/// Formats the meshcore-rs `gps diag` reply covering power, link, sentence, fix, acquisition, and assistance stats.
 /// The output fits in one datagram even when every field has its maximum width.
 fn format_gnss_diag(diag: &crate::GnssReadback) -> String {
     use core::fmt::Write;
@@ -1371,6 +1369,8 @@ fn format_gnss_diag(diag: &crate::GnssReadback) -> String {
     }
     if let Some(ms) = diag.acq_age_ms {
         let _ = write!(line, " acq:{}", dur_ms(ms));
+    } else if let Some(secs) = diag.next_secs {
+        let _ = write!(line, " next:{}", Dur(secs));
     }
     if let Some(ms) = diag.ttff_last_ms {
         let _ = write!(line, " ttff:{}", Dur(ms.saturating_add(500) / 1000));

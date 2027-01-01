@@ -50,6 +50,12 @@ static GNSS_PERIODIC: AtomicBool = AtomicBool::new(false);
 static GNSS_INTERVAL_SET: AtomicBool = AtomicBool::new(false);
 /// Longest a periodic acquisition searches before the first fix since boot, `0` no limit
 static GNSS_FIRST_FIX_SECS: AtomicU32 = AtomicU32::new(DEFAULT_GNSS_FIRST_FIX_SECS);
+/// Set on a node with a fixed position, where acquisitions without a fix lengthen the time to the next one
+static GNSS_BACKOFF: AtomicBool = AtomicBool::new(false);
+/// Consecutive periodic acquisitions that timed out before the first fix since boot, counted with [`GNSS_BACKOFF`]
+static GNSS_MISSES: AtomicU8 = AtomicU8::new(0);
+/// Uptime in seconds at which the next periodic acquisition starts, `0` with none scheduled
+static GNSS_NEXT_SECS: AtomicU32 = AtomicU32::new(0);
 /// Raised by a one-off acquisition request and taken by the loop's next pass
 static GNSS_ONCE: AtomicBool = AtomicBool::new(false);
 /// Set while a one-off acquisition holds up a receiver the operator holds off
@@ -125,6 +131,9 @@ const GNSS_ACQUISITION_TIMEOUT: Duration = Duration::from_secs(300);
 pub const DEFAULT_GNSS_FIRST_FIX_SECS: u32 = 60 * 60;
 /// Longest first-fix limit an operator can set
 pub const GNSS_FIRST_FIX_MAX_SECS: u32 = 24 * 60 * 60;
+/// Shortest time in seconds to the next acquisition after one, two, three, and four or more without a fix.
+/// Upstream searches again after every period.
+const GNSS_BACKOFF_SECS: [u32; 4] = [10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
 /// Minimum satellite count for a 3D fix to end acquisition immediately instead of waiting for settle
 const GNSS_SETTLE_SATS: u8 = 5;
 /// Time a 3D fix with fewer satellites keeps the receiver up to improve
@@ -706,6 +715,26 @@ pub fn set_gnss_acquisition(periodic: bool, first_fix_secs: u32) {
     WAKE.signal(());
 }
 
+/// Default to periodic acquisition with [`GNSS_BACKOFF_SECS`] on a fixed node off external power.
+/// Called before the stored settings are applied, so a stored `gps period` overrides the default.
+pub fn default_gnss_fixed_node() {
+    GNSS_BACKOFF.store(true, Ordering::Relaxed);
+    set_gnss_acquisition(true, gnss_first_fix_secs());
+}
+
+/// Restart the time between acquisitions from the first [`GNSS_BACKOFF_SECS`] entry
+fn reset_gnss_backoff() {
+    GNSS_MISSES.store(0, Ordering::Relaxed);
+}
+
+/// Seconds until the next periodic acquisition, `None` while none is scheduled
+#[must_use]
+pub fn gnss_next_secs() -> Option<u32> {
+    let next = NonZeroU32::new(GNSS_NEXT_SECS.load(Ordering::Relaxed))?;
+    let now = u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX);
+    Some(next.get().saturating_sub(now))
+}
+
 /// Restore the stored acquisition settings, on every boot path that reads the config store
 pub fn apply_gnss_acquisition_settings(settings: &[NodeSetting]) {
     for setting in settings {
@@ -736,6 +765,7 @@ pub fn store_gnss_period(secs: Option<NonZeroU32>) -> GnssToggle {
     if secs.is_some() {
         store_gnss_fix_interval_secs(secs);
     }
+    reset_gnss_backoff();
     set_gnss_acquisition(secs.is_some(), gnss_first_fix_secs());
     keep_acquisition();
     GnssToggle::Taken
@@ -746,6 +776,7 @@ pub fn store_gnss_first_fix_secs(secs: u32) -> GnssToggle {
     if gnss_switch().is_none() {
         return GnssToggle::NoReceiver;
     }
+    reset_gnss_backoff();
     set_gnss_acquisition(GNSS_PERIODIC.load(Ordering::Relaxed), secs);
     keep_acquisition();
     GnssToggle::Taken
@@ -783,6 +814,7 @@ pub fn request_gnss_once() -> GnssOnce {
     if gnss_hw_switch_off() {
         return GnssOnce::HwSwitchOff;
     }
+    reset_gnss_backoff();
     let state = if !gnss_standby_control(switch) {
         GnssOnce::AlreadyOn
     } else if gnss_user_off() && !gnss_once_active() {
@@ -1696,6 +1728,7 @@ pub fn set_gnss_user_off(off: bool) -> GnssToggle {
     let taken = loop_starts || switch.set(!off);
     if taken {
         GNSS_ONCE.store(loop_starts, Ordering::Relaxed);
+        reset_gnss_backoff();
     } else {
         GNSS_USER_OFF.store(was, Ordering::Relaxed);
     }
@@ -1814,8 +1847,15 @@ pub async fn power_loop(channels: PowerChannels) -> ! {
         }
         // Every pass, not only on a change: a request the receiver's full queue rejected is resent
         // on the next wake, and a stopped receiver is woken for a fix on its cadence.
-        let gnss_due = reconcile_gnss(&channels, want, &mut gnss_hold);
-        GNSS_LOOP_STOPPED.store(matches!(gnss_hold, GnssHold::Stopped { .. }), Ordering::Relaxed);
+        let now = Instant::now();
+        let gnss_due = reconcile_gnss(&channels, want, &mut gnss_hold, now);
+        let gnss_stopped = matches!(gnss_hold, GnssHold::Stopped { .. });
+        GNSS_LOOP_STOPPED.store(gnss_stopped, Ordering::Relaxed);
+        // At least 1, since 0 stands for no scheduled acquisition
+        let next = gnss_due
+            .filter(|_| gnss_stopped)
+            .map_or(0, |due| (now + due).as_secs().max(1));
+        GNSS_NEXT_SECS.store(u32::try_from(next).unwrap_or(0), Ordering::Relaxed);
         let restored_due = stop_restored_hold(&channels);
         // After `apply` and the receiver, so tasks waiting on it see the panel decision that came
         // with the mode and both edges of a fix window.
@@ -1897,11 +1937,10 @@ enum GnssHold {
 /// clock and collects navigation data, and periodic stops resume once external power is removed.
 /// While [`gnss_deferred`] returns `true`, the receiver runs only for one-off acquisitions and calibration sessions.
 /// Return the duration until the next GNSS action is due.
-fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold) -> Option<Duration> {
+fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold, now: Instant) -> Option<Duration> {
     let Some(gnss) = &channels.gnss else {
         return None;
     };
-    let now = Instant::now();
     let interval = gnss_fix_interval_secs().map(|secs| Duration::from_secs(u64::from(secs.get())));
     let sleep_listen = mode == PowerMode::SleepListen;
     let supplied = power_source().on_external_power();
@@ -1955,7 +1994,7 @@ fn reconcile_gnss(channels: &PowerChannels, mode: PowerMode, hold: &mut GnssHold
             if gnss_user_off() || deferred {
                 return None;
             }
-            let due = since + interval?;
+            let due = since + acquisition_gap(interval?);
             if now < due {
                 return Some(due.saturating_duration_since(now));
             }
@@ -2031,6 +2070,22 @@ fn window_limit(once: bool, periodic: bool) -> Option<Duration> {
     Some(GNSS_ACQUISITION_TIMEOUT)
 }
 
+/// Time from the end of an acquisition to the next one, applying [`GNSS_BACKOFF_SECS`] before the first fix.
+/// An explicit operator `interval` is used whenever it is longer than the back-off step.
+fn acquisition_gap(interval: Duration) -> Duration {
+    let misses = usize::from(GNSS_MISSES.load(Ordering::Relaxed));
+    let interval_set = GNSS_INTERVAL_SET.load(Ordering::Relaxed);
+    let searching = GNSS_BACKOFF.load(Ordering::Relaxed) && crate::position::fixed_at().is_none();
+    if !searching || (interval_set && misses == 0) {
+        return interval;
+    }
+    let secs = GNSS_BACKOFF_SECS
+        .get(misses.saturating_sub(1))
+        .or(GNSS_BACKOFF_SECS.last());
+    let step = Duration::from_secs(secs.map_or(0, |&secs| u64::from(secs)));
+    if interval_set { interval.max(step) } else { step }
+}
+
 /// Close the open window once its fix settles or its timeout expires, stopping the receiver when required by periodic
 /// mode or user power-off.
 /// A fix settles once it is 3D, any pending clock sync has completed, and it uses at least [`GNSS_SETTLE_SATS`] or
@@ -2100,7 +2155,16 @@ fn reconcile_window(
                 "acquisition timed out"
             }
         );
-        if engaged { interval } else { None }
+        if first_fix.is_some() {
+            reset_gnss_backoff();
+        } else if periodic && !once && GNSS_BACKOFF.load(Ordering::Relaxed) && crate::position::fixed_at().is_none() {
+            GNSS_MISSES.store(GNSS_MISSES.load(Ordering::Relaxed).saturating_add(1), Ordering::Relaxed);
+        }
+        let gap = interval.filter(|_| engaged).map(acquisition_gap);
+        if let Some(gap) = gap {
+            defmt::info!("power: next GNSS acquisition in {=u64} s", gap.as_secs());
+        }
+        gap
     } else {
         defmt::warn!("power: GNSS stop request failed, retrying");
         Some(GNSS_RETRY)
@@ -2156,6 +2220,9 @@ pub(crate) fn reset_for_test() {
     GNSS_PERIODIC.store(false, Ordering::Relaxed);
     GNSS_INTERVAL_SET.store(false, Ordering::Relaxed);
     GNSS_FIRST_FIX_SECS.store(DEFAULT_GNSS_FIRST_FIX_SECS, Ordering::Relaxed);
+    GNSS_BACKOFF.store(false, Ordering::Relaxed);
+    GNSS_MISSES.store(0, Ordering::Relaxed);
+    GNSS_NEXT_SECS.store(0, Ordering::Relaxed);
     GNSS_ONCE.store(false, Ordering::Relaxed);
     GNSS_ONCE_ACTIVE.store(false, Ordering::Relaxed);
     GNSS_LOOP_STOPPED.store(false, Ordering::Relaxed);
@@ -2276,6 +2343,90 @@ mod tests {
     /// Advance the test clock without waiting for real time to pass
     fn advance_secs(secs: u32) {
         TEST_CLOCK.fetch_add(secs, Ordering::Relaxed);
+    }
+
+    /// The time between acquisitions grows while they end without a fix, and only on a node with a fixed position
+    #[test]
+    fn acquisitions_without_fix_back_off() {
+        const MIN: u64 = 60;
+        const HOUR: u64 = 60 * MIN;
+
+        /// Time out an acquisition started at `now`, move `now` to its end and return the seconds to the next one
+        fn miss(channels: &PowerChannels, hold: &mut GnssHold, now: &mut Instant) -> u64 {
+            open_window(hold, *now, false);
+            let limit = reconcile_gnss(channels, PowerMode::Full, hold, *now).expect("a search has a limit");
+            assert_eq!(limit.as_secs(), HOUR, "every search runs to the first-fix limit");
+            *now += limit;
+            let gap = reconcile_gnss(channels, PowerMode::Full, hold, *now).expect("the next search is scheduled");
+            assert!(matches!(*hold, GnssHold::Stopped { .. }));
+            gap.as_secs()
+        }
+
+        let _guard = test_guard();
+        let channels = PowerChannels {
+            gnss: Some(GnssSwitch::Board {
+                stop: || {},
+                resume: || {},
+            }),
+        };
+        // Whether the node has a fixed position, the period in seconds, and the times to the next acquisition
+        let cases = [
+            (true, 10 * MIN, [10 * MIN, HOUR, 6 * HOUR, 24 * HOUR, 24 * HOUR]),
+            (true, 2 * HOUR, [2 * HOUR, 2 * HOUR, 6 * HOUR, 24 * HOUR, 24 * HOUR]),
+            (false, 10 * MIN, [10 * MIN; 5]),
+        ];
+        for (fixed_node, period, gaps) in cases {
+            reset_for_test();
+            if fixed_node {
+                default_gnss_fixed_node();
+            } else {
+                set_gnss_acquisition(true, gnss_first_fix_secs());
+            }
+            set_gnss_fix_interval_secs(NonZeroU32::new(u32::try_from(period).expect("fits")));
+            let (mut hold, mut now) = (GnssHold::Free, Instant::from_secs(1));
+            for gap in gaps {
+                assert_eq!(
+                    miss(&channels, &mut hold, &mut now),
+                    gap,
+                    "fixed {fixed_node}, period {period}"
+                );
+            }
+        }
+
+        // The receiver is off until the lengthened time has passed
+        reset_for_test();
+        default_gnss_fixed_node();
+        let (mut hold, mut now) = (GnssHold::Free, Instant::from_secs(1));
+        miss(&channels, &mut hold, &mut now);
+        assert_eq!(miss(&channels, &mut hold, &mut now), HOUR);
+        let early = now + Duration::from_secs(HOUR - 1);
+        assert_eq!(
+            reconcile_gnss(&channels, PowerMode::Full, &mut hold, early),
+            Some(Duration::from_secs(1))
+        );
+        // An operator request returns to the period, which has already passed
+        reset_gnss_backoff();
+        reconcile_gnss(&channels, PowerMode::Full, &mut hold, early);
+        assert!(
+            matches!(hold, GnssHold::Window { .. }),
+            "the next search starts at once"
+        );
+
+        // A fix ends the back-off
+        now = early;
+        miss(&channels, &mut hold, &mut now);
+        assert_eq!(miss(&channels, &mut hold, &mut now), HOUR);
+        hold = GnssHold::Window {
+            since: now,
+            once: false,
+            first_fix: Some(now),
+        };
+        note_gnss_solution(3, GNSS_SETTLE_SATS);
+        assert_eq!(
+            reconcile_gnss(&channels, PowerMode::Full, &mut hold, now),
+            Some(Duration::from_secs(10 * MIN))
+        );
+        reset_for_test();
     }
 
     /// Wake guards are reference-counted: `sleepable` decrements the count and restores it on drop

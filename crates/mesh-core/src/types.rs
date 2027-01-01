@@ -120,6 +120,8 @@ pub struct GnssReadback {
     pub stops: u32,
     /// Seconds between periodic acquisitions, `None` while the receiver runs continuously
     pub period_secs: Option<core::num::NonZeroU32>,
+    /// Seconds until the next periodic acquisition, `None` while none is scheduled
+    pub next_secs: Option<u32>,
     /// A switch on the case cuts the receiver's supply
     pub hw_switch_off: bool,
     /// Position of the last fix, in 1e-6 degrees
